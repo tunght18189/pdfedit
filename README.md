@@ -81,9 +81,22 @@ trên dòng đó. Thanh nhỏ bên dưới cho biết font / cỡ chữ đang d�
   trong ô được giữ nguyên.
 - **Thêm chữ mới** ở chỗ trống: lấy kiểu chữ của dòng gần nhất (cùng hàng hoặc hàng phía trên); bấm trong một ô
   bảng thì chữ được đặt vào giữa ô theo chiều dọc và căn lề theo các ô khác cùng cột.
-- Xoá hết chữ trong ô sửa = xoá dòng. Mọi thao tác Undo/Redo được.
-- Giới hạn: sửa từng dòng (chưa tự xuống dòng cả đoạn); chữ dùng font máy được nhúng đủ bộ font nên file có thể
-  tăng vài trăm KB; PDF scan (chữ là ảnh) cần OCR trước – chưa hỗ trợ.
+- **Sửa cả đoạn văn**: bấm vào đoạn nhiều dòng thì cả đoạn được mở trong ô sửa nhiều dòng (giữ Alt khi bấm để chỉ
+  sửa một dòng). Khi áp dụng (Ctrl+Enter), chữ tự xuống dòng theo lề cũ, giữ khoảng cách dòng, thụt đầu dòng và kiểu
+  căn (trái / giữa / phải / đều hai bên); Enter trong ô sửa là xuống dòng cứng. Đoạn dài hơn chỗ trống bên dưới
+  (đường kẻ ô, đoạn khác) thì co ngang rồi thu nhỏ chữ cho vừa.
+- Chọn **font khác** cho chữ sửa ở thanh nhỏ (Times New Roman, Arial, Tahoma…), hoặc giữ font gốc.
+- Font máy được **rút gọn** trước khi nhúng: chỉ chứa các ký tự dùng tới (vài KB thay vì vài trăm KB).
+- Xoá hết chữ trong ô sửa = xoá dòng / đoạn. Mọi thao tác Undo/Redo được.
+
+**Nhận dạng chữ – OCR (Công cụ → Nhận dạng chữ)** cho file scan / ảnh: nhận dạng trang hiện tại, tất cả hoặc một số
+trang, chạy nền (vẫn xem / làm việc được). Chữ nhận dạng thành **lớp chữ ẩn** đúng vị trí trên ảnh: tìm kiếm, chép
+chữ được trong mọi trình đọc PDF. Sau đó dùng **Sửa chữ (T)** để sửa chữ ngay trên ảnh scan: chữ cũ trên ảnh được
+xoá (tô màu giấy), chữ mới hiện ra với màu mực lấy từ ảnh, sửa từng dòng hoặc cả đoạn như trên.
+- Bộ nhận dạng: **Tesseract** (miễn phí, đọc tiếng Việt tốt – cài bản Windows của UB Mannheim và chọn thêm ngôn ngữ
+  Vietnamese, hoặc chép thư mục Tesseract-OCR portable vào cạnh PdfEdit.exe với tên `tesseract`), hoặc **OCR có sẵn
+  của Windows 10/11** (cần thêm ngôn ngữ Vietnamese có mục Optical character recognition trong Settings).
+- Bấm Sửa chữ trên trang scan chưa nhận dạng, thanh nhỏ có nút "OCR trang này".
 
 **Chú thích (giống PDF-XChange Editor)** – thanh "Chú thích" ngay dưới thanh công cụ, menu Chú thích:
 
@@ -154,6 +167,9 @@ src/engine/textedit.rs  sửa / thêm chữ: nhóm dòng chữ, tìm khung (đư
 src/engine/annot.rs  chú thích: tạo / sửa / xoá annotation PDF, hình hiển thị, tô sáng theo dòng chữ
 src/ui/annotui.rs công cụ chú thích, thanh thuộc tính, danh sách ghi chú
 third_party/pdfium-render  bản sao pdfium-render 0.9.7 (MIT/Apache-2.0), mở thêm API thô của PDFium cho annotation
+src/engine/ocr.rs lớp chữ OCR (chữ ẩn), sửa chữ OCR trên ảnh (xoá chữ cũ, màu mực)
+src/ocr.rs        bộ nhận dạng: Tesseract (hOCR) và Windows.Media.Ocr
+src/fontsubset.rs rút gọn font TrueType trước khi nhúng
 src/fontmatch.rs  tìm font máy khớp với font trong PDF (họ, đậm, nghiêng, condensed)
 src/geom.rs       affine 2D, khung, vùng chọn (chữ nhật / lasso)
 src/signature.rs  thuật toán tách nền chữ ký
@@ -166,6 +182,8 @@ vendor/           pdfium.dll bản Windows x64 + giấy phép
 installer/        kịch bản Inno Setup
 .github/workflows tự build trên GitHub Actions
 examples/annot.rs kiểm thử chú thích:  cargo run --example annot -- file.pdf thư_mục_ra
+examples/para.rs  kiểm thử sửa cả đoạn:  cargo run --example para -- file.pdf thư_mục_ra
+examples/ocr.rs   kiểm thử OCR + sửa chữ trên ảnh scan:  cargo run --example ocr -- scan.pdf thư_mục_ra
 examples/textedit.rs kiểm thử sửa chữ trong bảng:  cargo run --example textedit -- file.pdf thư_mục_ra
 examples/smoke.rs kiểm thử lõi không cần giao diện:  cargo run --example smoke -- testdata
 ```
@@ -185,4 +203,4 @@ Cách hoạt động chính:
 - Render chạy trên luồng giao diện; với file rất nặng nên chuyển PDFium sang một luồng riêng.
 - Ảnh scan sau khi Erase được PDFium lưu dạng nén Flate (file có thể to hơn bản JPEG gốc). Có thể nén lại JPEG
   hoặc CCITT/JBIG2 cho bản scan đen trắng.
-- Chưa có: Redaction, OCR, chữ ký số; sửa chữ nhiều dòng tự xuống dòng.
+- Chưa có: Redaction, chữ ký số, tìm kiếm chữ trong PdfEdit.

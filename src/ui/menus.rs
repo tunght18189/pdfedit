@@ -310,6 +310,10 @@ impl App {
         ui.menu_button(tr("Xem", "View"), |ui| self.view_menu(ui, ctx));
         ui.menu_button(tr("Trang", "Pages"), |ui| self.page_ops_buttons(ui));
         ui.menu_button(tr("Công cụ", "Tools"), |ui| {
+            if ui.add_enabled(has_doc, egui::Button::new(tr("🔍 Nhận dạng chữ (OCR)...", "🔍 Text recognition (OCR)..."))).clicked() {
+                self.open_ocr(false);
+                ui.close();
+            }
             if ui.button(tr("✍ Chữ ký / con dấu xoá nền...", "✍ Signature / stamp background removal...")).clicked() {
                 self.sig.open = true;
             }

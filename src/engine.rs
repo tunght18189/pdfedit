@@ -11,9 +11,11 @@ use pdfium_render::prelude::*;
 use std::path::{Path, PathBuf};
 
 mod annot;
+mod ocr;
 mod textedit;
 pub use annot::{pretty_date, AnnotInfo, AnnotKind, AnnotSpec, AnnotStyle, NOTE_SIZE};
-pub use textedit::{TextAlign, TextEditInfo, TextGroup, TextOptions, TextRun};
+pub use ocr::OCR_FONT;
+pub use textedit::{TextAlign, TextEditInfo, TextGroup, TextOptions, TextPara, TextRun};
 
 pub type Doc = PdfDocument<'static>;
 
@@ -138,11 +140,14 @@ pub struct Editor {
     version_counter: u64,
     geom_cache: std::cell::RefCell<std::collections::HashMap<usize, (u64, PageGeom)>>,
     /// font hệ thống đã nhúng vào tài liệu (để không nhúng lại nhiều lần)
-    font_cache: std::collections::HashMap<PathBuf, PdfFontToken>,
+    /// font máy đã nhúng (bản rút gọn): mỗi file font -> các bộ ký tự đã nhúng
+    font_cache: std::collections::HashMap<PathBuf, Vec<(std::collections::BTreeSet<char>, PdfFontToken)>>,
     /// các đoạn chữ của trang, nhớ đệm theo phiên bản trang
     runs_cache: std::cell::RefCell<std::collections::HashMap<usize, (u64, Vec<TextRun>)>>,
     /// chú thích của trang, nhớ đệm theo phiên bản trang
     annots_cache: std::cell::RefCell<std::collections::HashMap<usize, (u64, Vec<AnnotInfo>)>>,
+    /// đoạn văn của trang, nhớ đệm theo phiên bản trang
+    paras_cache: std::cell::RefCell<std::collections::HashMap<usize, (u64, Vec<TextPara>)>>,
 }
 
 
@@ -206,6 +211,7 @@ impl Editor {
             font_cache: Default::default(),
             runs_cache: Default::default(),
             annots_cache: Default::default(),
+            paras_cache: Default::default(),
         }
     }
 
@@ -233,6 +239,7 @@ impl Editor {
         self.geom_cache.borrow_mut().clear();
         self.runs_cache.borrow_mut().clear();
         self.annots_cache.borrow_mut().clear();
+        self.paras_cache.borrow_mut().clear();
         self.dirty = true;
     }
 

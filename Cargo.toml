@@ -34,3 +34,4 @@ winresource = "0.1.34"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging"] }
+windows = { version = "0.101", features = ["Media_Ocr", "Graphics_Imaging", "Globalization", "Foundation", "Foundation_Collections", "Storage_Streams", "Security_Cryptography", "Win32_System_WinRT"] }

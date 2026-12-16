@@ -687,7 +687,7 @@ impl Editor {
             fixed: st.font.to_lowercase().contains("courier") || st.font.to_lowercase().contains("mono"),
         };
         let (path, _) = fontmatch::find(&q).ok_or_else(|| anyhow!("Không tìm thấy font \"{}\" trên máy", st.font))?;
-        let token = self.load_font(&path)?;
+        let token = self.load_font(&path, &spec.text)?;
         let alpha = (st.opacity.clamp(0.05, 1.0) * 255.0).round() as u8;
         let size = st.font_size.max(2.0);
         let pad = 3.0 + st.width / 2.0;

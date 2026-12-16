@@ -707,7 +707,7 @@ impl App {
                 if let Some((pg, d)) = tab.hover {
                     if let Ok(g) = view_geom(ed, pg, rot) {
                         let (px, py) = g.to_page.apply(d.x, d.y);
-                        let st = super::textool::TextEditState::start(ed, tab.id, pg, px, py, self.text_fit);
+                        let st = super::textool::TextEditState::start(ed, tab.id, pg, px, py, self.text_fit, !alt);
                         self.status = match &st.group {
                             Some(_) => tr("Sửa chữ: Enter để áp dụng, Esc để huỷ. Xoá hết chữ = xoá dòng.", "Edit text: Enter to apply, Esc to cancel. Clear all text to delete the line."),
                             None => tr("Thêm chữ mới cùng kiểu chữ xung quanh: gõ chữ rồi Enter.", "New text in the surrounding style: type, then press Enter."),
@@ -717,6 +717,7 @@ impl App {
                     }
                 }
             } else if !mine {
+                super::textool::set_alt(alt);
                 if let (Some((pg, d)), false) = (tab.hover, tab.drag.is_object()) {
                     if let Some(r) = screen_rects.get(pg).copied().flatten() {
                         super::textool::hover_highlight(&painter, ed, rot, pg, d, r, zoom);
@@ -724,6 +725,7 @@ impl App {
                 }
             }
         }
+        let mut open_ocr = false;
         if let Some(st) = self.text_edit.as_mut().filter(|s| s.tab_id == tab.id) {
             match screen_rects.get(st.page).copied().flatten().filter(|r| r.intersects(view)) {
                 Some(r) => match st.ui(ctx, ed, rot, r, zoom) {
@@ -738,12 +740,20 @@ impl App {
                         self.text_edit = None;
                         self.status = tr("Đã huỷ sửa chữ.", "Text edit cancelled.").into();
                     }
+                    super::textool::Outcome::Ocr => {
+                        self.text_edit = None;
+                        open_ocr = true;
+                    }
                     super::textool::Outcome::None => {}
                 },
                 None => {}
             }
         }
 
+        if open_ocr {
+            self.ocr.open = true;
+            self.ocr.scope_current();
+        }
         // ====================================================== chú thích: lớp phủ, ô nhập nội dung
         {
             let a = ACtx { edit: &mut self.annot_edit, poly: &mut self.poly, styles: &self.settings.annot_styles, author: &self.settings.author, status: &mut self.status };

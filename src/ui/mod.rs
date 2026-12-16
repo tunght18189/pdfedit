@@ -37,6 +37,7 @@ mod ctxmenu;
 pub mod i18n;
 pub mod instance;
 mod menus;
+mod ocrui;
 mod panes;
 pub mod settings;
 mod sigtool;
@@ -148,6 +149,8 @@ pub struct App {
     pub poly: Option<annotui::Poly>,
     /// kiểu mới cho chú thích đang chọn, chờ nhả chuột để ghi: (trang, chỉ số, mô tả)
     pub pending_style: Option<(usize, usize, pdfedit::engine::AnnotSpec)>,
+    /// nhận dạng chữ (OCR)
+    pub ocr: ocrui::OcrUi,
 
     server: Option<instance::Server>,
     pub thumb_panel_rect: Option<Rect>,
@@ -206,6 +209,7 @@ impl App {
             annot_edit: None,
             poly: None,
             pending_style: None,
+            ocr: Default::default(),
             server,
             thumb_panel_rect: None,
             files_hovering: false,
@@ -988,6 +992,7 @@ impl eframe::App for App {
         self.signature_window(&ctx);
         self.goto_dialog(&ctx);
         self.props_dialog(&ctx);
+        self.ocr_window(&ctx);
         self.close_tab_dialog(&ctx);
         self.close_app_dialog(&ctx);
 
