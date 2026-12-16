@@ -131,6 +131,7 @@ pub struct Editor {
     /// tăng mỗi khi trang thay đổi -> giao diện biết để render lại
     pub page_versions: Vec<u64>,
     version_counter: u64,
+    geom_cache: std::cell::RefCell<std::collections::HashMap<usize, (u64, PageGeom)>>,
 }
 
 
@@ -190,6 +191,7 @@ impl Editor {
             redo: vec![],
             page_versions: vec![1; n],
             version_counter: 1,
+            geom_cache: Default::default(),
         }
     }
 
@@ -214,12 +216,25 @@ impl Editor {
         let n = self.page_count();
         self.version_counter += 1;
         self.page_versions = vec![self.version_counter; n];
+        self.geom_cache.borrow_mut().clear();
         self.dirty = true;
     }
 
     // ------------------------------------------------------------------ hình học / render
 
     pub fn geom(&self, page: usize) -> Result<PageGeom> {
+        let ver = self.page_versions.get(page).copied().unwrap_or(0);
+        if let Some((v, g)) = self.geom_cache.borrow().get(&page) {
+            if *v == ver {
+                return Ok(*g);
+            }
+        }
+        let g = self.geom_uncached(page)?;
+        self.geom_cache.borrow_mut().insert(page, (ver, g));
+        Ok(g)
+    }
+
+    fn geom_uncached(&self, page: usize) -> Result<PageGeom> {
         let p = self.doc.pages().get(page as i32)?;
         let dw = p.width().value;
         let dh = p.height().value;
@@ -264,6 +279,21 @@ impl Editor {
         Ok(v)
     }
 
+    /// Khung của đối tượng: ánh xạ ô vuông đơn vị (0..1) -> toạ độ trang.
+    /// Với ảnh đây là ma trận ảnh (giữ cả góc xoay); với loại khác là khung bao.
+    pub fn object_frame(&self, page: usize, index: usize) -> Result<Affine> {
+        let p = self.doc.pages().get(page as i32)?;
+        let o = p.objects().get(index)?;
+        if let Some(img) = o.as_image_object() {
+            let m = to_affine(&img.matrix()?);
+            if (m.a * m.d - m.b * m.c).abs() > 1e-6 {
+                return Ok(m);
+            }
+        }
+        let b = quad_to_r(&o.bounds()?);
+        Ok(Affine::new(b.w().max(0.01), 0.0, 0.0, b.h().max(0.01), b.x0, b.y0))
+    }
+
     /// Đối tượng trên cùng chứa điểm (x, y) toạ độ trang.
     /// `include_background = false`: bỏ qua đối tượng phủ gần kín trang (ảnh scan nền),
     /// để không vô tình kéo lệch cả trang.
@@ -272,7 +302,20 @@ impl Editor {
         let g = self.geom(page).ok()?;
         let page_area = g.disp_w * g.disp_h;
         objs.into_iter().rev().find(|o| {
-            o.bounds.contains(x, y) && (include_background || o.bounds.w() * o.bounds.h() < page_area * 0.85)
+            if !(include_background || o.bounds.w() * o.bounds.h() < page_area * 0.85) {
+                return false;
+            }
+            if !o.bounds.contains(x, y) {
+                return false;
+            }
+            // ảnh xoay: kiểm tra đúng hình bình hành chứ không chỉ khung bao
+            if o.kind == ObjKind::Image {
+                if let Ok(f) = self.object_frame(page, o.index) {
+                    let (u, v) = f.invert().apply(x, y);
+                    return (-0.001..=1.001).contains(&u) && (-0.001..=1.001).contains(&v);
+                }
+            }
+            true
         })
     }
 

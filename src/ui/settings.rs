@@ -1,0 +1,110 @@
+//! Cài đặt và phiên làm việc (các file đang mở), lưu ở <thư mục dữ liệu>/settings.json.
+
+use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum Layout {
+    Single,
+    #[default]
+    Continuous,
+    Facing,
+    FacingContinuous,
+}
+
+impl Layout {
+    pub fn is_continuous(self) -> bool {
+        matches!(self, Layout::Continuous | Layout::FacingContinuous)
+    }
+    pub fn is_facing(self) -> bool {
+        matches!(self, Layout::Facing | Layout::FacingContinuous)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum Fit {
+    None,
+    #[default]
+    Width,
+    Page,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SessionDoc {
+    pub path: PathBuf,
+    pub page: usize,
+    pub zoom: f32,
+    pub fit: Fit,
+}
+
+fn yes() -> bool {
+    true
+}
+fn thumbs_w() -> f32 {
+    190.0
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Settings {
+    #[serde(default)]
+    pub english: bool,
+    #[serde(default)]
+    pub layout: Layout,
+    #[serde(default)]
+    pub night: bool,
+    #[serde(default = "yes")]
+    pub show_thumbs: bool,
+    #[serde(default = "yes")]
+    pub show_toolbar: bool,
+    #[serde(default = "thumbs_w")]
+    pub thumbs_width: f32,
+    #[serde(default = "yes")]
+    pub restore_session: bool,
+    #[serde(default = "yes")]
+    pub single_instance: bool,
+    #[serde(default)]
+    pub session: Vec<SessionDoc>,
+    #[serde(default)]
+    pub active: usize,
+    #[serde(default)]
+    pub recent: Vec<PathBuf>,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        serde_json::from_str("{}").unwrap()
+    }
+}
+
+fn file() -> PathBuf {
+    pdfedit::paths::paths().data_dir.join("settings.json")
+}
+
+impl Settings {
+    pub fn load() -> Self {
+        std::fs::read_to_string(file())
+            .ok()
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default()
+    }
+
+    pub fn save(&self) {
+        let f = file();
+        if let Some(d) = f.parent() {
+            let _ = std::fs::create_dir_all(d);
+        }
+        if let Ok(s) = serde_json::to_string_pretty(self) {
+            let tmp = f.with_extension("json.tmp");
+            if std::fs::write(&tmp, s).is_ok() {
+                let _ = std::fs::rename(&tmp, &f);
+            }
+        }
+    }
+
+    pub fn add_recent(&mut self, p: &std::path::Path) {
+        let p = p.to_path_buf();
+        self.recent.retain(|x| x != &p);
+        self.recent.insert(0, p);
+        self.recent.truncate(15);
+    }
+}

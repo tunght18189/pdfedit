@@ -1,0 +1,621 @@
+//! Vùng xem trang: bố cục nhiều trang, cuộn/zoom, render, và thao tác trực tiếp lên nội dung.
+
+use super::i18n::tr;
+use super::settings::Fit;
+use super::tab::{apply, compute_layout, d2s, fit_zoom, s2d, Drag, PageTex, Selected, Tab, MARGIN};
+use super::util::{downscale, to_color_image, to_color_image_night};
+use super::{App, FillMode, Tool};
+use eframe::egui::{self, Color32, CursorIcon, Key, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, Vec2};
+use pdfedit::engine::{ObjInfo, PageGeom};
+use pdfedit::geom::{Affine, Region, R};
+use std::time::Instant;
+
+const BLUE: Color32 = Color32::from_rgb(40, 120, 230);
+/// vị trí 8 điểm kéo trong khung đơn vị
+const HANDLES: [(f32, f32); 8] = [(0.0, 0.0), (0.5, 0.0), (1.0, 0.0), (1.0, 0.5), (1.0, 1.0), (0.5, 1.0), (0.0, 1.0), (0.0, 0.5)];
+
+fn disp_rect_to_page(g: &PageGeom, a: Pos2, b: Pos2) -> R {
+    let r = Rect::from_two_pos(a, b);
+    R { x0: r.min.x, y0: r.min.y, x1: r.max.x, y1: r.max.y }.transform(&g.to_page)
+}
+
+fn cursor_for_dir(v: Vec2) -> CursorIcon {
+    let mut a = v.y.atan2(v.x).to_degrees();
+    if a < 0.0 {
+        a += 180.0;
+    }
+    let a = a % 180.0;
+    if !(22.5..157.5).contains(&a) {
+        CursorIcon::ResizeHorizontal
+    } else if a < 67.5 {
+        CursorIcon::ResizeNwSe
+    } else if a < 112.5 {
+        CursorIcon::ResizeVertical
+    } else {
+        CursorIcon::ResizeNeSw
+    }
+}
+
+/// Ảnh xem trước của đối tượng (render riêng, nền trong suốt).
+pub fn make_selection(ctx: &egui::Context, tab: &Tab, page: usize, info: &ObjInfo) -> Selected {
+    let preview = tab
+        .ed
+        .render_object(page, info.index, Some(1600))
+        .ok()
+        .map(|(img, _)| ctx.load_texture(format!("sel{}", tab.id), to_color_image(&img), egui::TextureOptions::LINEAR));
+    let frame = tab.ed.object_frame(page, info.index).unwrap_or(Affine::new(
+        info.bounds.w(),
+        0.0,
+        0.0,
+        info.bounds.h(),
+        info.bounds.x0,
+        info.bounds.y0,
+    ));
+    Selected { page, index: info.index, frame, bounds: info.bounds, preview }
+}
+
+pub fn select_index(ctx: &egui::Context, tab: &mut Tab, page: usize, index: usize) {
+    let info = tab.ed.objects(page).ok().and_then(|v| v.into_iter().find(|o| o.index == index));
+    tab.sel = info.map(|i| make_selection(ctx, tab, page, &i));
+}
+
+/// Phép biến đổi (toạ độ hiển thị) mà thao tác kéo hiện tại sẽ áp cho đối tượng.
+fn drag_transform(drag: &Drag, md: &Affine, shift: bool) -> Affine {
+    match drag {
+        Drag::Move { start, cur } => Affine::translate(cur.x - start.x, cur.y - start.y),
+        Drag::Rotate { start, cur } => {
+            let c = apply(md, Pos2::new(0.5, 0.5));
+            let a0 = (start.y - c.y).atan2(start.x - c.x);
+            let a1 = (cur.y - c.y).atan2(cur.x - c.x);
+            let mut deg = (a1 - a0).to_degrees();
+            if shift {
+                // bám theo bội số 15° của góc tuyệt đối
+                let base = (md.b).atan2(md.a).to_degrees();
+                let target = ((base + deg) / 15.0).round() * 15.0;
+                deg = target - base;
+            }
+            Affine::rotate_about(deg, c.x, c.y)
+        }
+        Drag::Resize { hu, hv, cur } => {
+            let inv = md.invert();
+            let l = apply(&inv, *cur);
+            let (mut u0, mut v0, mut u1, mut v1) = (0.0f32, 0.0f32, 1.0f32, 1.0f32);
+            let min = 0.02;
+            if *hu == 0.0 {
+                u0 = l.x.min(u1 - min);
+            } else if *hu == 1.0 {
+                u1 = l.x.max(u0 + min);
+            }
+            if *hv == 0.0 {
+                v0 = l.y.min(v1 - min);
+            } else if *hv == 1.0 {
+                v1 = l.y.max(v0 + min);
+            }
+            let corner = (*hu == 0.0 || *hu == 1.0) && (*hv == 0.0 || *hv == 1.0);
+            if shift && corner {
+                let s = (u1 - u0).max(v1 - v0);
+                if *hu == 0.0 { u0 = u1 - s } else { u1 = u0 + s }
+                if *hv == 0.0 { v0 = v1 - s } else { v1 = v0 + s }
+            }
+            let l = Affine::new(u1 - u0, 0.0, 0.0, v1 - v0, u0, v0);
+            inv.then(&l).then(md)
+        }
+        _ => Affine::IDENTITY,
+    }
+}
+
+impl App {
+    pub(super) fn page_view(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        let view = ui.max_rect();
+        self.view_rect = Some(view);
+        let layout = self.settings.layout;
+        let night = self.settings.night;
+        let tool_now = self.tool;
+        let lasso = self.lasso;
+
+        let Some(tab) = self.tabs.get_mut(self.active) else {
+            let p = ui.painter_at(view);
+            p.text(
+                view.center(),
+                egui::Align2::CENTER_CENTER,
+                tr("Ctrl+O để mở PDF / ảnh, hoặc kéo thả file vào đây", "Press Ctrl+O to open a PDF / image, or drop files here"),
+                egui::FontId::proportional(20.0),
+                Color32::WHITE,
+            );
+            return;
+        };
+        if tab.ed.page_count() == 0 {
+            return;
+        }
+        let sizes = tab.page_sizes();
+        let n = sizes.len();
+        if tab.page >= n {
+            tab.page = n - 1;
+        }
+
+        // --- zoom tự động theo chế độ vừa trang / vừa chiều rộng
+        if let Some(z) = fit_zoom(&sizes, layout, tab.page, view.size(), tab.fit) {
+            if (z - tab.zoom).abs() > 1e-3 {
+                tab.zoom = z;
+                tab.last_zoom_change = Instant::now();
+            }
+        }
+
+        // --- Ctrl + lăn chuột: zoom quanh con trỏ
+        let hover_screen = ctx.input(|i| i.pointer.hover_pos()).filter(|p| view.contains(*p));
+        let (zd, scroll_delta) = ctx.input(|i| (i.zoom_delta(), i.smooth_scroll_delta()));
+        let (rects0, size0) = compute_layout(&sizes, tab.zoom, layout, tab.page);
+        let center_off = |size: Vec2| {
+            Vec2::new(((view.width() - size.x) / 2.0).max(0.0), ((view.height() - size.y) / 2.0).max(0.0))
+        };
+        if let Some(hp) = hover_screen {
+            if (zd - 1.0).abs() > 1e-4 {
+                let origin = view.min + center_off(size0) - tab.scroll;
+                let d = hp - origin;
+                let z0 = tab.zoom;
+                let z1 = (z0 * zd).clamp(0.05, 16.0);
+                tab.zoom = z1;
+                tab.fit = Fit::None;
+                tab.last_zoom_change = Instant::now();
+                let (_, size1) = compute_layout(&sizes, z1, layout, tab.page);
+                let d1 = d * (z1 / z0);
+                tab.scroll = (tab.scroll + d1 - d) + (center_off(size0) - center_off(size1));
+                tab.scroll_set = true;
+            }
+        }
+        let _ = rects0;
+
+        // --- đến trang được yêu cầu
+        if let Some(p) = tab.pending_scroll_to.take() {
+            if layout.is_continuous() {
+                let (r, _) = compute_layout(&sizes, tab.zoom, layout, p);
+                if let Some(r) = r.get(p).copied().flatten() {
+                    tab.scroll.y = r.top() - MARGIN;
+                    tab.scroll_set = true;
+                }
+            } else {
+                tab.scroll = Vec2::ZERO;
+                tab.scroll_set = true;
+            }
+        }
+
+        let (rects, size) = compute_layout(&sizes, tab.zoom, layout, tab.page);
+        let max_scroll = (size - view.size()).max(Vec2::ZERO);
+
+        // --- lật trang bằng lăn chuột ở chế độ không cuộn liên tục
+        if !layout.is_continuous() && hover_screen.is_some() && (zd - 1.0).abs() < 1e-4 {
+            let at_bottom = tab.scroll.y >= max_scroll.y - 1.0;
+            let at_top = tab.scroll.y <= 1.0;
+            let step = if layout.is_facing() { 2 } else { 1 };
+            if scroll_delta.y < 0.0 && at_bottom {
+                tab.wheel_acc += -scroll_delta.y;
+                if tab.wheel_acc > 120.0 && tab.page + step < n {
+                    tab.wheel_acc = 0.0;
+                    tab.page = (tab.page / step * step + step).min(n - 1);
+                    tab.scroll = Vec2::ZERO;
+                    tab.scroll_set = true;
+                    tab.thumb_sel = [tab.page].into();
+                }
+            } else if scroll_delta.y > 0.0 && at_top {
+                tab.wheel_acc += scroll_delta.y;
+                if tab.wheel_acc > 120.0 && tab.page > 0 {
+                    tab.wheel_acc = 0.0;
+                    tab.page = (tab.page / step * step).saturating_sub(step);
+                    let (_, s2) = compute_layout(&sizes, tab.zoom, layout, tab.page);
+                    tab.scroll = Vec2::new(tab.scroll.x, (s2.y - view.height()).max(0.0));
+                    tab.scroll_set = true;
+                    tab.thumb_sel = [tab.page].into();
+                }
+            } else if scroll_delta.y != 0.0 {
+                tab.wheel_acc = 0.0;
+            }
+        }
+
+        // --- vùng cuộn
+        let mut area = egui::ScrollArea::both()
+            .id_salt(("view", tab.id))
+            .auto_shrink([false, false])
+            .scroll_source(egui::scroll_area::ScrollSource::SCROLL_BAR | egui::scroll_area::ScrollSource::MOUSE_WHEEL);
+        if tab.scroll_set {
+            tab.scroll = tab.scroll.clamp(Vec2::ZERO, max_scroll);
+            area = area.scroll_offset(tab.scroll);
+            tab.scroll_set = false;
+        }
+        let shift = ctx.input(|i| i.modifiers.shift);
+        let alt = ctx.input(|i| i.modifiers.alt);
+        let ppp = ctx.pixels_per_point();
+
+        let out = area.show_viewport(ui, |ui, viewport| {
+            let inner = viewport.size();
+            let alloc = size.max(inner);
+            let (content, resp) = ui.allocate_exact_size(alloc, Sense::click_and_drag());
+            let origin = content.min + Vec2::new(((inner.x - size.x) / 2.0).max(0.0), ((inner.y - size.y) / 2.0).max(0.0));
+            let screen_rects: Vec<Option<Rect>> = rects.iter().map(|r| r.map(|r| r.translate(origin.to_vec2()))).collect();
+            let painter = ui.painter_at(view);
+
+            // trang hiện tại (cuộn liên tục): trang chứa đường giữa màn hình
+            if layout.is_continuous() && !tab.drag.is_object() && !matches!(tab.drag, Drag::Rect { .. } | Drag::Lasso { .. }) {
+                let cy = view.top() + view.height() * 0.4;
+                let mut best = tab.page;
+                let mut best_d = f32::MAX;
+                for (i, r) in screen_rects.iter().enumerate() {
+                    if let Some(r) = r {
+                        let d = if r.top() <= cy && r.bottom() >= cy { 0.0 } else { (r.center().y - cy).abs() };
+                        if d < best_d {
+                            best_d = d;
+                            best = i;
+                        }
+                    }
+                }
+                if best != tab.page {
+                    tab.page = best;
+                    if tab.thumb_drag.is_none() {
+                        tab.thumb_sel = [best].into();
+                    }
+                }
+            }
+
+            // --- render các trang đang thấy
+            let visible: Vec<usize> = (0..n).filter(|&i| screen_rects[i].map(|r| r.intersects(view)).unwrap_or(false)).collect();
+            let mut budget = 2;
+            let mut order = visible.clone();
+            order.sort_by_key(|&i| if i == tab.page { 0 } else { 1 });
+            let settled = tab.last_zoom_change.elapsed().as_millis() > 180;
+            for &i in &order {
+                let r = screen_rects[i].unwrap();
+                let want = ((r.width() * ppp) as u32).clamp(64, 8000);
+                let ver = tab.ed.page_versions.get(i).copied().unwrap_or(0);
+                let need = match tab.tex.get(&i) {
+                    Some(t) if t.version == ver => {
+                        let ratio = want as f32 / t.width_px as f32;
+                        (ratio > 1.15 || ratio < 0.6) && settled
+                    }
+                    _ => true,
+                };
+                if need && budget > 0 {
+                    budget -= 1;
+                    if let Ok(img) = tab.ed.render(i, want) {
+                        let tex = ctx.load_texture(format!("p{}_{}", tab.id, i), to_color_image_night(&img, night), egui::TextureOptions::LINEAR);
+                        tab.tex.insert(i, PageTex { version: ver, width_px: want, tex, img, night });
+                    }
+                } else if need {
+                    ctx.request_repaint();
+                }
+                if let Some(t) = tab.tex.get_mut(&i) {
+                    if t.night != night {
+                        t.tex = ctx.load_texture(format!("p{}_{}", tab.id, i), to_color_image_night(&t.img, night), egui::TextureOptions::LINEAR);
+                        t.night = night;
+                    }
+                }
+            }
+            if !settled {
+                ctx.request_repaint_after(std::time::Duration::from_millis(200));
+            }
+            // bỏ texture các trang ở xa
+            if let (Some(&lo), Some(&hi)) = (visible.first(), visible.last()) {
+                tab.tex.retain(|&k, _| k + 3 >= lo && k <= hi + 3);
+            }
+
+            let paper = if night { Color32::from_gray(30) } else { Color32::WHITE };
+            let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
+            for &i in &visible {
+                let r = screen_rects[i].unwrap();
+                painter.rect_filled(r.translate(Vec2::new(3.0, 3.0)), 0.0, Color32::from_black_alpha(80));
+                painter.rect_filled(r, 0.0, paper);
+                if let Some(t) = tab.tex.get(&i) {
+                    painter.image(t.tex.id(), r, uv, Color32::WHITE);
+                } else if let Some((_, _, t)) = tab.thumbs.get(&i) {
+                    painter.image(t.id(), r, uv, Color32::WHITE);
+                }
+                if i == tab.page && layout.is_continuous() && visible.len() > 1 {
+                    painter.rect_stroke(r, 0.0, Stroke::new(1.0, Color32::from_rgb(90, 140, 220)), StrokeKind::Outside);
+                }
+            }
+
+            let page_at = |p: Pos2| -> Option<usize> { (0..n).find(|&i| screen_rects[i].map(|r| r.contains(p)).unwrap_or(false)) };
+            tab.hover = hover_screen.and_then(|h| page_at(h).map(|i| (i, s2d(screen_rects[i].unwrap(), tab.zoom, h))));
+
+            (resp, screen_rects)
+        });
+        let (resp, screen_rects) = out.inner;
+        // đọc lại vị trí cuộn do người dùng kéo thanh cuộn / lăn chuột
+        if !tab.scroll_set {
+            tab.scroll = out.state.clamped_offset();
+        }
+        tab.page_screen = screen_rects.clone();
+        let zoom = tab.zoom;
+        let painter = ui.painter_at(view);
+
+        // ====================================================== đặt ảnh / chữ ký
+        if self.placing.is_some() {
+            ctx.set_cursor_icon(CursorIcon::Crosshair);
+            let tab = &self.tabs[self.active];
+            if let (Some((pg, d)), Some((img, tex))) = (tab.hover, &mut self.placing) {
+                let t = tex.get_or_insert_with(|| ctx.load_texture("placing", to_color_image(&downscale(img, 1200)), egui::TextureOptions::LINEAR));
+                if let Ok(g) = tab.ed.geom(pg) {
+                    let (w, h) = super::placing_size(img, &g);
+                    let c = d2s(screen_rects[pg].unwrap(), zoom, d);
+                    let r = Rect::from_center_size(c, Vec2::new(w, h) * zoom);
+                    painter.image(t.id(), r, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::from_white_alpha(200));
+                    painter.rect_stroke(r, 0.0, Stroke::new(1.0, BLUE), StrokeKind::Outside);
+                }
+            }
+            if resp.clicked() {
+                if let (Some((pg, d)), Some((img, _))) = (self.tabs[self.active].hover, self.placing.take()) {
+                    self.place_image_at(ctx, img, pg, d);
+                }
+            }
+            if resp.secondary_clicked() {
+                self.placing = None;
+            }
+            return;
+        }
+
+        // ====================================================== chuột
+        let tab = &mut self.tabs[self.active];
+        let press_origin = ctx.input(|i| i.pointer.press_origin());
+        let middle = ctx.input(|i| i.pointer.middle_down());
+        let space = ctx.input(|i| i.key_down(Key::Space));
+        let effective_tool = if middle || space { Tool::Pan } else { tool_now };
+
+        // khung đang chọn (toạ độ hiển thị của trang chứa nó)
+        let sel_info = tab.sel.as_ref().and_then(|s| {
+            let r = screen_rects.get(s.page).copied().flatten()?;
+            let g = tab.ed.geom(s.page).ok()?;
+            Some((s.page, r, g, s.frame.then(&g.to_disp)))
+        });
+        let handle_hit = |p: Pos2| -> Option<(f32, f32)> {
+            let (_, r, _, md) = sel_info.as_ref()?;
+            HANDLES.iter().copied().find(|&(u, v)| d2s(*r, zoom, apply(md, Pos2::new(u, v))).distance(p) < 7.0)
+        };
+        let rot_handle_pos = |r: Rect, md: &Affine| -> Pos2 {
+            let m = d2s(r, zoom, apply(md, Pos2::new(0.5, 1.0)));
+            let c = d2s(r, zoom, apply(md, Pos2::new(0.5, 0.5)));
+            let dir = (m - c).normalized();
+            let dir = if dir.is_finite() && dir.length() > 0.5 { dir } else { Vec2::new(0.0, -1.0) };
+            m + dir * 24.0
+        };
+        let rot_hit = |p: Pos2| -> bool {
+            sel_info.as_ref().map(|(_, r, _, md)| rot_handle_pos(*r, md).distance(p) < 8.0).unwrap_or(false)
+        };
+        let inside_sel = |p: Pos2| -> bool {
+            sel_info
+                .as_ref()
+                .map(|(_, r, _, md)| {
+                    let d = s2d(*r, zoom, p);
+                    let l = apply(&md.invert(), d);
+                    (0.0..=1.0).contains(&l.x) && (0.0..=1.0).contains(&l.y)
+                })
+                .unwrap_or(false)
+        };
+
+        if let Some(hp) = hover_screen {
+            let cur = match effective_tool {
+                Tool::Pan => CursorIcon::Grab,
+                Tool::Select => {
+                    if rot_hit(hp) {
+                        CursorIcon::Alias
+                    } else if let Some((u, v)) = handle_hit(hp) {
+                        let (_, r, _, md) = sel_info.as_ref().unwrap();
+                        let c = d2s(*r, zoom, apply(md, Pos2::new(0.5, 0.5)));
+                        cursor_for_dir(d2s(*r, zoom, apply(md, Pos2::new(u, v))) - c)
+                    } else if inside_sel(hp) {
+                        CursorIcon::Move
+                    } else {
+                        CursorIcon::Default
+                    }
+                }
+                _ => CursorIcon::Crosshair,
+            };
+            ctx.set_cursor_icon(cur);
+        }
+
+        let page_at = |p: Pos2| -> Option<usize> { (0..n).find(|&i| screen_rects[i].map(|r| r.contains(p)).unwrap_or(false)) };
+
+        if resp.drag_started() {
+            let s = press_origin.unwrap_or(hover_screen.unwrap_or(view.center()));
+            tab.drag = match effective_tool {
+                Tool::Pan => Drag::Pan,
+                Tool::Select => {
+                    if rot_hit(s) {
+                        let (_, r, _, _) = sel_info.as_ref().unwrap();
+                        let d = s2d(*r, zoom, s);
+                        Drag::Rotate { start: d, cur: d }
+                    } else if let Some((hu, hv)) = handle_hit(s) {
+                        let (_, r, _, _) = sel_info.as_ref().unwrap();
+                        Drag::Resize { hu, hv, cur: s2d(*r, zoom, s) }
+                    } else if inside_sel(s) {
+                        let (_, r, _, _) = sel_info.as_ref().unwrap();
+                        let d = s2d(*r, zoom, s);
+                        Drag::Move { start: d, cur: d }
+                    } else if let Some(pg) = page_at(s) {
+                        let r = screen_rects[pg].unwrap();
+                        let d = s2d(r, zoom, s);
+                        let g = tab.ed.geom(pg).ok();
+                        let hit = g.and_then(|g| {
+                            let (px, py) = g.to_page.apply(d.x, d.y);
+                            tab.ed.hit_test(pg, px, py, alt)
+                        });
+                        match hit {
+                            Some(info) => {
+                                tab.sel = Some(make_selection(ctx, tab, pg, &info));
+                                Drag::Move { start: d, cur: d }
+                            }
+                            None => {
+                                tab.sel = None;
+                                Drag::None
+                            }
+                        }
+                    } else {
+                        tab.sel = None;
+                        Drag::None
+                    }
+                }
+                _ => match page_at(s) {
+                    Some(pg) => {
+                        let d = s2d(screen_rects[pg].unwrap(), zoom, s);
+                        tab.sel = None;
+                        if lasso { Drag::Lasso { page: pg, pts: vec![d] } } else { Drag::Rect { page: pg, start: d, cur: d } }
+                    }
+                    None => Drag::None,
+                },
+            };
+        }
+
+        if resp.dragged() {
+            let cur_s = hover_screen.or(ctx.input(|i| i.pointer.interact_pos()));
+            let sel_r = sel_info.as_ref().map(|x| x.1);
+            match &mut tab.drag {
+                Drag::Pan => {
+                    tab.scroll -= resp.drag_delta();
+                    tab.scroll_set = true;
+                }
+                Drag::Rect { page, cur, .. } => {
+                    if let (Some(p), Some(r)) = (cur_s, screen_rects[*page]) {
+                        let d = s2d(r, zoom, p);
+                        *cur = Pos2::new(d.x.clamp(0.0, r.width() / zoom), d.y.clamp(0.0, r.height() / zoom));
+                    }
+                }
+                Drag::Lasso { page, pts } => {
+                    if let (Some(p), Some(r)) = (cur_s, screen_rects[*page]) {
+                        let d = s2d(r, zoom, p);
+                        if pts.last().map(|l| l.distance(d) * zoom > 3.0).unwrap_or(true) {
+                            pts.push(d);
+                        }
+                    }
+                }
+                Drag::Move { cur, .. } | Drag::Resize { cur, .. } | Drag::Rotate { cur, .. } => {
+                    if let (Some(p), Some(r)) = (cur_s, sel_r) {
+                        *cur = s2d(r, zoom, p);
+                    }
+                }
+                Drag::None => {}
+            }
+            // tự cuộn khi kéo sát mép
+            if let Some(p) = cur_s {
+                if !matches!(tab.drag, Drag::Pan | Drag::None) {
+                    let mut d = Vec2::ZERO;
+                    if p.y > view.bottom() - 20.0 { d.y = 12.0 } else if p.y < view.top() + 20.0 { d.y = -12.0 }
+                    if p.x > view.right() - 20.0 { d.x = 12.0 } else if p.x < view.left() + 20.0 { d.x = -12.0 }
+                    if d != Vec2::ZERO {
+                        tab.scroll += d;
+                        tab.scroll_set = true;
+                        ctx.request_repaint();
+                    }
+                }
+            }
+        }
+
+        let mut region_op: Option<(usize, Region)> = None;
+        if resp.drag_stopped() {
+            let drag = std::mem::replace(&mut tab.drag, Drag::None);
+            match drag {
+                Drag::Rect { page, start, cur } => {
+                    if let Ok(g) = tab.ed.geom(page) {
+                        region_op = Some((page, Region::Rect(disp_rect_to_page(&g, start, cur))));
+                    }
+                }
+                Drag::Lasso { page, pts } => {
+                    if let (Ok(g), true) = (tab.ed.geom(page), pts.len() >= 3) {
+                        region_op = Some((page, Region::Poly(pts.iter().map(|p| g.to_page.apply(p.x, p.y)).collect())));
+                    }
+                }
+                d @ (Drag::Move { .. } | Drag::Resize { .. } | Drag::Rotate { .. }) => {
+                    if let Some((page, _, g, md)) = sel_info.as_ref() {
+                        let td = drag_transform(&d, md, shift);
+                        let changed = (td.a - 1.0).abs() + td.b.abs() + td.c.abs() + (td.d - 1.0).abs() + td.e.abs() + td.f.abs() > 1e-3;
+                        if changed {
+                            let tp = g.to_disp.then(&td).then(&g.to_page);
+                            let index = tab.sel.as_ref().unwrap().index;
+                            match tab.ed.transform_object(*page, index, tp) {
+                                Ok(()) => select_index(ctx, tab, *page, index),
+                                Err(e) => self.status = format!("{}: {e}", tr("Lỗi", "Error")),
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        let tab = &mut self.tabs[self.active];
+
+        if resp.clicked() && effective_tool == Tool::Select {
+            if let Some((pg, d)) = tab.hover {
+                if rot_hit(hover_screen.unwrap_or_default()) || handle_hit(hover_screen.unwrap_or_default()).is_some() {
+                    // bấm vào điểm kéo: giữ nguyên lựa chọn
+                } else if let Ok(g) = tab.ed.geom(pg) {
+                    let (px, py) = g.to_page.apply(d.x, d.y);
+                    match tab.ed.hit_test(pg, px, py, alt) {
+                        Some(info) => tab.sel = Some(make_selection(ctx, tab, pg, &info)),
+                        None => tab.sel = None,
+                    }
+                }
+            } else {
+                tab.sel = None;
+            }
+        }
+
+        // ====================================================== vẽ lớp phủ
+        match &tab.drag {
+            Drag::Rect { page, start, cur } => {
+                if let Some(r) = screen_rects[*page] {
+                    let rr = Rect::from_two_pos(d2s(r, zoom, *start), d2s(r, zoom, *cur));
+                    painter.rect_filled(rr, 0.0, Color32::from_rgba_unmultiplied(40, 120, 230, 40));
+                    painter.rect_stroke(rr, 0.0, Stroke::new(1.5, BLUE), StrokeKind::Middle);
+                }
+            }
+            Drag::Lasso { page, pts } => {
+                if let Some(r) = screen_rects[*page] {
+                    let sp: Vec<Pos2> = pts.iter().map(|p| d2s(r, zoom, *p)).collect();
+                    painter.add(Shape::closed_line(sp, Stroke::new(1.5, BLUE)));
+                }
+            }
+            _ => {}
+        }
+        if let (Some(s), Some((_, r, g, md))) = (&tab.sel, sel_info.as_ref()) {
+            let td = drag_transform(&tab.drag, md, shift);
+            let md2 = md.then(&td);
+            if tab.drag.is_object() {
+                // xem trước bằng GPU: làm mờ chỗ cũ, vẽ ảnh ở vị trí / góc mới
+                let b = s.bounds.transform(&g.to_disp);
+                let corners = [Pos2::new(b.x0, b.y0), Pos2::new(b.x1, b.y0), Pos2::new(b.x1, b.y1), Pos2::new(b.x0, b.y1)];
+                let old: Vec<Pos2> = corners.iter().map(|c| d2s(*r, zoom, *c)).collect();
+                painter.add(Shape::convex_polygon(old, Color32::from_white_alpha(110), Stroke::NONE));
+                if let Some(t) = &s.preview {
+                    let uvs = [Pos2::new(0.0, 0.0), Pos2::new(1.0, 0.0), Pos2::new(1.0, 1.0), Pos2::new(0.0, 1.0)];
+                    let mut mesh = egui::Mesh::with_texture(t.id());
+                    for (c, uv) in corners.iter().zip(uvs) {
+                        mesh.vertices.push(egui::epaint::Vertex { pos: d2s(*r, zoom, apply(&td, *c)), uv, color: Color32::WHITE });
+                    }
+                    mesh.add_triangle(0, 1, 2);
+                    mesh.add_triangle(0, 2, 3);
+                    painter.add(Shape::mesh(mesh));
+                }
+            }
+            let q: Vec<Pos2> = [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0), (0.0, 0.0)]
+                .iter()
+                .map(|&(u, v)| d2s(*r, zoom, apply(&md2, Pos2::new(u, v))))
+                .collect();
+            painter.extend(Shape::dashed_line(&q, Stroke::new(1.2, BLUE), 5.0, 3.0));
+            let top = d2s(*r, zoom, apply(&md2, Pos2::new(0.5, 1.0)));
+            let rh = rot_handle_pos(*r, &md2);
+            painter.line_segment([top, rh], Stroke::new(1.0, BLUE));
+            painter.circle(rh, 5.5, Color32::from_rgb(120, 200, 120), Stroke::new(1.0, Color32::BLACK));
+            for (u, v) in HANDLES {
+                let p = d2s(*r, zoom, apply(&md2, Pos2::new(u, v)));
+                let hr = Rect::from_center_size(p, Vec2::splat(8.0));
+                painter.rect_filled(hr, 0.0, Color32::from_rgb(230, 190, 40));
+                painter.rect_stroke(hr, 0.0, Stroke::new(1.0, Color32::BLACK), StrokeKind::Inside);
+            }
+            if let Drag::Rotate { .. } = tab.drag {
+                let deg = (md2.b.atan2(md2.a).to_degrees() + 360.0) % 360.0;
+                painter.text(rh + Vec2::new(12.0, -12.0), egui::Align2::LEFT_BOTTOM, format!("{:.0}°", deg), egui::FontId::proportional(13.0), BLUE);
+            }
+        }
+
+        if let Some((page, region)) = region_op {
+            self.do_region(page, region);
+        }
+        let _ = FillMode::White;
+    }
+}

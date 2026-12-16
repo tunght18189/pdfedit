@@ -1,0 +1,89 @@
+//! Hàm tiện ích cho giao diện.
+
+use eframe::egui;
+
+use egui::{ColorImage, Pos2};
+use image::RgbaImage;
+use std::path::Path;
+
+pub fn to_color_image(img: &RgbaImage) -> ColorImage {
+    ColorImage::from_rgba_unmultiplied([img.width() as usize, img.height() as usize], img.as_raw())
+}
+
+/// Chế độ đọc ban đêm: đảo màu (giữ alpha).
+pub fn to_color_image_night(img: &RgbaImage, night: bool) -> ColorImage {
+    if !night {
+        return to_color_image(img);
+    }
+    let mut v = img.as_raw().clone();
+    for px in v.chunks_exact_mut(4) {
+        // chỉ đảo độ sáng, giữ màu (dấu đỏ vẫn đỏ, chữ ký xanh vẫn xanh), nền dịu mắt
+        let l = (px[0] as f32 * 0.299 + px[1] as f32 * 0.587 + px[2] as f32 * 0.114).round();
+        let shift = 255.0 - 2.0 * l;
+        for c in &mut px[..3] {
+            let x = (*c as f32 + shift).clamp(0.0, 255.0);
+            *c = (x * 215.0 / 255.0 + 22.0) as u8;
+        }
+    }
+    ColorImage::from_rgba_unmultiplied([img.width() as usize, img.height() as usize], &v)
+}
+
+pub fn downscale(img: &RgbaImage, max: u32) -> RgbaImage {
+    let (w, h) = img.dimensions();
+    if w <= max && h <= max {
+        return img.clone();
+    }
+    let k = max as f32 / w.max(h) as f32;
+    image::imageops::resize(img, ((w as f32 * k) as u32).max(1), ((h as f32 * k) as u32).max(1), image::imageops::FilterType::Triangle)
+}
+
+pub fn set_system_clipboard(img: &RgbaImage) {
+    if let Ok(mut cb) = arboard::Clipboard::new() {
+        let _ = cb.set_image(arboard::ImageData {
+            width: img.width() as usize,
+            height: img.height() as usize,
+            bytes: std::borrow::Cow::Borrowed(img.as_raw()),
+        });
+    }
+}
+
+pub fn get_system_clipboard() -> Option<RgbaImage> {
+    let mut cb = arboard::Clipboard::new().ok()?;
+    let d = cb.get_image().ok()?;
+    RgbaImage::from_raw(d.width as u32, d.height as u32, d.bytes.into_owned())
+}
+
+pub fn is_supported_file(p: &Path) -> bool {
+    matches!(
+        p.extension().and_then(|e| e.to_str()).map(|e| e.to_lowercase()).as_deref(),
+        Some("pdf" | "png" | "jpg" | "jpeg" | "tif" | "tiff" | "bmp" | "webp" | "gif")
+    )
+}
+
+pub fn is_pdf(p: &Path) -> bool {
+    p.extension().and_then(|e| e.to_str()).map(|e| e.eq_ignore_ascii_case("pdf")).unwrap_or(false)
+}
+
+/// Vị trí con trỏ chuột (toạ độ egui của cửa sổ) – dùng được cả khi đang kéo file từ
+/// Explorer vào, lúc này hệ thống không gửi sự kiện di chuột cho cửa sổ.
+pub fn os_pointer_pos(ctx: &egui::Context) -> Option<Pos2> {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Foundation::POINT;
+        use windows_sys::Win32::UI::WindowsAndMessaging::GetCursorPos;
+        let mut p = POINT { x: 0, y: 0 };
+        let ok = unsafe { GetCursorPos(&mut p) } != 0;
+        let inner = ctx.input(|i| i.viewport().inner_rect);
+        if ok {
+            if let Some(inner) = inner {
+                let ppp = ctx.pixels_per_point();
+                return Some(Pos2::new(p.x as f32 / ppp - inner.min.x, p.y as f32 / ppp - inner.min.y));
+            }
+        }
+        ctx.input(|i| i.pointer.hover_pos())
+    }
+    #[cfg(not(windows))]
+    {
+        ctx.input(|i| i.pointer.hover_pos().or(i.pointer.latest_pos()))
+    }
+}

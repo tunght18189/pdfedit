@@ -48,7 +48,7 @@ file chạy hoặc trỏ `PDFIUM_DIR` tới thư mục chứa nó, rồi `cargo 
 
 | Phím | Chức năng |
 |---|---|
-| V | Chọn đối tượng: kéo để di chuyển, kéo 8 điểm vuông để đổi kích thước (Shift giữ tỉ lệ) |
+| V | Chọn đối tượng: kéo để di chuyển, kéo 8 điểm vuông để đổi kích thước (Shift giữ tỉ lệ), kéo chấm tròn xanh để xoay tự do (Shift: bước 15°) |
 | Alt + bấm | Chọn cả ảnh scan nền (mặc định bị khoá để không kéo lệch trang) |
 | Shift+V / Space / chuột giữa | Pan |
 | G | Snapshot Content: khoanh vùng → copy thành ảnh (giữ độ phân giải ảnh scan) |
@@ -61,15 +61,28 @@ file chạy hoặc trỏ `PDFIUM_DIR` tới thư mục chứa nó, rồi `cargo 
 | Del | Xoá đối tượng đang chọn (hoặc trang khi đang ở Thumbnails) |
 | Ctrl+R | Xoay đối tượng 90° |
 | Ctrl+Z / Ctrl+Y | Undo / Redo (40 bước) |
-| Ctrl+lăn chuột, Ctrl+0 | Zoom, vừa trang |
-| PgUp / PgDn | Chuyển trang |
-| Ctrl+S / Ctrl+Shift+S / Ctrl+O | Lưu / Lưu thành / Mở |
+| Ctrl+lăn chuột, Ctrl + / Ctrl − | Zoom |
+| Ctrl+0 / Ctrl+1 / Ctrl+2 | Vừa trang / 100% / Vừa chiều rộng |
+| PgUp / PgDn, Home / End, Ctrl+G | Trang trước / sau, đầu / cuối, đến trang |
+| F4 / F11 | Ẩn hiện bảng trang / Toàn màn hình |
+| Ctrl+O / Ctrl+N / Ctrl+S / Ctrl+Shift+S | Mở / Tạo mới / Lưu / Lưu thành |
+| Ctrl+Tab / Ctrl+W | Chuyển tab / Đóng tab |
 
 Màu nền khi xoá: Trắng, **Màu giấy (tự động)** lấy màu quanh vùng chọn (hợp với giấy scan ngả vàng), hoặc màu tuỳ chọn.
 
 **Thumbnails (giống PDF-XChange)**: chọn nhiều trang (Ctrl/Shift), kéo để đổi thứ tự, xoay, xoá,
-chèn trang trắng, chèn file. **Kéo thả file PDF / ảnh từ Explorer** vào cửa sổ để chèn trang
-(hộp thoại hỏi vị trí chèn). Ảnh JPEG được nhúng nguyên bản, không nén lại.
+chèn trang trắng, chèn file. **Kéo file PDF / ảnh từ Explorer thả vào bảng trang**: vạch đỏ đi theo con trỏ,
+thả ở đâu chèn đúng chỗ đó. Thả vào vùng xem trang thì mở thành tab mới. Ảnh JPEG được nhúng nguyên bản.
+
+**Xem như trình đọc PDF** (menu Xem / View và thanh trạng thái): một trang, cuộn liên tục, hai trang,
+hai trang cuộn liên tục; vừa chiều rộng, vừa trang, 100%, các mức zoom; ô nhập số trang; chế độ đọc ban đêm
+(đảo độ sáng, giữ màu dấu và chữ ký); toàn màn hình; ẩn hiện bảng trang và thanh công cụ.
+
+**Nhiều tab**: mỗi file một tab; mở file khi PdfEdit đang chạy (bấm đúp, "Open with") sẽ mở thành tab mới
+trong cửa sổ đó. Khi tắt, PdfEdit nhớ các file đang mở (trang, mức zoom) và mở lại ở lần chạy sau.
+Có danh sách file gần đây.
+
+**Ngôn ngữ**: Tiếng Việt / English, chọn ở góc phải thanh menu.
 
 **Chữ ký / con dấu xoá nền** (Công cụ → ✍): mở ảnh, dán từ clipboard, hoặc lấy vùng vừa Snapshot
 trên trang. Chỉnh ngưỡng, giữ màu mực gốc hoặc ép về đen/xanh/đỏ, tự cắt sát nét, xem trước trên nền caro.
@@ -83,7 +96,8 @@ src/engine.rs     lõi PDF: render, erase/snapshot/cut, thêm ảnh, biến đ�
                   thao tác trang, undo/redo, lưu file
 src/geom.rs       affine 2D, khung, vùng chọn (chữ nhật / lasso)
 src/signature.rs  thuật toán tách nền chữ ký
-src/main.rs       giao diện egui
+src/main.rs       khởi động, gửi file cho cửa sổ đang chạy
+src/ui/           giao diện egui: tab, vùng xem, thumbnails, chữ ký, menu song ngữ, cài đặt
 src/paths.rs      thư mục dữ liệu, chế độ portable
 src/install.rs    tự cài / gỡ cài trên Windows (HKCU, không cần admin)
 build.rs          nhúng biểu tượng, thông tin phiên bản vào exe
@@ -104,10 +118,8 @@ Cách hoạt động chính:
 
 ## Giới hạn hiện tại / việc tiếp theo
 
-- Mỗi lần mở một tài liệu (chưa có nhiều tab).
-- Xem từng trang (chưa cuộn liên tục). Zoom rất lớn đang render cả trang, tối đa 8000 px – nên làm render theo ô (tile).
+- Zoom rất lớn đang render cả trang, tối đa 8000 px – nên làm render theo ô (tile).
 - Render chạy trên luồng giao diện; với file rất nặng nên chuyển PDFium sang một luồng riêng.
 - Ảnh scan sau khi Erase được PDFium lưu dạng nén Flate (file có thể to hơn bản JPEG gốc). Có thể nén lại JPEG
   hoặc CCITT/JBIG2 cho bản scan đen trắng.
-- Kéo thả file vào thumbnails: Windows không báo vị trí chuột khi đang kéo file, nên app hỏi vị trí chèn.
 - Chưa có: Redaction, Edit Text, OCR, chữ ký số.
