@@ -110,6 +110,7 @@ impl App {
         self.view_rect = Some(view);
         let layout = self.settings.layout;
         let night = self.settings.night;
+        let sharp = self.settings.sharp_text;
         let tool_now = self.tool;
         let lasso = self.lasso;
 
@@ -255,28 +256,41 @@ impl App {
                 }
             }
 
-            // --- render các trang đang thấy
+            // --- render các trang đang thấy, đúng kích thước pixel màn hình
+            // Khung trang được làm tròn theo lưới pixel vật lý, ảnh render có đúng số pixel đó
+            // -> mỗi pixel ảnh trùng một pixel màn hình, không bị nội suy làm mờ.
+            let snap = |r: Rect| -> Rect {
+                let x0 = (r.min.x * ppp).round();
+                let y0 = (r.min.y * ppp).round();
+                let w = (r.width() * ppp).round().max(1.0);
+                let h = (r.height() * ppp).round().max(1.0);
+                Rect::from_min_size(Pos2::new(x0 / ppp, y0 / ppp), Vec2::new(w / ppp, h / ppp))
+            };
+            let screen_rects: Vec<Option<Rect>> = screen_rects.into_iter().map(|r| r.map(snap)).collect();
             let visible: Vec<usize> = (0..n).filter(|&i| screen_rects[i].map(|r| r.intersects(view)).unwrap_or(false)).collect();
             let mut budget = 2;
             let mut order = visible.clone();
             order.sort_by_key(|&i| if i == tab.page { 0 } else { 1 });
-            let settled = tab.last_zoom_change.elapsed().as_millis() > 180;
+            let settled = tab.last_zoom_change.elapsed().as_millis() > 150;
             for &i in &order {
                 let r = screen_rects[i].unwrap();
-                let want = ((r.width() * ppp) as u32).clamp(64, 8000);
+                let (want_w, want_h) = ((r.width() * ppp).round() as u32, (r.height() * ppp).round() as u32);
+                // giới hạn bộ nhớ: tối đa 8000 px mỗi cạnh (zoom rất lớn sẽ phóng ảnh lên)
+                let k = (8000.0 / want_w.max(want_h) as f32).min(1.0);
+                let (want_w, want_h) = (((want_w as f32 * k) as u32).max(16), ((want_h as f32 * k) as u32).max(16));
                 let ver = tab.ed.page_versions.get(i).copied().unwrap_or(0);
                 let need = match tab.tex.get(&i) {
-                    Some(t) if t.version == ver => {
-                        let ratio = want as f32 / t.width_px as f32;
-                        (ratio > 1.15 || ratio < 0.6) && settled
+                    Some(t) if t.version == ver && t.lcd == sharp => {
+                        // đang zoom thì tạm dùng ảnh cũ co giãn; dừng zoom là render lại đúng kích thước
+                        (t.width_px != want_w || t.height_px != want_h) && settled
                     }
                     _ => true,
                 };
                 if need && budget > 0 {
                     budget -= 1;
-                    if let Ok(img) = tab.ed.render(i, want) {
+                    if let Ok(img) = tab.ed.render_px(i, want_w, want_h, sharp) {
                         let tex = ctx.load_texture(format!("p{}_{}", tab.id, i), to_color_image_night(&img, night), egui::TextureOptions::LINEAR);
-                        tab.tex.insert(i, PageTex { version: ver, width_px: want, tex, img, night });
+                        tab.tex.insert(i, PageTex { version: ver, width_px: want_w, height_px: want_h, lcd: sharp, tex, img, night });
                     }
                 } else if need {
                     ctx.request_repaint();
@@ -289,7 +303,7 @@ impl App {
                 }
             }
             if !settled {
-                ctx.request_repaint_after(std::time::Duration::from_millis(200));
+                ctx.request_repaint_after(std::time::Duration::from_millis(160));
             }
             // bỏ texture các trang ở xa
             if let (Some(&lo), Some(&hi)) = (visible.first(), visible.last()) {

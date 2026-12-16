@@ -328,7 +328,7 @@ impl App {
 
     fn save_session(&mut self, force: bool) {
         let docs = self.session_docs();
-        let sig = format!("{:?}|{}|{:?}", docs, self.active, (self.settings.english, self.settings.layout, self.settings.night, self.settings.show_thumbs));
+        let sig = format!("{:?}|{}|{:?}", docs, self.active, (self.settings.english, self.settings.layout, self.settings.night, self.settings.show_thumbs, self.settings.sharp_text));
         if !force && (sig == self.session_sig || self.session_saved_at.elapsed().as_secs() < 3) {
             return;
         }
@@ -1158,6 +1158,7 @@ impl App {
         ui.checkbox(&mut self.settings.show_thumbs, tr("Bảng trang (thumbnails)   F4", "Page thumbnails   F4"));
         ui.checkbox(&mut self.settings.show_toolbar, tr("Thanh công cụ", "Toolbar"));
         ui.checkbox(&mut self.settings.night, tr("🌙 Chế độ đọc ban đêm", "🌙 Night reading mode"));
+        ui.checkbox(&mut self.settings.sharp_text, tr("Làm nét chữ (ClearType)", "Sharp text (ClearType)"));
         if ui.selectable_label(self.fullscreen, tr("⛶ Toàn màn hình        F11", "⛶ Full screen          F11")).clicked() {
             self.toggle_fullscreen(ctx);
         }

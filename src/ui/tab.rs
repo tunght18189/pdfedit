@@ -14,6 +14,8 @@ pub const GAP: f32 = 12.0;
 pub struct PageTex {
     pub version: u64,
     pub width_px: u32,
+    pub height_px: u32,
+    pub lcd: bool,
     pub tex: TextureHandle,
     pub img: RgbaImage,
     pub night: bool,

@@ -257,6 +257,19 @@ impl Editor {
         Ok(PageGeom { to_disp, to_page: to_disp.invert(), disp_w: dw, disp_h: dh })
     }
 
+    /// Render trang đúng kích thước pixel cho trước (khớp 1:1 với màn hình để chữ sắc nét).
+    /// `lcd`: làm nét chữ kiểu ClearType.
+    pub fn render_px(&self, page: usize, w: u32, h: u32, lcd: bool) -> Result<RgbaImage> {
+        let p = self.doc.pages().get(page as i32)?;
+        let cfg = PdfRenderConfig::new()
+            .set_fixed_size(w.max(16) as i32, h.max(16) as i32)
+            .render_annotations(true)
+            .render_form_data(true)
+            .use_lcd_text_rendering(lcd);
+        let bmp = p.render_with_config(&cfg)?;
+        Ok(bmp.as_image()?.to_rgba8())
+    }
+
     /// Render trang theo chiều rộng pixel cho trước.
     pub fn render(&self, page: usize, width_px: u32) -> Result<RgbaImage> {
         let p = self.doc.pages().get(page as i32)?;

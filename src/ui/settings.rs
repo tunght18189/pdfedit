@@ -52,6 +52,9 @@ pub struct Settings {
     pub layout: Layout,
     #[serde(default)]
     pub night: bool,
+    /// làm nét chữ kiểu ClearType khi render
+    #[serde(default = "yes")]
+    pub sharp_text: bool,
     #[serde(default = "yes")]
     pub show_thumbs: bool,
     #[serde(default = "yes")]
