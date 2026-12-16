@@ -10,6 +10,9 @@ use image::{DynamicImage, GenericImageView, Rgba, RgbaImage};
 use pdfium_render::prelude::*;
 use std::path::{Path, PathBuf};
 
+mod textedit;
+pub use textedit::{TextAlign, TextEditInfo, TextGroup, TextOptions, TextRun};
+
 pub type Doc = PdfDocument<'static>;
 
 const MAX_UNDO: usize = 40;
@@ -132,6 +135,10 @@ pub struct Editor {
     pub page_versions: Vec<u64>,
     version_counter: u64,
     geom_cache: std::cell::RefCell<std::collections::HashMap<usize, (u64, PageGeom)>>,
+    /// font hệ thống đã nhúng vào tài liệu (để không nhúng lại nhiều lần)
+    font_cache: std::collections::HashMap<PathBuf, PdfFontToken>,
+    /// các đoạn chữ của trang, nhớ đệm theo phiên bản trang
+    runs_cache: std::cell::RefCell<std::collections::HashMap<usize, (u64, Vec<TextRun>)>>,
 }
 
 
@@ -192,6 +199,8 @@ impl Editor {
             page_versions: vec![1; n],
             version_counter: 1,
             geom_cache: Default::default(),
+            font_cache: Default::default(),
+            runs_cache: Default::default(),
         }
     }
 
@@ -217,6 +226,7 @@ impl Editor {
         self.version_counter += 1;
         self.page_versions = vec![self.version_counter; n];
         self.geom_cache.borrow_mut().clear();
+        self.runs_cache.borrow_mut().clear();
         self.dirty = true;
     }
 
@@ -433,6 +443,7 @@ impl Editor {
             }
             Undo::Whole { backup } => {
                 let cur = std::mem::replace(&mut self.doc, backup);
+                self.font_cache.clear();
                 self.bump_all();
                 Ok(Undo::Whole { backup: cur })
             }

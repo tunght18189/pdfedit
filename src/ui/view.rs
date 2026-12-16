@@ -443,6 +443,16 @@ impl App {
             return;
         }
 
+        // ====================================================== sửa chữ: đổi công cụ / trang bị xoá -> ghi ô đang mở
+        if self.text_edit.as_ref().map(|st| st.tab_id == tab.id && (tool_now != Tool::EditText || st.page >= n)).unwrap_or(false) {
+            let st = self.text_edit.take().unwrap();
+            if st.page < n {
+                if let Some(m) = st.commit(ed, tab) {
+                    self.status = m;
+                }
+            }
+        }
+
         // ====================================================== chuột
         let press_origin = ctx.input(|i| i.pointer.press_origin());
         let middle = ctx.input(|i| i.pointer.middle_down());
@@ -496,6 +506,7 @@ impl App {
                         CursorIcon::Default
                     }
                 }
+                Tool::EditText => CursorIcon::Text,
                 _ => CursorIcon::Crosshair,
             };
             ctx.set_cursor_icon(cur);
@@ -507,6 +518,7 @@ impl App {
             let s = press_origin.unwrap_or(hover_screen.unwrap_or(view.center()));
             tab.drag = match effective_tool {
                 Tool::Pan => Drag::Pan,
+                Tool::EditText => Drag::None,
                 Tool::Select => {
                     if rot_hit(s) {
                         let (_, r, _, _) = sel_info.as_ref().unwrap();
@@ -648,6 +660,57 @@ impl App {
                 }
             } else {
                 tab.sel = None;
+            }
+        }
+
+        // ====================================================== công cụ sửa chữ
+        if effective_tool == Tool::EditText {
+            let mine = self.text_edit.as_ref().map(|st| st.tab_id == tab.id).unwrap_or(false);
+            if resp.clicked() {
+                // bấm ra ngoài ô đang sửa: ghi lại rồi mở ô mới tại chỗ bấm
+                if mine {
+                    let st = self.text_edit.take().unwrap();
+                    if let Some(m) = st.commit(ed, tab) {
+                        self.status = m;
+                    }
+                }
+                if let Some((pg, d)) = tab.hover {
+                    if let Ok(g) = view_geom(ed, pg, rot) {
+                        let (px, py) = g.to_page.apply(d.x, d.y);
+                        let st = super::textool::TextEditState::start(ed, tab.id, pg, px, py, self.text_fit);
+                        self.status = match &st.group {
+                            Some(_) => tr("Sửa chữ: Enter để áp dụng, Esc để huỷ. Xoá hết chữ = xoá dòng.", "Edit text: Enter to apply, Esc to cancel. Clear all text to delete the line."),
+                            None => tr("Thêm chữ mới cùng kiểu chữ xung quanh: gõ chữ rồi Enter.", "New text in the surrounding style: type, then press Enter."),
+                        }
+                        .into();
+                        self.text_edit = Some(st);
+                    }
+                }
+            } else if !mine {
+                if let (Some((pg, d)), false) = (tab.hover, tab.drag.is_object()) {
+                    if let Some(r) = screen_rects.get(pg).copied().flatten() {
+                        super::textool::hover_highlight(&painter, ed, rot, pg, d, r, zoom);
+                    }
+                }
+            }
+        }
+        if let Some(st) = self.text_edit.as_mut().filter(|s| s.tab_id == tab.id) {
+            match screen_rects.get(st.page).copied().flatten().filter(|r| r.intersects(view)) {
+                Some(r) => match st.ui(ctx, ed, rot, r, zoom) {
+                    super::textool::Outcome::Commit => {
+                        self.text_fit = st.fit;
+                        let st = self.text_edit.take().unwrap();
+                        if let Some(m) = st.commit(ed, tab) {
+                            self.status = m;
+                        }
+                    }
+                    super::textool::Outcome::Cancel => {
+                        self.text_edit = None;
+                        self.status = tr("Đã huỷ sửa chữ.", "Text edit cancelled.").into();
+                    }
+                    super::textool::Outcome::None => {}
+                },
+                None => {}
             }
         }
 

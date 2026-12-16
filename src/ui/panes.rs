@@ -195,7 +195,7 @@ impl App {
             });
         }
         if let Some(s) = splitter {
-            let resp = ui.interact(s, ui.id().with("splitter"), Sense::click_and_drag());
+            let resp = ui.interact(s, ui.scope_id().with("splitter"), Sense::click_and_drag());
             let color = if resp.hovered() || resp.dragged() { Color32::from_rgb(40, 120, 230) } else { Color32::from_gray(60) };
             ui.painter().rect_filled(s, 0.0, color);
             if resp.hovered() || resp.dragged() {

@@ -40,6 +40,7 @@ mod panes;
 pub mod settings;
 mod sigtool;
 mod tab;
+mod textool;
 mod thumbs;
 mod util;
 mod view;
@@ -64,6 +65,7 @@ pub enum Tool {
     Snapshot,
     Cut,
     Erase,
+    EditText,
 }
 
 impl Tool {
@@ -74,6 +76,7 @@ impl Tool {
             Tool::Snapshot => tr("📷 Snapshot Content (G)", "📷 Snapshot Content (G)"),
             Tool::Cut => tr("✂ Cut Content (Shift+X)", "✂ Cut Content (Shift+X)"),
             Tool::Erase => tr("⌫ Erase Content (Shift+E)", "⌫ Erase Content (Shift+E)"),
+            Tool::EditText => tr("𝐓 Sửa chữ (T)", "𝐓 Edit Text (T)"),
         }
     }
     fn is_region(&self) -> bool {
@@ -131,6 +134,10 @@ pub struct App {
     pub clip: Option<ClipItem>,
     pub placing: Option<(RgbaImage, Option<TextureHandle>)>,
     pub sig: SigTool,
+    /// ô sửa chữ đang mở (công cụ Sửa chữ)
+    pub text_edit: Option<textool::TextEditState>,
+    /// "Giữ khung" khi sửa chữ
+    pub text_fit: bool,
 
     server: Option<instance::Server>,
     pub thumb_panel_rect: Option<Rect>,
@@ -184,6 +191,8 @@ impl App {
             clip: None,
             placing: None,
             sig: SigTool::default(),
+            text_edit: None,
+            text_fit: true,
             server,
             thumb_panel_rect: None,
             files_hovering: false,
@@ -816,7 +825,7 @@ impl App {
 
     pub(super) fn set_tool(&mut self, t: Tool) {
         self.tool = t;
-        if t.is_region() {
+        if t.is_region() || t == Tool::EditText {
             if let Some((tab, _)) = cur!(self) {
                 tab.sel = None;
             }

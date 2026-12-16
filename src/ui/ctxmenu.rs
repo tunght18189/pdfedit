@@ -174,7 +174,7 @@ impl App {
                 ui.close();
             }
             ui.separator();
-            for t in [Tool::Select, Tool::Pan, Tool::Snapshot, Tool::Cut, Tool::Erase] {
+            for t in [Tool::Select, Tool::Pan, Tool::EditText, Tool::Snapshot, Tool::Cut, Tool::Erase] {
                 if ui.selectable_label(self.tool == t, t.label()).clicked() {
                     self.set_tool(t);
                     ui.close();

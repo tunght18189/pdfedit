@@ -151,6 +151,9 @@ impl App {
         if pressed(Key::G) {
             self.set_tool(Tool::Snapshot);
         }
+        if pressed(Key::T) && !shift {
+            self.set_tool(Tool::EditText);
+        }
         if shift && pressed(Key::X) {
             self.set_tool(Tool::Cut);
         }
@@ -270,7 +273,7 @@ impl App {
                 self.delete_selected();
             }
             ui.separator();
-            for t in [Tool::Pan, Tool::Select] {
+            for t in [Tool::Pan, Tool::Select, Tool::EditText] {
                 if ui.selectable_label(self.tool == t, t.label()).clicked() {
                     self.set_tool(t);
                 }
@@ -557,7 +560,7 @@ impl App {
 
     pub(super) fn toolbar(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         ui.horizontal_wrapped(|ui| {
-            for t in [Tool::Pan, Tool::Select, Tool::Snapshot, Tool::Cut, Tool::Erase] {
+            for t in [Tool::Pan, Tool::Select, Tool::EditText, Tool::Snapshot, Tool::Cut, Tool::Erase] {
                 if ui.selectable_label(self.tool == t, t.label()).clicked() {
                     self.set_tool(t);
                 }

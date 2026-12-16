@@ -54,6 +54,7 @@ file chạy hoặc trỏ `PDFIUM_DIR` tới thư mục chứa nó, rồi `cargo 
 | G | Snapshot Content: khoanh vùng → copy thành ảnh (giữ độ phân giải ảnh scan) |
 | Shift+X | Cut Content: khoanh vùng → copy và xoá vùng gốc |
 | Shift+E | Erase Content: xoá thật nội dung trong vùng |
+| T | **Sửa chữ (Edit Text)**: bấm vào dòng chữ để sửa tại chỗ, bấm chỗ trống để thêm chữ mới (Enter áp dụng, Esc huỷ) |
 | Shift+O | Bật/tắt Lasso (khoanh tự do) cho 3 công cụ trên |
 | Ctrl+C / Ctrl+X | Copy / Cut đối tượng đang chọn (giữ nền trong suốt) |
 | Ctrl+V | Dán tại vị trí chuột (cũng dán được ảnh từ clipboard Windows, ví dụ Snipping Tool) |
@@ -69,6 +70,20 @@ file chạy hoặc trỏ `PDFIUM_DIR` tới thư mục chứa nó, rồi `cargo 
 | F4 / F11 | Ẩn hiện bảng trang / Toàn màn hình |
 | Ctrl+O / Ctrl+N / Ctrl+S / Ctrl+Shift+S | Mở / Tạo mới / Lưu / Lưu thành |
 | Ctrl+Tab / Ctrl+W | Chuyển tab / Đóng tab |
+
+**Sửa chữ (T) – không làm vỡ khung, bảng, form**: rê chuột để thấy dòng chữ sẽ sửa, bấm để mở ô sửa ngay
+trên dòng đó. Thanh nhỏ bên dưới cho biết font / cỡ chữ đang dùng, cho đổi cỡ chữ và bật/tắt "Giữ khung".
+- Chữ sửa giữ **đúng font, cỡ, màu, kiểu đậm/nghiêng, kiểu tô và vị trí đường chân chữ** của dòng gốc. Nếu font
+  nhúng trong PDF (thường chỉ nhúng các ký tự đã dùng) thiếu ký tự mới, PdfEdit tự dùng font cùng họ có trên máy
+  (Times/Arial/Courier… và các biến thể Bold/Italic) – thanh trạng thái báo font thay thế.
+- **Giữ khung**: PdfEdit tìm đường kẻ ô bảng, chữ bên cạnh và lề trang quanh dòng chữ; chữ dài hơn được co ngang
+  (tối đa còn 75%) rồi mới thu nhỏ cỡ chữ, để không tràn qua đường kẻ. Căn lề (trái / giữa / phải) của dòng
+  trong ô được giữ nguyên.
+- **Thêm chữ mới** ở chỗ trống: lấy kiểu chữ của dòng gần nhất (cùng hàng hoặc hàng phía trên); bấm trong một ô
+  bảng thì chữ được đặt vào giữa ô theo chiều dọc và căn lề theo các ô khác cùng cột.
+- Xoá hết chữ trong ô sửa = xoá dòng. Mọi thao tác Undo/Redo được.
+- Giới hạn: sửa từng dòng (chưa tự xuống dòng cả đoạn); chữ dùng font máy được nhúng đủ bộ font nên file có thể
+  tăng vài trăm KB; PDF scan (chữ là ảnh) cần OCR trước – chưa hỗ trợ.
 
 **Menu chuột phải** (giống Bluebeam Revu). Trên đối tượng: Cắt, Sao chép, Dán, Xoá; Thứ tự (lên trên cùng,
 lên/xuống một lớp, xuống dưới cùng); Xoay / Lật; **Flatten – gộp vào trang** (vẽ đối tượng hẳn vào ảnh scan bên dưới,
@@ -113,6 +128,8 @@ Lưu vào thư viện (`%APPDATA%\PdfEdit\signatures`) để dùng lại, bấm 
 ```
 src/engine.rs     lõi PDF: render, erase/snapshot/cut, thêm ảnh, biến đổi đối tượng,
                   thao tác trang, undo/redo, lưu file
+src/engine/textedit.rs  sửa / thêm chữ: nhóm dòng chữ, tìm khung (đường kẻ, chữ bên cạnh), co cho vừa, căn lề
+src/fontmatch.rs  tìm font máy khớp với font trong PDF (họ, đậm, nghiêng, condensed)
 src/geom.rs       affine 2D, khung, vùng chọn (chữ nhật / lasso)
 src/signature.rs  thuật toán tách nền chữ ký
 src/main.rs       khởi động, gửi file cho cửa sổ đang chạy
@@ -123,6 +140,7 @@ build.rs          nhúng biểu tượng, thông tin phiên bản vào exe
 vendor/           pdfium.dll bản Windows x64 + giấy phép
 installer/        kịch bản Inno Setup
 .github/workflows tự build trên GitHub Actions
+examples/textedit.rs kiểm thử sửa chữ trong bảng:  cargo run --example textedit -- file.pdf thư_mục_ra
 examples/smoke.rs kiểm thử lõi không cần giao diện:  cargo run --example smoke -- testdata
 ```
 
@@ -141,4 +159,4 @@ Cách hoạt động chính:
 - Render chạy trên luồng giao diện; với file rất nặng nên chuyển PDFium sang một luồng riêng.
 - Ảnh scan sau khi Erase được PDFium lưu dạng nén Flate (file có thể to hơn bản JPEG gốc). Có thể nén lại JPEG
   hoặc CCITT/JBIG2 cho bản scan đen trắng.
-- Chưa có: Redaction, Edit Text, OCR, chữ ký số.
+- Chưa có: Redaction, OCR, chữ ký số; sửa chữ nhiều dòng tự xuống dòng.
