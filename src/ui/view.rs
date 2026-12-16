@@ -630,6 +630,12 @@ impl App {
         if let Some((page, region)) = region_op {
             self.do_region(page, region);
         }
+
+        // ====================================================== menu chuột phải
+        if resp.secondary_clicked() {
+            self.on_secondary_click(ctx, alt);
+        }
+        resp.context_menu(|ui| self.context_menu_ui(ui, ctx));
         let _ = FillMode::White;
     }
 }

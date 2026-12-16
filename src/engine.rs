@@ -664,6 +664,277 @@ impl Editor {
         Ok(ClipItem { image, rect, page })
     }
 
+    // ------------------------------------------------------------------ thứ tự, lật, gộp
+
+    /// Đổi thứ tự vẽ (trên/dưới). Trả về chỉ số mới của đối tượng.
+    pub fn reorder_object(&mut self, page: usize, index: usize, order: ZOrder) -> Result<usize> {
+        let n = self.objects(page)?.len();
+        if n == 0 || index >= n {
+            return Err(anyhow!("Không thấy đối tượng"));
+        }
+        let to = match order {
+            ZOrder::Front => n - 1,
+            ZOrder::Back => {
+                // không đẩy xuống dưới ảnh scan nền (nếu có), để đối tượng không bị che mất
+                let bg = self.background_index(page, index);
+                bg.map(|b| b + 1).unwrap_or(0).min(n - 1)
+            }
+            ZOrder::Forward => (index + 1).min(n - 1),
+            ZOrder::Backward => index.saturating_sub(1),
+        };
+        if to == index {
+            return Ok(index);
+        }
+        self.begin_page_edit(page)?;
+        let mut p = self.doc.pages().get(page as i32)?;
+        p.set_content_regeneration_strategy(PdfPageContentRegenerationStrategy::Manual);
+        let obj = p.objects_mut().remove_object_at_index(index)?;
+        p.objects_mut().insert_object_at_index(to, obj)?;
+        p.regenerate_content()?;
+        self.bump(page);
+        Ok(to)
+    }
+
+    /// Lật đối tượng theo trục của chính nó.
+    pub fn flip_object(&mut self, page: usize, index: usize, horizontal: bool) -> Result<()> {
+        let f = self.object_frame(page, index)?;
+        let local = if horizontal { Affine::new(-1.0, 0.0, 0.0, 1.0, 1.0, 0.0) } else { Affine::new(1.0, 0.0, 0.0, -1.0, 0.0, 1.0) };
+        self.transform_object(page, index, f.invert().then(&local).then(&f))
+    }
+
+    /// Ảnh nền (ảnh scan) nằm dưới đối tượng `index`: ảnh lớn nhất có thứ tự thấp hơn và giao với nó.
+    fn background_index(&self, page: usize, index: usize) -> Option<usize> {
+        let objs = self.objects(page).ok()?;
+        let me = objs.iter().find(|o| o.index == index)?.bounds;
+        objs.iter()
+            .filter(|o| o.index < index && o.kind == ObjKind::Image && o.bounds.overlaps(&me))
+            .max_by(|a, b| (a.bounds.w() * a.bounds.h()).total_cmp(&(b.bounds.w() * b.bounds.h())))
+            .map(|o| o.index)
+    }
+
+    /// Có thể gộp đối tượng này vào ảnh nền không (có ảnh scan bên dưới).
+    pub fn can_flatten(&self, page: usize, index: usize) -> bool {
+        self.background_index(page, index).is_some()
+    }
+
+    /// Flatten: vẽ đối tượng hẳn vào điểm ảnh của ảnh scan nền rồi gỡ đối tượng.
+    /// Sau khi gộp, đối tượng không còn chọn / di chuyển / xoá riêng được nữa.
+    pub fn flatten_object(&mut self, page: usize, index: usize) -> Result<()> {
+        if self.background_index(page, index).is_none() {
+            return Err(anyhow!("Không có ảnh scan nền bên dưới để gộp vào"));
+        }
+        self.begin_page_edit(page)?;
+        let r = self.flatten_no_undo(page, index);
+        if r.is_err() {
+            let _ = self.undo();
+            self.redo.clear();
+        }
+        self.bump(page);
+        r
+    }
+
+    fn flatten_no_undo(&mut self, page: usize, index: usize) -> Result<()> {
+        let bg = self.background_index(page, index).ok_or_else(|| anyhow!("Không có ảnh nền"))?;
+        let g = self.geom(page)?;
+        let info = self.objects(page)?.into_iter().find(|o| o.index == index).ok_or_else(|| anyhow!("Không thấy đối tượng"))?;
+        // render riêng đối tượng (nền trong suốt) ở độ phân giải của ảnh nền
+        let (bw, bh, mb, raw, jpeg) = {
+            let p = self.doc.pages().get(page as i32)?;
+            let o = p.objects().get(bg)?;
+            let img = o.as_image_object().ok_or_else(|| anyhow!("Ảnh nền không hợp lệ"))?;
+            let raw = img.get_raw_image()?;
+            let jpeg = img.filters().iter().any(|f| f.name().contains("DCT"));
+            (raw.width(), raw.height(), to_affine(&img.matrix()?), raw, jpeg)
+        };
+        let bg_dpi = {
+            let wpt = (mb.a.powi(2) + mb.b.powi(2)).sqrt().max(1.0);
+            (bw as f32 / wpt * 72.0).clamp(72.0, 600.0)
+        };
+        let (ov, ov_rect) = self.render_object_at(page, index, bg_dpi)?;
+        let ov_disp = ov_rect.transform(&g.to_disp);
+        let sx = ov.width() as f32 / ov_disp.w().max(1e-3);
+        let sy = ov.height() as f32 / ov_disp.h().max(1e-3);
+
+        // ảnh nền xám mà dán màu (dấu đỏ...) -> chuyển sang màu
+        let colored = ov.pixels().any(|p| p[3] > 16 && (p[0].abs_diff(p[1]) > 24 || p[1].abs_diff(p[2]) > 24));
+        let mut base = match (&raw, colored) {
+            (DynamicImage::ImageLuma8(_), false) => raw.to_luma8().into(),
+            _ => DynamicImage::ImageRgb8(raw.to_rgb8()),
+        };
+        // vùng pixel ảnh nền bị đối tượng phủ
+        let inv = mb.invert();
+        let ub = info.bounds.transform(&inv);
+        let px0 = ((ub.x0 * bw as f32).floor().max(0.0)) as u32;
+        let px1 = ((ub.x1 * bw as f32).ceil().min(bw as f32)) as u32;
+        let py0 = (((1.0 - ub.y1) * bh as f32).floor().max(0.0)) as u32;
+        let py1 = (((1.0 - ub.y0) * bh as f32).ceil().min(bh as f32)) as u32;
+        let sample = |x: f32, y: f32| -> Option<[f32; 4]> {
+            // lấy mẫu song tuyến ảnh đối tượng
+            let fx = (x - ov_disp.x0) * sx - 0.5;
+            let fy = (y - ov_disp.y0) * sy - 0.5;
+            if fx < -0.5 || fy < -0.5 || fx > ov.width() as f32 - 0.5 || fy > ov.height() as f32 - 0.5 {
+                return None;
+            }
+            let x0 = fx.floor().max(0.0) as u32;
+            let y0 = fy.floor().max(0.0) as u32;
+            let x1 = (x0 + 1).min(ov.width() - 1);
+            let y1 = (y0 + 1).min(ov.height() - 1);
+            let tx = (fx - x0 as f32).clamp(0.0, 1.0);
+            let ty = (fy - y0 as f32).clamp(0.0, 1.0);
+            let mut out = [0f32; 4];
+            for c in 0..4 {
+                let a = ov.get_pixel(x0, y0)[c] as f32 * (1.0 - tx) + ov.get_pixel(x1, y0)[c] as f32 * tx;
+                let b = ov.get_pixel(x0, y1)[c] as f32 * (1.0 - tx) + ov.get_pixel(x1, y1)[c] as f32 * tx;
+                out[c] = a * (1.0 - ty) + b * ty;
+            }
+            Some(out)
+        };
+        for py in py0..py1 {
+            for px in px0..px1 {
+                let u = (px as f32 + 0.5) / bw as f32;
+                let v = 1.0 - (py as f32 + 0.5) / bh as f32;
+                let (x, y) = mb.apply(u, v);
+                let (dx, dy) = g.to_disp.apply(x, y);
+                let Some(s) = sample(dx, dy) else { continue };
+                let a = s[3] / 255.0;
+                if a <= 0.004 {
+                    continue;
+                }
+                match &mut base {
+                    DynamicImage::ImageLuma8(b) => {
+                        let l = s[0] * 0.299 + s[1] * 0.587 + s[2] * 0.114;
+                        let p = b.get_pixel_mut(px, py);
+                        p[0] = (p[0] as f32 * (1.0 - a) + l * a).round() as u8;
+                    }
+                    DynamicImage::ImageRgb8(b) => {
+                        let p = b.get_pixel_mut(px, py);
+                        for c in 0..3 {
+                            p[c] = (p[c] as f32 * (1.0 - a) + s[c] * a).round() as u8;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        self.replace_image(page, bg, &base, jpeg)?;
+        // gỡ đối tượng đã gộp
+        let mut p = self.doc.pages().get(page as i32)?;
+        p.objects_mut().remove_object_at_index(index)?;
+        p.regenerate_content()?;
+        Ok(())
+    }
+
+    /// Gộp mọi đối tượng nằm trên ảnh scan nền của trang. Trả về số đối tượng đã gộp.
+    pub fn flatten_page(&mut self, page: usize) -> Result<usize> {
+        let targets = self.flatten_targets(page);
+        if targets.is_empty() {
+            return Ok(0);
+        }
+        self.begin_page_edit(page)?;
+        let mut n = 0;
+        // gộp từ dưới lên để giữ đúng thứ tự chồng; sau mỗi lần gỡ, chỉ số các đối tượng sau giảm 1
+        for (k, idx) in targets.iter().enumerate() {
+            self.flatten_no_undo(page, idx - k)?;
+            n += 1;
+        }
+        self.bump(page);
+        Ok(n)
+    }
+
+    /// Gộp trên mọi trang (một bước undo).
+    pub fn flatten_all(&mut self) -> Result<usize> {
+        let pages: Vec<usize> = (0..self.page_count()).filter(|&p| !self.flatten_targets(p).is_empty()).collect();
+        if pages.is_empty() {
+            return Ok(0);
+        }
+        self.begin_whole_edit()?;
+        let mut n = 0;
+        for p in pages {
+            for (k, idx) in self.flatten_targets(p).iter().enumerate() {
+                self.flatten_no_undo(p, idx - k)?;
+                n += 1;
+            }
+        }
+        self.bump_all();
+        Ok(n)
+    }
+
+    /// Các đối tượng (trừ ảnh nền) có ảnh nền bên dưới, theo thứ tự tăng dần.
+    fn flatten_targets(&self, page: usize) -> Vec<usize> {
+        let Ok(objs) = self.objects(page) else { return vec![] };
+        let Ok(g) = self.geom(page) else { return vec![] };
+        let page_area = g.disp_w * g.disp_h;
+        objs.iter()
+            .filter(|o| o.bounds.w() * o.bounds.h() < page_area * 0.85)
+            .filter(|o| self.background_index(page, o.index).is_some())
+            .map(|o| o.index)
+            .collect()
+    }
+
+    /// Thay điểm ảnh của một ảnh, giữ nguyên vị trí và thứ tự. Ảnh gốc là JPEG thì nén lại JPEG
+    /// (file không phình to); còn lại để PDFium lưu dạng nén Flate.
+    fn replace_image(&mut self, page: usize, index: usize, img: &DynamicImage, as_jpeg: bool) -> Result<()> {
+        let mut p = self.doc.pages().get(page as i32)?;
+        p.set_content_regeneration_strategy(PdfPageContentRegenerationStrategy::Manual);
+        if as_jpeg {
+            let m = {
+                let o = p.objects().get(index)?;
+                o.as_image_object().unwrap().matrix()?
+            };
+            let mut obj = match img {
+                DynamicImage::ImageLuma8(l) => jpeg_luma_object(&self.doc, l, 90)?,
+                other => jpeg_image_object(&self.doc, &other.to_rgb8(), 90)?,
+            };
+            obj.transform(m.a(), m.b(), m.c(), m.d(), m.e(), m.f())?;
+            p.objects_mut().remove_object_at_index(index)?;
+            p.objects_mut().insert_object_at_index(index, PdfPageObject::Image(obj))?;
+        } else {
+            let mut o = p.objects().get(index)?;
+            o.as_image_object_mut().unwrap().set_image(img)?;
+        }
+        p.regenerate_content()?;
+        Ok(())
+    }
+
+    /// Render riêng một đối tượng ở DPI cho trước (nền trong suốt), cắt sát khung.
+    fn render_object_at(&self, page: usize, index: usize, dpi: f32) -> Result<(RgbaImage, R)> {
+        let info = self.objects(page)?.into_iter().find(|o| o.index == index).ok_or_else(|| anyhow!("Không thấy đối tượng"))?;
+        let g = self.geom(page)?;
+        let tmp = self.backup_page(page)?;
+        {
+            let mut tp = tmp.pages().get(0)?;
+            tp.set_content_regeneration_strategy(PdfPageContentRegenerationStrategy::Manual);
+            let n = tp.objects().len();
+            for i in (0..n).rev() {
+                if i != index {
+                    tp.objects_mut().remove_object_at_index(i)?;
+                }
+            }
+            tp.regenerate_content()?;
+        }
+        let tp = tmp.pages().get(0)?;
+        let d = info.bounds.transform(&g.to_disp);
+        let full_w = (g.disp_w * dpi / 72.0).round().clamp(16.0, 16000.0);
+        let scale = full_w / g.disp_w;
+        let full_h = (g.disp_h * scale).round().max(16.0);
+        let cfg = PdfRenderConfig::new()
+            .set_fixed_size(full_w as i32, full_h as i32)
+            .set_format(PdfBitmapFormat::BGRA)
+            .set_clear_color(PdfColor::new(255, 255, 255, 0))
+            .render_annotations(false);
+        let full = tp.render_with_config(&cfg)?.as_image()?.to_rgba8();
+        let x0 = (d.x0 * scale).floor().max(0.0) as u32;
+        let y0 = (d.y0 * scale).floor().max(0.0) as u32;
+        let x1 = ((d.x1 * scale).ceil() as u32).min(full.width());
+        let y1 = ((d.y1 * scale).ceil() as u32).min(full.height());
+        if x1 <= x0 || y1 <= y0 {
+            return Err(anyhow!("Đối tượng nằm ngoài trang"));
+        }
+        let img = image::imageops::crop_imm(&full, x0, y0, x1 - x0, y1 - y0).to_image();
+        let back = R { x0: x0 as f32 / scale, y0: y0 as f32 / scale, x1: x1 as f32 / scale, y1: y1 as f32 / scale };
+        Ok((img, back.transform(&g.to_page)))
+    }
+
     // ------------------------------------------------------------------ thao tác trang
 
     pub fn delete_pages(&mut self, pages: &[usize]) -> Result<()> {
@@ -818,6 +1089,24 @@ impl Editor {
         self.dirty = false;
         Ok(())
     }
+}
+
+/// Thứ tự vẽ đối tượng.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ZOrder {
+    Front,
+    Forward,
+    Backward,
+    Back,
+}
+
+/// Tạo đối tượng ảnh JPEG xám.
+fn jpeg_luma_object(doc: &Doc, img: &image::GrayImage, quality: u8) -> Result<PdfPageImageObject<'static>> {
+    let mut buf = std::io::Cursor::new(Vec::new());
+    let enc = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut buf, quality);
+    img.write_with_encoder(enc)?;
+    buf.set_position(0);
+    Ok(PdfPageImageObject::new_from_jpeg_reader(doc, buf)?)
 }
 
 /// Tạo đối tượng ảnh JPEG (nén) từ ảnh RGB.

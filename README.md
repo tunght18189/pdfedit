@@ -68,6 +68,12 @@ file chạy hoặc trỏ `PDFIUM_DIR` tới thư mục chứa nó, rồi `cargo 
 | Ctrl+O / Ctrl+N / Ctrl+S / Ctrl+Shift+S | Mở / Tạo mới / Lưu / Lưu thành |
 | Ctrl+Tab / Ctrl+W | Chuyển tab / Đóng tab |
 
+**Menu chuột phải** (giống Bluebeam Revu). Trên đối tượng: Cắt, Sao chép, Dán, Xoá; Thứ tự (lên trên cùng,
+lên/xuống một lớp, xuống dưới cùng); Xoay / Lật; **Flatten – gộp vào trang** (vẽ đối tượng hẳn vào ảnh scan bên dưới,
+sau đó không còn chọn/di chuyển riêng được; ảnh JPEG được nén lại JPEG nên file không phình to); gộp mọi đối tượng
+trên trang hoặc cả tài liệu; lưu đối tượng vào thư viện chữ ký; xuất PNG; Thuộc tính (vị trí, kích thước bằng mm, góc xoay).
+Trên chỗ trống: Dán, Dán đúng chỗ, Hoàn tác / Làm lại, chọn công cụ, xoay / chèn / xoá trang.
+
 Màu nền khi xoá: Trắng, **Màu giấy (tự động)** lấy màu quanh vùng chọn (hợp với giấy scan ngả vàng), hoặc màu tuỳ chọn.
 
 **Thumbnails (giống PDF-XChange)**: chọn nhiều trang (Ctrl/Shift), kéo để đổi thứ tự, xoay, xoá,

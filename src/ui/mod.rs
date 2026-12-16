@@ -1,5 +1,6 @@
 //! Giao diện PdfEdit: nhiều tab, menu song ngữ, các chế độ xem.
 
+mod ctxmenu;
 pub mod i18n;
 pub mod instance;
 pub mod settings;
@@ -32,7 +33,7 @@ pub enum Tool {
 }
 
 impl Tool {
-    fn label(&self) -> &'static str {
+    pub(super) fn label(&self) -> &'static str {
         match self {
             Tool::Pan => tr("✋ Pan (Shift+V)", "✋ Pan (Shift+V)"),
             Tool::Select => tr("⬉ Chọn (V)", "⬉ Select (V)"),
@@ -104,6 +105,9 @@ pub struct App {
     session_saved_at: Instant,
     fullscreen: bool,
     last_drop: Option<(Instant, usize, usize)>,
+    /// (trang, toạ độ hiển thị) nơi vừa bấm chuột phải
+    pub ctx_point: Option<(usize, Pos2)>,
+    props: Option<ctxmenu::PropsDialog>,
 }
 
 impl App {
@@ -146,6 +150,8 @@ impl App {
             session_saved_at: Instant::now(),
             fullscreen: false,
             last_drop: None,
+            ctx_point: None,
+            props: None,
         };
         // mở lại các file của lần trước
         if app.settings.restore_session && app.pdfium.is_some() {
@@ -175,7 +181,7 @@ impl App {
         self.tabs.get_mut(self.active)
     }
 
-    fn report<T>(&mut self, r: anyhow::Result<T>) -> Option<T> {
+    pub(super) fn report<T>(&mut self, r: anyhow::Result<T>) -> Option<T> {
         match r {
             Ok(v) => Some(v),
             Err(e) => {
@@ -424,7 +430,7 @@ impl App {
         }
     }
 
-    fn copy_selected(&mut self) -> bool {
+    pub(super) fn copy_selected(&mut self) -> bool {
         let Some(tab) = self.tabs.get(self.active) else { return false };
         let Some(s) = &tab.sel else { return false };
         let r = tab.ed.copy_object(s.page, s.index);
@@ -437,7 +443,7 @@ impl App {
         false
     }
 
-    fn delete_selected(&mut self) {
+    pub(super) fn delete_selected(&mut self) {
         let Some(tab) = self.tabs.get_mut(self.active) else { return };
         let Some(s) = tab.sel.take() else { return };
         let r = tab.ed.delete_object(s.page, s.index);
@@ -445,7 +451,7 @@ impl App {
     }
 
     /// Dán. `in_place`: đúng vị trí gốc. Nếu không: đặt tâm tại con trỏ (nếu trên trang).
-    fn paste(&mut self, ctx: &egui::Context, in_place: bool) {
+    pub(super) fn paste(&mut self, ctx: &egui::Context, in_place: bool) {
         let Some(tab) = self.tabs.get(self.active) else { return };
         let (page, at) = match (in_place, tab.hover) {
             (false, Some((pg, d))) => (pg, Some(d)),
@@ -509,7 +515,7 @@ impl App {
         }
     }
 
-    fn rotate_selected(&mut self, ctx: &egui::Context, deg: f32) {
+    pub(super) fn rotate_selected(&mut self, ctx: &egui::Context, deg: f32) {
         let Some(tab) = self.tabs.get_mut(self.active) else { return };
         let Some(s) = &tab.sel else { return };
         let (page, index) = (s.page, s.index);
@@ -557,7 +563,7 @@ impl App {
         self.report(r);
     }
 
-    fn delete_pages(&mut self) {
+    pub(super) fn delete_pages(&mut self) {
         let Some(tab) = self.tabs.get_mut(self.active) else { return };
         let pages = tab.selected_pages();
         if pages.len() >= tab.ed.page_count() {
@@ -736,6 +742,7 @@ impl eframe::App for App {
 
         self.signature_window(&ctx);
         self.goto_dialog(&ctx);
+        self.props_dialog(&ctx);
         self.close_tab_dialog(&ctx);
         self.close_app_dialog(&ctx);
 
@@ -911,7 +918,7 @@ impl App {
         }
     }
 
-    fn set_tool(&mut self, t: Tool) {
+    pub(super) fn set_tool(&mut self, t: Tool) {
         self.tool = t;
         if t.is_region() {
             if let Some(tab) = self.tab() {
@@ -925,7 +932,7 @@ impl App {
         ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(self.fullscreen));
     }
 
-    fn undo(&mut self) {
+    pub(super) fn undo(&mut self) {
         if let Some(t) = self.tab() {
             let r = t.ed.undo();
             t.after_doc_change();
@@ -933,7 +940,7 @@ impl App {
         }
     }
 
-    fn redo(&mut self) {
+    pub(super) fn redo(&mut self) {
         if let Some(t) = self.tab() {
             let r = t.ed.redo();
             t.after_doc_change();
