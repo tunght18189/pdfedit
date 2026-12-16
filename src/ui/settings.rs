@@ -29,12 +29,39 @@ pub enum Fit {
     Page,
 }
 
+/// Hướng chia màn hình (Split View).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SplitDir {
+    /// hai khung trái – phải
+    Vertical,
+    /// hai khung trên – dưới
+    Horizontal,
+}
+
+/// Đồng bộ hai khung của Split View.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum SyncMode {
+    #[default]
+    Off,
+    /// cùng số trang
+    Page,
+    /// cùng trang, zoom và vị trí cuộn
+    Document,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct SessionDoc {
     pub path: PathBuf,
     pub page: usize,
     pub zoom: f32,
     pub fit: Fit,
+    /// khung chứa tab (0 = trái/trên, 1 = phải/dưới)
+    #[serde(default)]
+    pub pane: u8,
+}
+
+fn half() -> f32 {
+    0.5
 }
 
 fn yes() -> bool {
@@ -69,6 +96,24 @@ pub struct Settings {
     pub session: Vec<SessionDoc>,
     #[serde(default)]
     pub active: usize,
+    /// tab đang mở ở khung thứ hai
+    #[serde(default)]
+    pub active_right: usize,
+    #[serde(default)]
+    pub split: Option<SplitDir>,
+    #[serde(default = "half")]
+    pub split_ratio: f32,
+    #[serde(default)]
+    pub sync: SyncMode,
+    /// hai trang: trang đầu đứng riêng (trang bìa)
+    #[serde(default)]
+    pub cover_page: bool,
+    #[serde(default)]
+    pub rulers: bool,
+    #[serde(default)]
+    pub grid: bool,
+    #[serde(default)]
+    pub crosshair: bool,
     #[serde(default)]
     pub recent: Vec<PathBuf>,
 }

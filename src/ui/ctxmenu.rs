@@ -2,6 +2,7 @@
 
 use super::i18n::tr;
 use super::util::{downscale, set_system_clipboard};
+use super::tab::view_geom;
 use super::{view, App, Tool};
 use eframe::egui::{self, Vec2};
 use pdfedit::engine::ZOrder;
@@ -23,10 +24,10 @@ const MM: f32 = 25.4 / 72.0;
 impl App {
     /// Gọi khi bấm phải trên vùng xem: chọn đối tượng dưới con trỏ (nếu có).
     pub(super) fn on_secondary_click(&mut self, ctx: &egui::Context, alt: bool) {
-        let Some(tab) = self.tabs.get_mut(self.active) else { return };
+        let Some((tab, doc)) = cur!(self) else { return };
         self.ctx_point = tab.hover;
         let Some((pg, d)) = tab.hover else { return };
-        let Ok(g) = tab.ed.geom(pg) else { return };
+        let Ok(g) = view_geom(&doc.ed, pg, tab.view_rot) else { return };
         let (px, py) = g.to_page.apply(d.x, d.y);
         // bấm phải bên trong đối tượng đang chọn: giữ nguyên
         if let Some(s) = &tab.sel {
@@ -37,9 +38,9 @@ impl App {
                 }
             }
         }
-        match tab.ed.hit_test(pg, px, py, alt) {
+        match doc.ed.hit_test(pg, px, py, alt) {
             Some(info) => {
-                tab.sel = Some(view::make_selection(ctx, tab, pg, &info));
+                tab.sel = Some(view::make_selection(ctx, &doc.ed, tab.id, pg, &info));
                 if !matches!(self.tool, Tool::Select | Tool::Pan) {
                     self.tool = Tool::Select;
                 }
@@ -50,11 +51,11 @@ impl App {
 
     pub(super) fn context_menu_ui(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         ui.set_min_width(250.0);
-        let Some(tab) = self.tabs.get(self.active) else { return };
+        let Some((tab, doc)) = cur_ref!(self) else { return };
         let sel = tab.sel.as_ref().map(|s| (s.page, s.index));
         let has_clip = self.clip.is_some();
         let page = self.ctx_point.map(|(p, _)| p).unwrap_or(tab.page);
-        let (cu, cr) = (tab.ed.can_undo(), tab.ed.can_redo());
+        let (cu, cr) = (doc.ed.can_undo(), doc.ed.can_redo());
 
         let item = |ui: &mut egui::Ui, text: &str, key: &str| -> bool {
             let b = egui::Button::new(text).shortcut_text(key);
@@ -62,7 +63,7 @@ impl App {
         };
 
         if let Some((pg, idx)) = sel {
-            let can_flatten = tab.ed.can_flatten(pg, idx);
+            let can_flatten = doc.ed.can_flatten(pg, idx);
             if item(ui, tr("✂ Cắt", "✂ Cut"), "Ctrl+X") {
                 if self.copy_selected() {
                     self.delete_selected();
@@ -194,16 +195,16 @@ impl App {
                     ui.close();
                 }
                 if ui.button(tr("➕ Chèn trang trắng phía sau", "➕ Insert blank page after")).clicked() {
-                    if let Some(t) = self.tabs.get_mut(self.active) {
-                        let r = t.ed.insert_blank(page + 1);
-                        t.after_doc_change();
-                        t.goto(page + 1);
+                    if let Some((t, doc)) = cur!(self) {
+                        let r = doc.ed.insert_blank(page + 1);
+                        t.after_doc_change(&doc.ed);
+                        t.goto(page + 1, doc.ed.page_count());
                         self.report(r);
                     }
                     ui.close();
                 }
                 if ui.button(tr("🗑 Xoá trang này", "🗑 Delete this page")).clicked() {
-                    if let Some(t) = self.tabs.get_mut(self.active) {
+                    if let Some((t, _)) = cur!(self) {
                         t.thumb_sel = [page].into();
                     }
                     self.delete_pages();
@@ -215,69 +216,71 @@ impl App {
 
     fn paste_at_ctx(&mut self, ctx: &egui::Context) {
         // dán tại điểm vừa bấm phải
-        if let (Some(p), Some(t)) = (self.ctx_point, self.tabs.get_mut(self.active)) {
-            t.hover = Some(p);
+        if let Some(p) = self.ctx_point {
+            if let Some((t, _)) = cur!(self) {
+                t.hover = Some(p);
+            }
         }
         self.paste(ctx, false);
     }
 
     fn reorder_selected(&mut self, ctx: &egui::Context, o: ZOrder) {
-        let Some(tab) = self.tabs.get_mut(self.active) else { return };
+        let Some((tab, doc)) = cur!(self) else { return };
         let Some((pg, idx)) = tab.sel.as_ref().map(|s| (s.page, s.index)) else { return };
-        match tab.ed.reorder_object(pg, idx, o) {
-            Ok(new_idx) => view::select_index(ctx, tab, pg, new_idx),
+        match doc.ed.reorder_object(pg, idx, o) {
+            Ok(new_idx) => view::select_index(ctx, tab, &doc.ed, pg, new_idx),
             Err(e) => self.status = format!("{}: {e}", tr("Lỗi", "Error")),
         }
     }
 
     fn flip_selected(&mut self, ctx: &egui::Context, horizontal: bool) {
-        let Some(tab) = self.tabs.get_mut(self.active) else { return };
+        let Some((tab, doc)) = cur!(self) else { return };
         let Some((pg, idx)) = tab.sel.as_ref().map(|s| (s.page, s.index)) else { return };
-        match tab.ed.flip_object(pg, idx, horizontal) {
-            Ok(()) => view::select_index(ctx, tab, pg, idx),
+        match doc.ed.flip_object(pg, idx, horizontal) {
+            Ok(()) => view::select_index(ctx, tab, &doc.ed, pg, idx),
             Err(e) => self.status = format!("{}: {e}", tr("Lỗi", "Error")),
         }
     }
 
     pub(super) fn flatten_selected(&mut self) {
-        let Some(tab) = self.tabs.get_mut(self.active) else { return };
+        let Some((tab, doc)) = cur!(self) else { return };
         let Some((pg, idx)) = tab.sel.as_ref().map(|s| (s.page, s.index)) else { return };
         tab.sel = None;
-        let r = tab.ed.flatten_object(pg, idx);
+        let r = doc.ed.flatten_object(pg, idx);
         if self.report(r).is_some() {
             self.status = tr("Đã gộp đối tượng vào trang (Ctrl+Z để hoàn tác).", "Object flattened into the page (Ctrl+Z to undo).").into();
         }
     }
 
     fn flatten_page(&mut self, page: usize) {
-        let Some(tab) = self.tabs.get_mut(self.active) else { return };
+        let Some((tab, doc)) = cur!(self) else { return };
         tab.sel = None;
-        let r = tab.ed.flatten_page(page);
+        let r = doc.ed.flatten_page(page);
         if let Some(n) = self.report(r) {
             self.status = format!("{} {} {}", tr("Đã gộp", "Flattened"), n, tr("đối tượng trên trang.", "object(s) on the page."));
         }
     }
 
     fn flatten_all(&mut self) {
-        let Some(tab) = self.tabs.get_mut(self.active) else { return };
+        let Some((tab, doc)) = cur!(self) else { return };
         tab.sel = None;
-        let r = tab.ed.flatten_all();
+        let r = doc.ed.flatten_all();
         if let Some(n) = self.report(r) {
             self.status = format!("{} {} {}", tr("Đã gộp", "Flattened"), n, tr("đối tượng trên toàn tài liệu.", "object(s) in the document."));
         }
     }
 
     fn rotate_one_page(&mut self, page: usize, cw: bool) {
-        let Some(tab) = self.tabs.get_mut(self.active) else { return };
-        let r = tab.ed.rotate_pages(&[page], cw);
-        tab.after_doc_change();
+        let Some((tab, doc)) = cur!(self) else { return };
+        let r = doc.ed.rotate_pages(&[page], cw);
+        tab.after_doc_change(&doc.ed);
         self.report(r);
     }
 
     fn save_selected_to_library(&mut self) {
-        let Some(tab) = self.tabs.get(self.active) else { return };
+        let Some((tab, doc)) = cur_ref!(self) else { return };
         let Some((pg, idx)) = tab.sel.as_ref().map(|s| (s.page, s.index)) else { return };
-        let r = tab.ed.render_object(pg, idx, None);
+        let r = doc.ed.render_object(pg, idx, None);
         let Some((img, _)) = self.report(r) else { return };
         let dir = pdfedit::paths::paths().signatures_dir();
         let _ = std::fs::create_dir_all(&dir);
@@ -292,9 +295,9 @@ impl App {
     }
 
     fn export_selected_png(&mut self) {
-        let Some(tab) = self.tabs.get(self.active) else { return };
+        let Some((tab, doc)) = cur_ref!(self) else { return };
         let Some((pg, idx)) = tab.sel.as_ref().map(|s| (s.page, s.index)) else { return };
-        let r = tab.ed.render_object(pg, idx, None);
+        let r = doc.ed.render_object(pg, idx, None);
         let Some((img, _)) = self.report(r) else { return };
         if let Some(p) = rfd::FileDialog::new().add_filter("PNG", &["png"]).set_file_name("object.png").save_file() {
             if let Err(e) = img.save(&p) {
@@ -306,9 +309,9 @@ impl App {
     }
 
     fn open_props(&mut self) {
-        let Some(tab) = self.tabs.get(self.active) else { return };
+        let Some((tab, doc)) = cur_ref!(self) else { return };
         let Some(s) = &tab.sel else { return };
-        let Ok(g) = tab.ed.geom(s.page) else { return };
+        let Ok(g) = doc.ed.geom(s.page) else { return };
         // khung trong toạ độ hiển thị
         let md = s.frame.then(&g.to_disp);
         let (cx, cy) = md.apply(0.5, 0.5);
@@ -352,8 +355,8 @@ impl App {
             });
         if apply {
             let (page, index, cx, cy, w, h, angle) = (p.page, p.index, p.cx / MM, p.cy / MM, p.w / MM, p.h / MM, p.angle);
-            if let Some(tab) = self.tabs.get_mut(self.active) {
-                if let (Ok(g), Some(s)) = (tab.ed.geom(page), tab.sel.as_ref().filter(|s| s.page == page && s.index == index)) {
+            if let Some((tab, doc)) = cur!(self) {
+                if let (Ok(g), Some(s)) = (doc.ed.geom(page), tab.sel.as_ref().filter(|s| s.page == page && s.index == index)) {
                     let md = s.frame.then(&g.to_disp);
                     // khung mới trong toạ độ hiển thị: ô đơn vị (v hướng lên) -> xoay theo chiều kim đồng hồ
                     let (sn, cs) = angle.to_radians().sin_cos();
@@ -362,8 +365,8 @@ impl App {
                     let md2 = Affine { e: cx - ox, f: cy - oy, ..a };
                     let td = md.invert().then(&md2);
                     let tp = g.to_disp.then(&td).then(&g.to_page);
-                    match tab.ed.transform_object(page, index, tp) {
-                        Ok(()) => view::select_index(ctx, tab, page, index),
+                    match doc.ed.transform_object(page, index, tp) {
+                        Ok(()) => view::select_index(ctx, tab, &doc.ed, page, index),
                         Err(e) => self.status = format!("{}: {e}", tr("Lỗi", "Error")),
                     }
                 }

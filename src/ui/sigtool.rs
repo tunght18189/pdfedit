@@ -51,7 +51,7 @@ impl App {
         let mut open = self.sig.open;
         let mut place: Option<RgbaImage> = None;
         let mut remove: Option<usize> = None;
-        let has_doc = !self.tabs.is_empty();
+        let has_doc = self.has_doc();
         egui::Window::new(tr("✍ Chữ ký / con dấu – xoá nền", "✍ Signature / stamp – remove background"))
             .open(&mut open)
             .default_width(520.0)

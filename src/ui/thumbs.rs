@@ -21,7 +21,7 @@ impl App {
         self.thumb_panel_rect = Some(panel_rect);
         ui.horizontal(|ui| {
             ui.strong(tr("Trang", "Pages"));
-            ui.add_enabled_ui(!self.tabs.is_empty(), |ui| {
+            ui.add_enabled_ui(self.has_doc(), |ui| {
                 ui.menu_button(tr("Tuỳ chọn ▾", "Options ▾"), |ui| self.page_ops_buttons(ui));
                 if ui.small_button("⟲").on_hover_text(tr("Xoay trái", "Rotate left")).clicked() {
                     self.rotate_pages(false);
@@ -38,11 +38,13 @@ impl App {
         let night = self.settings.night;
         let files_hover = self.files_hovering;
         let os_ptr = self.os_pointer;
-        let Some(tab) = self.tabs.get_mut(self.active) else {
+        let Some((tab, doc)) = cur!(self) else {
             ui.label(tr("Kéo thả file PDF / ảnh vào đây.", "Drop PDF / image files here."));
             return;
         };
-        let n = tab.ed.page_count();
+        let ed = &mut doc.ed;
+        let doc_thumbs = &mut doc.thumbs;
+        let n = ed.page_count();
         let pointer = ctx.input(|i| i.pointer.hover_pos());
         let thumb_w = (ui.available_width() - 30.0).clamp(60.0, 400.0);
         let mut renders_left = 3;
@@ -53,26 +55,26 @@ impl App {
 
         egui::ScrollArea::vertical().id_salt(("thumbs", tab.id)).auto_shrink([false, false]).show(ui, |ui| {
             for i in 0..n {
-                let ar = tab.ed.geom(i).map(|g| g.disp_h / g.disp_w).unwrap_or(1.414).clamp(0.2, 5.0);
+                let ar = ed.geom(i).map(|g| g.disp_h / g.disp_w).unwrap_or(1.414).clamp(0.2, 5.0);
                 let size = Vec2::new(thumb_w, thumb_w * ar);
                 ui.vertical_centered(|ui| {
                     let (rect, resp) = ui.allocate_exact_size(size, Sense::click_and_drag());
                     rects.push(rect);
                     if ui.is_rect_visible(rect) {
-                        let ver = tab.ed.page_versions.get(i).copied().unwrap_or(0);
-                        let need = tab.thumbs.get(&i).map(|(v, nt, _)| *v != ver || *nt != night).unwrap_or(true);
+                        let ver = ed.page_versions.get(i).copied().unwrap_or(0);
+                        let need = doc_thumbs.get(&i).map(|(v, nt, _)| *v != ver || *nt != night).unwrap_or(true);
                         if need && renders_left > 0 {
                             renders_left -= 1;
-                            if let Ok(img) = tab.ed.render(i, (thumb_w * ppp) as u32) {
+                            if let Ok(img) = ed.render(i, (thumb_w * ppp) as u32) {
                                 let t = ctx.load_texture(format!("t{}_{}", tab.id, i), to_color_image_night(&img, night), egui::TextureOptions::LINEAR);
-                                tab.thumbs.insert(i, (ver, night, t));
+                                doc_thumbs.insert(i, (ver, night, t));
                             }
                         } else if need {
                             ctx.request_repaint();
                         }
                         let p = ui.painter();
                         p.rect_filled(rect, 0.0, if night { Color32::from_gray(30) } else { Color32::WHITE });
-                        if let Some((_, _, t)) = tab.thumbs.get(&i) {
+                        if let Some((_, _, t)) = doc_thumbs.get(&i) {
                             p.image(t.id(), rect, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
                         }
                         let stroke = if tab.thumb_sel.contains(&i) {
@@ -174,14 +176,14 @@ impl App {
             }
         }
         if let Some((pages, to)) = move_req {
-            let r = tab.ed.move_pages(&pages, to);
+            let r = ed.move_pages(&pages, to);
             match r {
                 Ok(newidx) => {
                     tab.thumb_sel = newidx.iter().copied().collect();
                     if let Some(&f) = newidx.first() {
                         tab.page = f;
                     }
-                    tab.after_doc_change();
+                    tab.after_doc_change(ed);
                 }
                 Err(e) => self.status = format!("{}: {e}", tr("Lỗi", "Error")),
             }

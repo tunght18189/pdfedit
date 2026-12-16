@@ -59,10 +59,12 @@ file chạy hoặc trỏ `PDFIUM_DIR` tới thư mục chứa nó, rồi `cargo 
 | Ctrl+V | Dán tại vị trí chuột (cũng dán được ảnh từ clipboard Windows, ví dụ Snipping Tool) |
 | Ctrl+Shift+V | Paste in Place (đúng vị trí gốc, dán được sang trang khác) |
 | Del | Xoá đối tượng đang chọn (hoặc trang khi đang ở Thumbnails) |
-| Ctrl+R | Xoay đối tượng 90° |
+| Ctrl+Shift+R | Xoay đối tượng 90° |
 | Ctrl+Z / Ctrl+Y | Undo / Redo (40 bước) |
 | Ctrl+lăn chuột, Ctrl + / Ctrl − | Zoom |
-| Ctrl+0 / Ctrl+1 / Ctrl+2 | Vừa trang / 100% / Vừa chiều rộng |
+| Ctrl+9 / Ctrl+0 / Ctrl+8 | Vừa trang / Vừa chiều rộng / 100% (như Revu) |
+| Ctrl+4 … Ctrl+7 | Một trang / Cuộn liên tục / Hai trang / Hai trang cuộn liên tục |
+| Ctrl+2 / Ctrl+H / Ctrl+1 / Ctrl+Shift+2 | Chia dọc / Chia ngang / Chuyển khung / Bỏ chia |
 | PgUp / PgDn, Home / End, Ctrl+G | Trang trước / sau, đầu / cuối, đến trang |
 | F4 / F11 | Ẩn hiện bảng trang / Toàn màn hình |
 | Ctrl+O / Ctrl+N / Ctrl+S / Ctrl+Shift+S | Mở / Tạo mới / Lưu / Lưu thành |
@@ -83,6 +85,17 @@ thả ở đâu chèn đúng chỗ đó. Thả vào vùng xem trang thì mở th
 **Xem như trình đọc PDF** (menu Xem / View và thanh trạng thái): một trang, cuộn liên tục, hai trang,
 hai trang cuộn liên tục; vừa chiều rộng, vừa trang, 100%, các mức zoom; ô nhập số trang; chế độ đọc ban đêm
 (đảo độ sáng, giữ màu dấu và chữ ký); toàn màn hình; ẩn hiện bảng trang và thanh công cụ.
+
+**Split View (giống Bluebeam Revu)**: chia dọc (Ctrl+2) hoặc ngang (Ctrl+H) để xem hai file cùng lúc, hoặc hai
+trang khác nhau của cùng một file. Mỗi khung có thanh tab riêng; mở file sẽ mở vào khung đang chọn (viền xanh).
+Ctrl+1 chuyển khung, Ctrl+I bật/tắt chia, Shift+F12 chia đều (hoặc bấm đúp thanh chia), Ctrl+Shift+2 bỏ chia.
+Bấm phải vào tab để chuyển sang / mở ở khung kia. Đồng bộ trang hoặc đồng bộ cả tài liệu (trang, zoom, cuộn)
+trong menu Xem / Cửa sổ.
+
+**Menu Xem kiểu Revu**: Vừa trang Ctrl+9, Vừa chiều rộng Ctrl+0, Kích thước thật Ctrl+8; Một trang Ctrl+4,
+Cuộn liên tục Ctrl+5, Hai trang Ctrl+6, Hai trang cuộn liên tục Ctrl+7; trang bìa riêng khi xem hai trang;
+xoay khi xem (Ctrl+Shift+Plus / Minus, không đổi file); thước kẻ mm (Ctrl+R); lưới (Shift+F9);
+đường chữ thập toàn màn hình.
 
 **Nhiều tab**: mỗi file một tab; mở file khi PdfEdit đang chạy (bấm đúp, "Open with") sẽ mở thành tab mới
 trong cửa sổ đó. Khi tắt, PdfEdit nhớ các file đang mở (trang, mức zoom) và mở lại ở lần chạy sau.
