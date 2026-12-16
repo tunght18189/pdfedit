@@ -1270,7 +1270,7 @@ impl App {
                         .fill(if active { ui.visuals().selection.bg_fill.gamma_multiply(0.6) } else { ui.visuals().faint_bg_color })
                         .corner_radius(4.0)
                         .inner_margin(egui::Margin::symmetric(8, 3));
-                    let r = frame.show(ui, |ui| {
+                    frame.show(ui, |ui| {
                         ui.horizontal(|ui| {
                             let name = t.title();
                             let resp = ui.add(egui::Label::new(egui::RichText::new(name).strong()).sense(egui::Sense::click()));
@@ -1289,9 +1289,6 @@ impl App {
                             }
                         });
                     });
-                    if r.response.interact(egui::Sense::click()).clicked() {
-                        activate = Some(i);
-                    }
                 }
                 if ui.button("➕").on_hover_text(tr("Mở file (Ctrl+O)", "Open file (Ctrl+O)")).clicked() {
                     self.open_dialog();
