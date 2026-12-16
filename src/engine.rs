@@ -491,8 +491,103 @@ impl Editor {
         if dpi <= 0.0 { 200.0 } else { dpi.clamp(96.0, 400.0) }
     }
 
-    /// Snapshot: chụp vùng thành ảnh (giữ độ phân giải của ảnh scan). Ngoài lasso là trong suốt.
+    /// Ảnh scan nền thẳng trục (không xoay lệch) lớn nhất giao với `bbox`.
+    /// Trả về (chỉ số, ma trận ảnh, rộng px, cao px).
+    fn bg_grid(&self, page: usize, bbox: &R, below: Option<usize>) -> Option<(usize, Affine, u32, u32)> {
+        let p = self.doc.pages().get(page as i32).ok()?;
+        let mut best: Option<(usize, Affine, u32, u32, f32)> = None;
+        for (i, o) in p.objects().iter().enumerate() {
+            if below.map(|b| i >= b).unwrap_or(false) {
+                break;
+            }
+            let Some(img) = o.as_image_object() else { continue };
+            let Ok(q) = o.bounds() else { continue };
+            let ob = quad_to_r(&q);
+            if !ob.overlaps(bbox) {
+                continue;
+            }
+            let (Ok(m), Ok(w), Ok(h)) = (img.matrix(), img.width(), img.height()) else { continue };
+            let m = to_affine(&m);
+            let axis = (m.b.abs() < 1e-4 && m.c.abs() < 1e-4) || (m.a.abs() < 1e-4 && m.d.abs() < 1e-4);
+            if !axis || w <= 0 || h <= 0 {
+                continue;
+            }
+            let area = ob.w() * ob.h();
+            if best.as_ref().map(|b| area > b.4).unwrap_or(true) {
+                best = Some((i, m, w as u32, h as u32, area));
+            }
+        }
+        best.map(|(i, m, w, h, _)| (i, m, w, h))
+    }
+
+    /// Snapshot: chụp vùng thành ảnh. Ngoài lasso là trong suốt.
+    /// Vùng chỉ có ảnh scan: cắt thẳng điểm ảnh gốc (không vẽ lại, không nội suy -> nét y hệt bản gốc).
+    /// Vùng có chữ / nét vẽ / đối tượng khác chồng lên: vẽ lại ở đúng độ phân giải ảnh scan.
     pub fn snapshot(&self, page: usize, region: &Region) -> Result<ClipItem> {
+        let bbox = region.bbox();
+        if let Some((bi, m, w, h)) = self.bg_grid(page, &bbox, None) {
+            let others = self.objects(page)?.iter().any(|o| o.index != bi && o.bounds.overlaps(&bbox));
+            if !others {
+                if let Some(c) = self.snapshot_raw(page, region, bi, &m, w, h)? {
+                    return Ok(c);
+                }
+            }
+        }
+        self.snapshot_render(page, region)
+    }
+
+    fn snapshot_raw(&self, page: usize, region: &Region, bi: usize, m: &Affine, w: u32, h: u32) -> Result<Option<ClipItem>> {
+        let g = self.geom(page)?;
+        let bbox = region.bbox();
+        let inv = m.invert();
+        // vùng chọn -> ô điểm ảnh nguồn, làm tròn ra ngoài theo đúng lưới điểm ảnh
+        let ub = bbox.transform(&inv);
+        let sx0 = (ub.x0 * w as f32).floor().clamp(0.0, w as f32) as u32;
+        let sx1 = (ub.x1 * w as f32).ceil().clamp(0.0, w as f32) as u32;
+        let sy0 = ((1.0 - ub.y1) * h as f32).floor().clamp(0.0, h as f32) as u32;
+        let sy1 = ((1.0 - ub.y0) * h as f32).ceil().clamp(0.0, h as f32) as u32;
+        if sx1 <= sx0 || sy1 <= sy0 {
+            return Ok(None);
+        }
+        let raw = {
+            let p = self.doc.pages().get(page as i32)?;
+            let o = p.objects().get(bi)?;
+            o.as_image_object().unwrap().get_raw_image()?.to_rgba8()
+        };
+        if raw.width() != w || raw.height() != h {
+            return Ok(None);
+        }
+        // khung trên trang đúng bằng các điểm ảnh đã cắt
+        let px_to_page = |px: f32, py: f32| m.apply(px / w as f32, 1.0 - py / h as f32);
+        let corners = [px_to_page(sx0 as f32, sy0 as f32), px_to_page(sx1 as f32, sy0 as f32), px_to_page(sx1 as f32, sy1 as f32), px_to_page(sx0 as f32, sy1 as f32)];
+        let rect = R::from_points(&corners);
+        let d = rect.transform(&g.to_disp);
+        // trục u của ảnh nằm ngang hay dọc trên màn hình (trang / ảnh có thể bị xoay 90°)
+        let md = m.then(&g.to_disp);
+        let u_horizontal = md.a.abs() >= md.b.abs();
+        let (cw, ch) = (sx1 - sx0, sy1 - sy0);
+        let (ow, oh) = if u_horizontal { (cw, ch) } else { (ch, cw) };
+        let mut out = RgbaImage::new(ow, oh);
+        let poly = matches!(region, Region::Poly(_));
+        for oy in 0..oh {
+            for ox in 0..ow {
+                let dx = d.x0 + (ox as f32 + 0.5) / ow as f32 * d.w();
+                let dy = d.y0 + (oy as f32 + 0.5) / oh as f32 * d.h();
+                let (x, y) = g.to_page.apply(dx, dy);
+                if poly && !region.contains(x, y) {
+                    continue;
+                }
+                let (u, v) = inv.apply(x, y);
+                let spx = ((u * w as f32).floor() as i64).clamp(0, w as i64 - 1) as u32;
+                let spy = (((1.0 - v) * h as f32).floor() as i64).clamp(0, h as i64 - 1) as u32;
+                out.put_pixel(ox, oy, *raw.get_pixel(spx, spy));
+            }
+        }
+        Ok(Some(ClipItem { image: out, rect, page }))
+    }
+
+    /// Snapshot bằng cách vẽ lại vùng ở độ phân giải của ảnh scan (khi có nội dung khác chồng lên).
+    fn snapshot_render(&self, page: usize, region: &Region) -> Result<ClipItem> {
         let bbox = region.bbox();
         let g = self.geom(page)?;
         let dpi = self.effective_dpi(page, &bbox);
@@ -500,7 +595,6 @@ impl Editor {
         let wpx = (g.disp_w * scale).round().min(14000.0) as u32;
         let scale = wpx as f32 / g.disp_w;
         let full = self.render(page, wpx)?;
-        // khung vùng chọn trong toạ độ hiển thị -> pixel
         let d = bbox.transform(&g.to_disp);
         let x0 = (d.x0 * scale).floor().max(0.0) as u32;
         let y0 = (d.y0 * scale).floor().max(0.0) as u32;
@@ -520,10 +614,53 @@ impl Editor {
                 }
             }
         }
-        // khung thực trên trang ứng với vùng pixel đã cắt
         let back = R { x0: x0 as f32 / scale, y0: y0 as f32 / scale, x1: x1 as f32 / scale, y1: y1 as f32 / scale };
         let rect = back.transform(&g.to_page);
         Ok(ClipItem { image: out, rect, page })
+    }
+
+    /// Nếu đối tượng ảnh có cùng kích thước điểm ảnh với ảnh scan bên dưới (vừa dán từ Snapshot),
+    /// dịch nó tới đúng lưới điểm ảnh của ảnh scan. Khi hiển thị, hai ảnh được co giãn giống hệt
+    /// nhau nên ảnh dán sắc nét y như bản gốc. Không tạo bước undo riêng.
+    pub fn align_to_background(&mut self, page: usize, index: usize) -> Result<bool> {
+        let (f, iw, ih, ob) = {
+            let p = self.doc.pages().get(page as i32)?;
+            let o = p.objects().get(index)?;
+            let Some(img) = o.as_image_object() else { return Ok(false) };
+            (to_affine(&img.matrix()?), img.width()? as f32, img.height()? as f32, quad_to_r(&o.bounds()?))
+        };
+        if iw <= 0.0 || ih <= 0.0 {
+            return Ok(false);
+        }
+        let Some((_, mb, bw, bh)) = self.bg_grid(page, &ob, Some(index)) else { return Ok(false) };
+        let (bw, bh) = (bw as f32, bh as f32);
+        // cùng hướng trục, cùng bước điểm ảnh (sai lệch < 2%)?
+        let close = |a: f32, b: f32| (a - b).abs() <= b.abs() * 0.02 + 1e-6;
+        let same = if mb.b.abs() < 1e-4 {
+            f.b.abs() < 1e-4 && f.c.abs() < 1e-4 && close(f.a / iw, mb.a / bw) && close(f.d / ih, mb.d / bh)
+        } else {
+            f.a.abs() < 1e-4 && f.d.abs() < 1e-4 && close(f.b / iw, mb.b / bw) && close(f.c / ih, mb.c / bh)
+        };
+        if !same {
+            return Ok(false);
+        }
+        // bước điểm ảnh chính xác của ảnh nền, và gốc ảnh dán làm tròn theo lưới đó
+        let target_a = mb.a / bw * iw;
+        let target_b = mb.b / bw * iw;
+        let target_c = mb.c / bh * ih;
+        let target_d = mb.d / bh * ih;
+        let (ue, ve) = mb.invert().apply(f.e, f.f);
+        let (gx, gy) = ((ue * bw).round() / bw, (ve * bh).round() / bh);
+        let (ex, ey) = mb.apply(gx, gy);
+        let target = Affine::new(target_a, target_b, target_c, target_d, ex, ey);
+        let t = f.invert().then(&target);
+        let p = self.doc.pages().get(page as i32)?;
+        let mut o = p.objects().get(index)?;
+        o.transform(t.a, t.b, t.c, t.d, t.e, t.f)?;
+        drop(o);
+        let mut p = self.doc.pages().get(page as i32)?;
+        p.regenerate_content()?;
+        Ok(true)
     }
 
     /// Erase Content: xoá thật nội dung trong vùng.
@@ -612,11 +749,18 @@ impl Editor {
         let g = self.geom(page)?;
         let mut p = self.doc.pages().get(page as i32)?;
         let has_alpha = img.pixels().any(|px| px[3] < 255);
+        let gray = img.pixels().all(|px| px[0] == px[1] && px[1] == px[2]);
+        let big = img.width() as u64 * img.height() as u64 > 6_000_000;
         let mut obj = if has_alpha {
             PdfPageImageObject::new(&self.doc, &DynamicImage::ImageRgba8(img.clone()))?
+        } else if big {
+            // ảnh rất lớn (ảnh chụp...): nén JPEG chất lượng cao để file không quá to
+            jpeg_image_object(&self.doc, &DynamicImage::ImageRgba8(img.clone()).to_rgb8(), 92)?
+        } else if gray {
+            // ảnh xám (bản scan đen trắng): lưu không mất dữ liệu, giữ nguyên nét chữ
+            PdfPageImageObject::new(&self.doc, &DynamicImage::ImageLuma8(DynamicImage::ImageRgba8(img.clone()).to_luma8()))?
         } else {
-            // ảnh đục: nén JPEG để file nhỏ
-            jpeg_image_object(&self.doc, &DynamicImage::ImageRgba8(img.clone()).to_rgb8(), 90)?
+            PdfPageImageObject::new(&self.doc, &DynamicImage::ImageRgb8(DynamicImage::ImageRgba8(img.clone()).to_rgb8()))?
         };
         // Ảnh gốc hướng "thẳng đứng" theo màn hình. Nếu trang bị xoay, xoay ảnh theo.
         // Ma trận: ô vuông đơn vị (0..1) -> khung hiển thị -> toạ độ trang.
@@ -627,7 +771,10 @@ impl Editor {
         let (vx, vy) = g.to_page.apply(d.x0, d.y0);
         obj.transform(ux - ox, uy - oy, vx - ox, vy - oy, ox, oy)?;
         p.objects_mut().add_image_object(obj)?;
-        Ok(p.objects().len() - 1)
+        let idx = p.objects().len() - 1;
+        drop(p);
+        let _ = self.align_to_background(page, idx);
+        Ok(idx)
     }
 
     /// Dán ảnh từ clipboard vào trang.

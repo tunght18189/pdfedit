@@ -541,8 +541,15 @@ impl App {
                         if changed {
                             let tp = g.to_disp.then(&td).then(&g.to_page);
                             let index = tab.sel.as_ref().unwrap().index;
+                            let is_move = matches!(d, Drag::Move { .. });
                             match tab.ed.transform_object(*page, index, tp) {
-                                Ok(()) => select_index(ctx, tab, *page, index),
+                                Ok(()) => {
+                                    if is_move {
+                                        // giữ ảnh dán khớp lưới điểm ảnh của bản scan -> không mờ
+                                        let _ = tab.ed.align_to_background(*page, index);
+                                    }
+                                    select_index(ctx, tab, *page, index)
+                                }
                                 Err(e) => self.status = format!("{}: {e}", tr("Lỗi", "Error")),
                             }
                         }
