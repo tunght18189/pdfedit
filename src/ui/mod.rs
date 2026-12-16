@@ -32,6 +32,7 @@ macro_rules! pane_cur {
     }};
 }
 
+mod annotui;
 mod ctxmenu;
 pub mod i18n;
 pub mod instance;
@@ -66,6 +67,8 @@ pub enum Tool {
     Cut,
     Erase,
     EditText,
+    /// công cụ chú thích
+    Annot(pdfedit::engine::AnnotKind),
 }
 
 impl Tool {
@@ -77,6 +80,7 @@ impl Tool {
             Tool::Cut => tr("✂ Cut Content (Shift+X)", "✂ Cut Content (Shift+X)"),
             Tool::Erase => tr("⌫ Erase Content (Shift+E)", "⌫ Erase Content (Shift+E)"),
             Tool::EditText => tr("𝐓 Sửa chữ (T)", "𝐓 Edit Text (T)"),
+            Tool::Annot(k) => annotui::kind_label(*k),
         }
     }
     fn is_region(&self) -> bool {
@@ -138,6 +142,12 @@ pub struct App {
     pub text_edit: Option<textool::TextEditState>,
     /// "Giữ khung" khi sửa chữ
     pub text_fit: bool,
+    /// ô nhập nội dung chú thích đang mở
+    pub annot_edit: Option<annotui::AnnotEdit>,
+    /// đường gấp khúc / đa giác đang vẽ
+    pub poly: Option<annotui::Poly>,
+    /// kiểu mới cho chú thích đang chọn, chờ nhả chuột để ghi: (trang, chỉ số, mô tả)
+    pub pending_style: Option<(usize, usize, pdfedit::engine::AnnotSpec)>,
 
     server: Option<instance::Server>,
     pub thumb_panel_rect: Option<Rect>,
@@ -193,6 +203,9 @@ impl App {
             sig: SigTool::default(),
             text_edit: None,
             text_fit: true,
+            annot_edit: None,
+            poly: None,
+            pending_style: None,
             server,
             thumb_panel_rect: None,
             files_hovering: false,
@@ -595,6 +608,9 @@ impl App {
     }
 
     pub(super) fn delete_selected(&mut self) {
+        if self.delete_selected_annot() {
+            return;
+        }
         let Some((tab, doc)) = cur!(self) else { return };
         let Some(s) = tab.sel.take() else { return };
         let r = doc.ed.delete_object(s.page, s.index);
@@ -825,9 +841,13 @@ impl App {
 
     pub(super) fn set_tool(&mut self, t: Tool) {
         self.tool = t;
-        if t.is_region() || t == Tool::EditText {
+        self.poly = None;
+        if t.is_region() || t == Tool::EditText || matches!(t, Tool::Annot(_)) {
             if let Some((tab, _)) = cur!(self) {
                 tab.sel = None;
+                if t.is_region() || t == Tool::EditText {
+                    tab.asel = None;
+                }
             }
         }
     }
@@ -919,12 +939,31 @@ impl eframe::App for App {
         if self.settings.show_toolbar && !self.fullscreen {
             egui::Panel::top("toolbar").show(ui, |ui| self.toolbar(ui, &ctx));
         }
+        if self.settings.show_annot_bar && !self.fullscreen {
+            egui::Panel::top("annotbar").show(ui, |ui| self.annot_bar(ui));
+        }
+        self.apply_pending_style(&ctx);
         egui::Panel::bottom("status").show(ui, |ui| self.status_bar(ui));
         if self.settings.show_thumbs && !self.fullscreen {
             egui::Panel::left("thumbs")
                 .resizable(true)
                 .default_size(self.settings.thumbs_width)
-                .show(ui, |ui| self.thumbnails(ui, &ctx));
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        if ui.selectable_label(!self.settings.side_comments, tr("▦ Trang", "▦ Pages")).clicked() {
+                            self.settings.side_comments = false;
+                        }
+                        if ui.selectable_label(self.settings.side_comments, tr("🗨 Ghi chú", "🗨 Comments")).clicked() {
+                            self.settings.side_comments = true;
+                        }
+                    });
+                    if self.settings.side_comments {
+                        self.thumb_panel_rect = None;
+                        self.comments_panel(ui);
+                    } else {
+                        self.thumbnails(ui, &ctx);
+                    }
+                });
         } else {
             self.thumb_panel_rect = None;
         }

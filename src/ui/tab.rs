@@ -31,6 +31,11 @@ pub enum Drag {
     /// (hu, hv): vị trí điểm kéo trong khung đơn vị của đối tượng
     Resize { hu: f32, hv: f32, cur: Pos2 },
     Rotate { start: Pos2, cur: Pos2 },
+    /// đang vẽ chú thích (toạ độ hiển thị của trang `page`)
+    Draw { page: usize, pts: Vec<Pos2> },
+    /// kéo / đổi kích thước chú thích đang chọn
+    AMove { start: Pos2, cur: Pos2 },
+    AResize { hu: f32, hv: f32, cur: Pos2 },
 }
 
 impl Drag {
@@ -92,6 +97,8 @@ pub struct Tab {
     pub last_zoom_change: Instant,
     pub wheel_acc: f32,
     pub sel: Option<Selected>,
+    /// chú thích đang chọn
+    pub asel: Option<super::annotui::ASel>,
     pub drag: Drag,
     pub tex: HashMap<usize, PageTex>,
     pub thumb_sel: BTreeSet<usize>,
@@ -123,6 +130,7 @@ impl Tab {
             last_zoom_change: Instant::now(),
             wheel_acc: 0.0,
             sel: None,
+            asel: None,
             drag: Drag::None,
             tex: HashMap::new(),
             thumb_sel: [0].into(),
@@ -146,6 +154,7 @@ impl Tab {
         }
         self.thumb_sel.retain(|&i| i < n);
         self.sel = None;
+        self.asel = None;
         self.drag = Drag::None;
     }
 

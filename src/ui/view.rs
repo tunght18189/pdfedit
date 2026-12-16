@@ -4,6 +4,7 @@ use super::i18n::tr;
 use super::settings::Fit;
 use super::tab::{apply, compute_layout, d2s, fit_zoom, render_view, rot_affine, s2d, view_geom, view_sizes, Drag, PageTex, Selected, Tab, MARGIN};
 use super::util::{downscale, to_color_image, to_color_image_night};
+use super::annotui::{self, ACtx};
 use super::{App, FillMode, Tool};
 use eframe::egui::{self, Color32, CursorIcon, Key, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, Vec2};
 use pdfedit::engine::{Editor, ObjInfo, PageGeom};
@@ -192,6 +193,7 @@ impl App {
         if ed.version() != tab.seen_doc_version {
             if !is_focus {
                 tab.sel = None;
+                tab.asel = None;
                 tab.drag = Drag::None;
             }
             tab.seen_doc_version = ed.version();
@@ -458,6 +460,8 @@ impl App {
         let middle = ctx.input(|i| i.pointer.middle_down());
         let space = ctx.input(|i| i.key_down(Key::Space));
         let effective_tool = if middle || space { Tool::Pan } else { tool_now };
+        let annot_kind = if let Tool::Annot(k) = effective_tool { Some(k) } else { None };
+        let mut annot_clicked = false;
 
         // khung đang chọn (toạ độ hiển thị của trang chứa nó)
         let sel_info = tab.sel.as_ref().and_then(|s| {
@@ -500,6 +504,8 @@ impl App {
                         let (_, r, _, md) = sel_info.as_ref().unwrap();
                         let c = d2s(*r, zoom, apply(md, Pos2::new(0.5, 0.5)));
                         cursor_for_dir(d2s(*r, zoom, apply(md, Pos2::new(u, v))) - c)
+                    } else if let Some(c) = annotui::hover_cursor(tab, ed, &screen_rects, zoom, rot, hp) {
+                        c
                     } else if inside_sel(hp) {
                         CursorIcon::Move
                     } else {
@@ -519,8 +525,11 @@ impl App {
             tab.drag = match effective_tool {
                 Tool::Pan => Drag::Pan,
                 Tool::EditText => Drag::None,
+                Tool::Annot(k) => annotui::draw_drag_start(k, &screen_rects, zoom, s),
                 Tool::Select => {
-                    if rot_hit(s) {
+                    if let Some(d) = annotui::select_drag_start(tab, ed, &screen_rects, zoom, rot, s) {
+                        d
+                    } else if rot_hit(s) {
                         let (_, r, _, _) = sel_info.as_ref().unwrap();
                         let d = s2d(*r, zoom, s);
                         Drag::Rotate { start: d, cur: d }
@@ -592,8 +601,9 @@ impl App {
                         *cur = s2d(r, zoom, p);
                     }
                 }
-                Drag::None => {}
+                Drag::None | Drag::Draw { .. } | Drag::AMove { .. } | Drag::AResize { .. } => {}
             }
+            annotui::dragged(tab, &screen_rects, zoom, cur_s, annot_kind, shift);
             // tự cuộn khi kéo sát mép
             if let Some(p) = cur_s {
                 if !matches!(tab.drag, Drag::Pan | Drag::None) {
@@ -610,6 +620,7 @@ impl App {
         }
 
         let mut region_op: Option<(usize, Region)> = None;
+        let mut annot_done: Option<Drag> = None;
         if resp.drag_stopped() {
             let drag = std::mem::replace(&mut tab.drag, Drag::None);
             match drag {
@@ -644,10 +655,29 @@ impl App {
                         }
                     }
                 }
+                d @ (Drag::Draw { .. } | Drag::AMove { .. } | Drag::AResize { .. }) => annot_done = Some(d),
                 _ => {}
             }
         }
-        if resp.clicked() && effective_tool == Tool::Select {
+        // ====================================================== chú thích: kết thúc kéo, bấm
+        {
+            let mut a = ACtx { edit: &mut self.annot_edit, poly: &mut self.poly, styles: &self.settings.annot_styles, author: &self.settings.author, status: &mut self.status };
+            if let Some(d) = annot_done {
+                annotui::finish_drag(d, tab, ed, &mut a, zoom, rot, annot_kind, shift);
+            }
+            let dbl = resp.double_clicked();
+            if let (true, Some(hs)) = (resp.clicked() || dbl, hover_screen) {
+                match effective_tool {
+                    Tool::Select => annot_clicked = annotui::select_click(tab, ed, &mut a, &screen_rects, zoom, rot, hs, dbl),
+                    Tool::Annot(k) => annotui::draw_click(k, tab, ed, &mut a, &screen_rects, zoom, rot, hs, dbl, shift),
+                    _ => {}
+                }
+            }
+            if a.poly.is_some() && !ctx.egui_wants_keyboard_input() && ctx.input(|i| i.key_pressed(Key::Enter)) {
+                annotui::finish_poly(tab, ed, &mut a, rot);
+            }
+        }
+        if resp.clicked() && effective_tool == Tool::Select && !annot_clicked {
             if let Some((pg, d)) = tab.hover {
                 if rot_hit(hover_screen.unwrap_or_default()) || handle_hit(hover_screen.unwrap_or_default()).is_some() {
                     // bấm vào điểm kéo: giữ nguyên lựa chọn
@@ -711,6 +741,24 @@ impl App {
                     super::textool::Outcome::None => {}
                 },
                 None => {}
+            }
+        }
+
+        // ====================================================== chú thích: lớp phủ, ô nhập nội dung
+        {
+            let a = ACtx { edit: &mut self.annot_edit, poly: &mut self.poly, styles: &self.settings.annot_styles, author: &self.settings.author, status: &mut self.status };
+            annotui::paint(ctx, &painter, tab, ed, &a, &screen_rects, zoom, rot, annot_kind, hover_screen, shift);
+        }
+        if let Some(e) = self.annot_edit.as_mut().filter(|e| e.tab_id == tab.id) {
+            if let Some(pr) = screen_rects.get(e.page).copied().flatten().filter(|r| r.intersects(view)) {
+                match annotui::edit_ui(ctx, ed, e, pr, zoom, rot) {
+                    annotui::Outcome::Commit => {
+                        let e = self.annot_edit.take().unwrap();
+                        annotui::commit_edit(e, tab, ed, &mut self.status);
+                    }
+                    annotui::Outcome::Cancel => self.annot_edit = None,
+                    annotui::Outcome::None => {}
+                }
             }
         }
 

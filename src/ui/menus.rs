@@ -137,9 +137,11 @@ impl App {
                 self.toggle_fullscreen(ctx);
             }
             self.placing = None;
+            self.poly = None;
             if let Some((t, _)) = cur!(self) {
                 t.drag = Drag::None;
                 t.sel = None;
+                t.asel = None;
             }
         }
         if !self.has_doc() {
@@ -154,6 +156,13 @@ impl App {
         if pressed(Key::T) && !shift {
             self.set_tool(Tool::EditText);
         }
+        if !shift {
+            for k in pdfedit::engine::AnnotKind::ALL {
+                if pressed(super::annotui::kind_key(k)) {
+                    self.set_tool(Tool::Annot(k));
+                }
+            }
+        }
         if shift && pressed(Key::X) {
             self.set_tool(Tool::Cut);
         }
@@ -165,7 +174,7 @@ impl App {
         }
         if pressed(Key::Delete) {
             let over_thumbs = ctx.input(|i| i.pointer.hover_pos()).zip(self.thumb_panel_rect).map(|(p, r)| r.contains(p)).unwrap_or(false);
-            let has_sel = cur_ref!(self).map(|(t, _)| t.sel.is_some()).unwrap_or(false);
+            let has_sel = cur_ref!(self).map(|(t, _)| t.sel.is_some() || t.asel.is_some()).unwrap_or(false);
             if has_sel && !over_thumbs {
                 self.delete_selected();
             } else if over_thumbs {
@@ -297,6 +306,7 @@ impl App {
             }
         });
 
+        ui.menu_button(tr("Chú thích", "Comment"), |ui| self.comment_menu(ui));
         ui.menu_button(tr("Xem", "View"), |ui| self.view_menu(ui, ctx));
         ui.menu_button(tr("Trang", "Pages"), |ui| self.page_ops_buttons(ui));
         ui.menu_button(tr("Công cụ", "Tools"), |ui| {
@@ -579,10 +589,10 @@ impl App {
             if ui.button(tr("✍ Chữ ký", "✍ Signature")).clicked() {
                 self.sig.open = true;
             }
-            let has_sel = cur_ref!(self).map(|(t, _)| t.sel.is_some()).unwrap_or(false);
+            let (has_sel, has_obj) = cur_ref!(self).map(|(t, _)| (t.sel.is_some() || t.asel.is_some(), t.sel.is_some())).unwrap_or((false, false));
             if has_sel {
                 ui.separator();
-                if ui.button("⟳ 90°").on_hover_text(tr("Xoay đối tượng đang chọn", "Rotate selected object")).clicked() {
+                if has_obj && ui.button("⟳ 90°").on_hover_text(tr("Xoay đối tượng đang chọn", "Rotate selected object")).clicked() {
                     self.rotate_selected(ctx, -90.0);
                 }
                 if ui.button("🗑").on_hover_text(tr("Xoá đối tượng", "Delete object")).clicked() {

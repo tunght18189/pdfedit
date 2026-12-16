@@ -38,6 +38,13 @@ impl App {
                 }
             }
         }
+        if super::annotui::select_at(tab, &doc.ed, pg, d, tab.zoom, tab.view_rot) {
+            tab.sel = None;
+            if !matches!(self.tool, Tool::Select | Tool::Pan) {
+                self.tool = Tool::Select;
+            }
+            return;
+        }
         match doc.ed.hit_test(pg, px, py, alt) {
             Some(info) => {
                 tab.sel = Some(view::make_selection(ctx, &doc.ed, tab.id, pg, &info));
@@ -61,6 +68,24 @@ impl App {
             let b = egui::Button::new(text).shortcut_text(key);
             ui.add(b).clicked()
         };
+
+        // chú thích đang chọn
+        if let Some(apg) = tab.asel.as_ref().map(|s| s.page) {
+            if item(ui, tr("✎ Sửa nội dung…", "✎ Edit text…"), tr("bấm đúp", "double-click")) {
+                self.edit_selected_annot_text();
+                ui.close();
+            }
+            if item(ui, tr("✖ Xoá chú thích", "✖ Delete comment"), "Del") {
+                self.delete_selected_annot();
+                ui.close();
+            }
+            ui.separator();
+            if item(ui, tr("Gộp mọi chú thích của trang vào trang", "Flatten all comments on this page"), "") {
+                self.flatten_page_annots(apg);
+                ui.close();
+            }
+            return;
+        }
 
         if let Some((pg, idx)) = sel {
             let can_flatten = doc.ed.can_flatten(pg, idx);

@@ -85,6 +85,28 @@ trên dòng đó. Thanh nhỏ bên dưới cho biết font / cỡ chữ đang d�
 - Giới hạn: sửa từng dòng (chưa tự xuống dòng cả đoạn); chữ dùng font máy được nhúng đủ bộ font nên file có thể
   tăng vài trăm KB; PDF scan (chữ là ảnh) cần OCR trước – chưa hỗ trợ.
 
+**Chú thích (giống PDF-XChange Editor)** – thanh "Chú thích" ngay dưới thanh công cụ, menu Chú thích:
+
+| Phím | Công cụ |
+|---|---|
+| N | Ghi chú (sticky note): bấm để đặt, gõ nội dung, Ctrl+Enter xong; rê chuột lên để xem |
+| X | Hộp chữ: kéo khung (hoặc bấm), gõ chữ nhiều dòng, tự xuống dòng; chọn font, cỡ, màu chữ, đậm/nghiêng, viền, nền |
+| H / U / K | Tô sáng / Gạch chân / Gạch ngang: kéo qua dòng chữ (theo từng dòng); trang scan không có chữ thì tô theo vùng kéo |
+| P | Bút chì (vẽ tay) |
+| R / E | Hình chữ nhật / Elip (Shift: vuông / tròn) |
+| L / A | Đường thẳng / Mũi tên (Shift: bội số 45°) |
+| Y / O | Đường gấp khúc / Đa giác: bấm từng đỉnh, bấm đúp hoặc Enter để xong |
+
+- Thuộc tính trên thanh Chú thích: màu nét (bảng 16 màu nhanh + bảng chọn màu), tô nền và màu nền, độ dày nét,
+  nét đứt, độ đậm (độ trong suốt). Khi đang chọn một chú thích, đổi thuộc tính là áp dụng ngay cho chú thích đó;
+  khi không chọn, đó là kiểu mặc định của công cụ (được nhớ cho lần sau).
+- Công cụ Chọn (V): bấm vào chú thích để chọn, kéo để di chuyển, kéo 8 điểm vuông để đổi kích thước, Del để xoá,
+  bấm đúp để sửa nội dung. Chuột phải: sửa nội dung, xoá, gộp chú thích vào trang (flatten).
+- Bảng bên trái có thẻ **Ghi chú**: danh sách mọi chú thích theo trang (loại, tác giả, thời gian, nội dung);
+  bấm để đến đúng chỗ. Tên tác giả đặt trong menu Chú thích.
+- Đây là annotation PDF chuẩn (Square, Circle, Ink, Highlight, Underline, StrikeOut, Text, Stamp) nên mở, xem,
+  in được bằng Acrobat, PDF-XChange, trình duyệt… Hộp chữ dùng font nhúng nên hiển thị đúng tiếng Việt ở mọi nơi.
+
 **Menu chuột phải** (giống Bluebeam Revu). Trên đối tượng: Cắt, Sao chép, Dán, Xoá; Thứ tự (lên trên cùng,
 lên/xuống một lớp, xuống dưới cùng); Xoay / Lật; **Flatten – gộp vào trang** (vẽ đối tượng hẳn vào ảnh scan bên dưới,
 sau đó không còn chọn/di chuyển riêng được; ảnh JPEG được nén lại JPEG nên file không phình to); gộp mọi đối tượng
@@ -129,6 +151,9 @@ Lưu vào thư viện (`%APPDATA%\PdfEdit\signatures`) để dùng lại, bấm 
 src/engine.rs     lõi PDF: render, erase/snapshot/cut, thêm ảnh, biến đổi đối tượng,
                   thao tác trang, undo/redo, lưu file
 src/engine/textedit.rs  sửa / thêm chữ: nhóm dòng chữ, tìm khung (đường kẻ, chữ bên cạnh), co cho vừa, căn lề
+src/engine/annot.rs  chú thích: tạo / sửa / xoá annotation PDF, hình hiển thị, tô sáng theo dòng chữ
+src/ui/annotui.rs công cụ chú thích, thanh thuộc tính, danh sách ghi chú
+third_party/pdfium-render  bản sao pdfium-render 0.9.7 (MIT/Apache-2.0), mở thêm API thô của PDFium cho annotation
 src/fontmatch.rs  tìm font máy khớp với font trong PDF (họ, đậm, nghiêng, condensed)
 src/geom.rs       affine 2D, khung, vùng chọn (chữ nhật / lasso)
 src/signature.rs  thuật toán tách nền chữ ký
@@ -140,6 +165,7 @@ build.rs          nhúng biểu tượng, thông tin phiên bản vào exe
 vendor/           pdfium.dll bản Windows x64 + giấy phép
 installer/        kịch bản Inno Setup
 .github/workflows tự build trên GitHub Actions
+examples/annot.rs kiểm thử chú thích:  cargo run --example annot -- file.pdf thư_mục_ra
 examples/textedit.rs kiểm thử sửa chữ trong bảng:  cargo run --example textedit -- file.pdf thư_mục_ra
 examples/smoke.rs kiểm thử lõi không cần giao diện:  cargo run --example smoke -- testdata
 ```

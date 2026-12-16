@@ -116,6 +116,21 @@ pub struct Settings {
     pub crosshair: bool,
     #[serde(default)]
     pub recent: Vec<PathBuf>,
+    /// kiểu mặc định của từng công cụ chú thích
+    #[serde(default)]
+    pub annot_styles: std::collections::BTreeMap<pdfedit::engine::AnnotKind, pdfedit::engine::AnnotStyle>,
+    /// tên tác giả ghi vào chú thích
+    #[serde(default = "default_author")]
+    pub author: String,
+    /// bảng bên trái hiện danh sách ghi chú thay cho trang
+    #[serde(default)]
+    pub side_comments: bool,
+    #[serde(default = "yes")]
+    pub show_annot_bar: bool,
+}
+
+fn default_author() -> String {
+    std::env::var("USERNAME").or_else(|_| std::env::var("USER")).unwrap_or_default()
 }
 
 impl Default for Settings {

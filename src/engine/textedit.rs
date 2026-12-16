@@ -473,7 +473,7 @@ impl Editor {
         Ok((idx, substituted))
     }
 
-    fn load_font(&mut self, path: &Path) -> Result<PdfFontToken> {
+    pub(super) fn load_font(&mut self, path: &Path) -> Result<PdfFontToken> {
         if let Some(t) = self.font_cache.get(path) {
             return Ok(*t);
         }

@@ -10,7 +10,9 @@ use image::{DynamicImage, GenericImageView, Rgba, RgbaImage};
 use pdfium_render::prelude::*;
 use std::path::{Path, PathBuf};
 
+mod annot;
 mod textedit;
+pub use annot::{pretty_date, AnnotInfo, AnnotKind, AnnotSpec, AnnotStyle, NOTE_SIZE};
 pub use textedit::{TextAlign, TextEditInfo, TextGroup, TextOptions, TextRun};
 
 pub type Doc = PdfDocument<'static>;
@@ -139,6 +141,8 @@ pub struct Editor {
     font_cache: std::collections::HashMap<PathBuf, PdfFontToken>,
     /// các đoạn chữ của trang, nhớ đệm theo phiên bản trang
     runs_cache: std::cell::RefCell<std::collections::HashMap<usize, (u64, Vec<TextRun>)>>,
+    /// chú thích của trang, nhớ đệm theo phiên bản trang
+    annots_cache: std::cell::RefCell<std::collections::HashMap<usize, (u64, Vec<AnnotInfo>)>>,
 }
 
 
@@ -201,6 +205,7 @@ impl Editor {
             geom_cache: Default::default(),
             font_cache: Default::default(),
             runs_cache: Default::default(),
+            annots_cache: Default::default(),
         }
     }
 
@@ -227,6 +232,7 @@ impl Editor {
         self.page_versions = vec![self.version_counter; n];
         self.geom_cache.borrow_mut().clear();
         self.runs_cache.borrow_mut().clear();
+        self.annots_cache.borrow_mut().clear();
         self.dirty = true;
     }
 
