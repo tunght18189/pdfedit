@@ -1,0 +1,113 @@
+# PdfEdit – sửa PDF scan / ảnh, thao tác trực tiếp như Bluebeam
+
+Viết bằng Rust, dùng **egui** cho giao diện và **PDFium** (qua `pdfium-render`) cho PDF.
+Mọi thao tác ghi thẳng vào nội dung trang PDF (page objects), không dùng lớp phủ.
+
+## Bản Windows: 1 file exe, có portable
+
+`pdfium.dll` (PDFium 161.0.8206, bản x64 của pdfium-binaries) đã được **nhúng sẵn vào PdfEdit.exe**,
+C runtime liên kết tĩnh. Không cần cài thêm gì, kể cả VC++ Redistributable.
+
+| File | Dùng khi |
+|---|---|
+| `PdfEdit.exe` | Chạy ngay. Menu **Trợ giúp → Cài vào máy** tự cài (Start Menu, Desktop, "Open with" cho PDF) |
+| `PdfEdit-Portable.exe` | Cùng chương trình, tên có chữ "portable" nên luôn chạy chế độ portable |
+| `PdfEdit-Portable.zip` | Thư mục portable để chép vào USB |
+| `PdfEdit-Setup.exe` | Bộ cài, có trang chọn **Cài bình thường** hoặc **Portable** |
+
+**Chế độ portable** bật khi cạnh exe có thư mục `PdfEdit-data`, file `portable.txt`, hoặc tên exe có chữ
+"portable". Khi đó thư viện chữ ký và pdfium.dll giải nén đều nằm trong `PdfEdit-data`, không ghi gì
+vào máy, không đụng registry. Có thể bật/tắt trong menu **Trợ giúp**.
+
+Bình thường: dữ liệu ở `%APPDATA%\PdfEdit`, pdfium.dll giải nén một lần vào `%LOCALAPPDATA%\PdfEdit\runtime`.
+Bản cài vào `%LOCALAPPDATA%\Programs\PdfEdit`, không cần quyền Administrator, gỡ trong Settings → Apps.
+
+Muốn dùng bản PDFium khác: đặt `pdfium.dll` cạnh exe, nó được ưu tiên hơn bản nhúng.
+
+### Cách 1 – GitHub tự build (không cần cài gì)
+
+1. Tạo repository trên GitHub, đẩy toàn bộ thư mục này lên (gồm `.github/` và `vendor/`).
+2. Vào tab **Actions → Build Windows**, chờ khoảng 10 phút.
+3. Tải **PdfEdit-windows** ở mục Artifacts: có đủ 4 file ở bảng trên.
+4. Đẩy tag `v0.1.0` (`git tag v0.1.0 && git push --tags`) thì các file được đăng lên mục Releases.
+
+### Cách 2 – Build trên máy Windows
+
+1. Cài Rust: https://rustup.rs (cài kèm Visual Studio Build Tools, mục "Desktop development with C++").
+2. (Tuỳ chọn) Cài Inno Setup 6 nếu muốn có `PdfEdit-Setup.exe`.
+3. Bấm đúp `build-windows.bat`. Kết quả trong `dist\`.
+
+### Linux / macOS (để phát triển)
+
+Tải pdfium từ https://github.com/bblanchon/pdfium-binaries/releases, đặt `libpdfium.so`/`.dylib` cạnh
+file chạy hoặc trỏ `PDFIUM_DIR` tới thư mục chứa nó, rồi `cargo run`.
+
+## Tính năng
+
+**PDF Content (giống menu Edit của Bluebeam)**
+
+| Phím | Chức năng |
+|---|---|
+| V | Chọn đối tượng: kéo để di chuyển, kéo 8 điểm vuông để đổi kích thước (Shift giữ tỉ lệ) |
+| Alt + bấm | Chọn cả ảnh scan nền (mặc định bị khoá để không kéo lệch trang) |
+| Shift+V / Space / chuột giữa | Pan |
+| G | Snapshot Content: khoanh vùng → copy thành ảnh (giữ độ phân giải ảnh scan) |
+| Shift+X | Cut Content: khoanh vùng → copy và xoá vùng gốc |
+| Shift+E | Erase Content: xoá thật nội dung trong vùng |
+| Shift+O | Bật/tắt Lasso (khoanh tự do) cho 3 công cụ trên |
+| Ctrl+C / Ctrl+X | Copy / Cut đối tượng đang chọn (giữ nền trong suốt) |
+| Ctrl+V | Dán tại vị trí chuột (cũng dán được ảnh từ clipboard Windows, ví dụ Snipping Tool) |
+| Ctrl+Shift+V | Paste in Place (đúng vị trí gốc, dán được sang trang khác) |
+| Del | Xoá đối tượng đang chọn (hoặc trang khi đang ở Thumbnails) |
+| Ctrl+R | Xoay đối tượng 90° |
+| Ctrl+Z / Ctrl+Y | Undo / Redo (40 bước) |
+| Ctrl+lăn chuột, Ctrl+0 | Zoom, vừa trang |
+| PgUp / PgDn | Chuyển trang |
+| Ctrl+S / Ctrl+Shift+S / Ctrl+O | Lưu / Lưu thành / Mở |
+
+Màu nền khi xoá: Trắng, **Màu giấy (tự động)** lấy màu quanh vùng chọn (hợp với giấy scan ngả vàng), hoặc màu tuỳ chọn.
+
+**Thumbnails (giống PDF-XChange)**: chọn nhiều trang (Ctrl/Shift), kéo để đổi thứ tự, xoay, xoá,
+chèn trang trắng, chèn file. **Kéo thả file PDF / ảnh từ Explorer** vào cửa sổ để chèn trang
+(hộp thoại hỏi vị trí chèn). Ảnh JPEG được nhúng nguyên bản, không nén lại.
+
+**Chữ ký / con dấu xoá nền** (Công cụ → ✍): mở ảnh, dán từ clipboard, hoặc lấy vùng vừa Snapshot
+trên trang. Chỉnh ngưỡng, giữ màu mực gốc hoặc ép về đen/xanh/đỏ, tự cắt sát nét, xem trước trên nền caro.
+Lưu vào thư viện (`%APPDATA%\PdfEdit\signatures`) để dùng lại, bấm để đặt vào trang, sau đó kéo chỉnh kích thước.
+Ảnh được nhúng vào PDF với kênh trong suốt (SMask).
+
+## Cấu trúc mã
+
+```
+src/engine.rs     lõi PDF: render, erase/snapshot/cut, thêm ảnh, biến đổi đối tượng,
+                  thao tác trang, undo/redo, lưu file
+src/geom.rs       affine 2D, khung, vùng chọn (chữ nhật / lasso)
+src/signature.rs  thuật toán tách nền chữ ký
+src/main.rs       giao diện egui
+src/paths.rs      thư mục dữ liệu, chế độ portable
+src/install.rs    tự cài / gỡ cài trên Windows (HKCU, không cần admin)
+build.rs          nhúng biểu tượng, thông tin phiên bản vào exe
+vendor/           pdfium.dll bản Windows x64 + giấy phép
+installer/        kịch bản Inno Setup
+.github/workflows tự build trên GitHub Actions
+examples/smoke.rs kiểm thử lõi không cần giao diện:  cargo run --example smoke -- testdata
+```
+
+Cách hoạt động chính:
+- **Erase** trên ảnh scan: đổi vùng chọn sang toạ độ pixel bằng ma trận nghịch đảo của ảnh, tô điểm ảnh, ghi lại ảnh.
+  Chữ/nét vẽ nằm gọn trong vùng thì gỡ khỏi trang; cắt ngang vùng thì phủ một hình đúng dạng vùng chọn.
+- **Snapshot** render vùng ở DPI bằng ảnh scan gốc nên không bị mờ.
+- **Di chuyển / đổi kích thước** chỉ đổi ma trận đối tượng. Khi kéo, giao diện chỉ vẽ ảnh xem trước bằng GPU;
+  nhả chuột mới ghi vào PDF.
+- **Undo**: trước mỗi thao tác sao lưu trang bị sửa (hoặc cả tài liệu khi thao tác trang) vào một tài liệu tạm.
+- **Lưu**: ghi ra file tạm rồi đổi tên, không làm hỏng file gốc nếu lỗi giữa chừng.
+
+## Giới hạn hiện tại / việc tiếp theo
+
+- Mỗi lần mở một tài liệu (chưa có nhiều tab).
+- Xem từng trang (chưa cuộn liên tục). Zoom rất lớn đang render cả trang, tối đa 8000 px – nên làm render theo ô (tile).
+- Render chạy trên luồng giao diện; với file rất nặng nên chuyển PDFium sang một luồng riêng.
+- Ảnh scan sau khi Erase được PDFium lưu dạng nén Flate (file có thể to hơn bản JPEG gốc). Có thể nén lại JPEG
+  hoặc CCITT/JBIG2 cho bản scan đen trắng.
+- Kéo thả file vào thumbnails: Windows không báo vị trí chuột khi đang kéo file, nên app hỏi vị trí chèn.
+- Chưa có: Redaction, Edit Text, OCR, chữ ký số.

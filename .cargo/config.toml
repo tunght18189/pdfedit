@@ -1,0 +1,3 @@
+# Liên kết tĩnh C runtime: PdfEdit.exe chạy được mà không cần cài VC++ Redistributable.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

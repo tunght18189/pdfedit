@@ -1,0 +1,838 @@
+//! Lớp làm việc trực tiếp với PDF qua PDFium: render, xoá vùng, chụp vùng, dán ảnh,
+//! di chuyển/đổi kích thước đối tượng, thao tác trang, undo/redo, lưu file.
+//!
+//! Mọi thao tác đều ghi THẲNG vào nội dung trang PDF (page objects), giống "PDF Content"
+//! của Bluebeam. Undo được làm bằng cách sao lưu trang (hoặc cả tài liệu) trước khi sửa.
+
+use crate::geom::{Affine, Region, R};
+use anyhow::{anyhow, Context, Result};
+use image::{DynamicImage, GenericImageView, Rgba, RgbaImage};
+use pdfium_render::prelude::*;
+use std::path::{Path, PathBuf};
+
+pub type Doc = PdfDocument<'static>;
+
+const MAX_UNDO: usize = 40;
+
+/// pdfium.dll được nhúng sẵn trong file exe (bản Windows x64), giải nén khi chạy lần đầu.
+#[cfg(windows)]
+static EMBEDDED_PDFIUM: &[u8] = include_bytes!("../vendor/pdfium-win-x64/pdfium.dll");
+#[cfg(not(windows))]
+static EMBEDDED_PDFIUM: &[u8] = &[];
+
+/// Giải nén thư viện nhúng vào `dir`, bỏ qua nếu đã có đúng bản. Trả về đường dẫn file.
+fn extract_embedded(dir: &Path) -> Option<PathBuf> {
+    if EMBEDDED_PDFIUM.is_empty() {
+        return None;
+    }
+    let dir = dir.join(format!("pdfium-{}", EMBEDDED_PDFIUM.len()));
+    let file = Pdfium::pdfium_platform_library_name_at_path(&dir);
+    if std::fs::metadata(&file).map(|m| m.len() as usize == EMBEDDED_PDFIUM.len()).unwrap_or(false) {
+        return Some(file);
+    }
+    std::fs::create_dir_all(&dir).ok()?;
+    let tmp = dir.join(format!("pdfium.{}.tmp", std::process::id()));
+    std::fs::write(&tmp, EMBEDDED_PDFIUM).ok()?;
+    if std::fs::rename(&tmp, &file).is_err() {
+        let _ = std::fs::remove_file(&tmp);
+        // có thể một tiến trình khác vừa giải nén xong
+        if !file.is_file() {
+            return None;
+        }
+    }
+    Some(file)
+}
+
+/// Khởi tạo PDFium, theo thứ tự:
+/// 1. thư mục trong biến môi trường PDFIUM_DIR
+/// 2. pdfium.dll đặt cạnh file exe (để thay bản khác nếu muốn)
+/// 3. bản nhúng sẵn trong exe (giải nén vào thư mục dữ liệu / PdfEdit-data khi portable)
+/// 4. thư viện hệ thống
+pub fn init_pdfium() -> Result<&'static Pdfium> {
+    let mut libs: Vec<PathBuf> = vec![];
+    if let Some(p) = std::env::var_os("PDFIUM_DIR") {
+        libs.push(Pdfium::pdfium_platform_library_name_at_path(&PathBuf::from(p)));
+    }
+    let ap = crate::paths::paths();
+    libs.push(Pdfium::pdfium_platform_library_name_at_path(&ap.exe_dir));
+    let mut errors = vec![];
+    for lib in &libs {
+        if lib.exists() {
+            match Pdfium::bind_to_library(lib) {
+                Ok(b) => return Ok(Box::leak(Box::new(Pdfium::new(b)))),
+                Err(e) => errors.push(format!("{}: {e}", lib.display())),
+            }
+        }
+    }
+    let extracted = extract_embedded(&ap.runtime_dir)
+        .or_else(|| extract_embedded(&std::env::temp_dir().join("PdfEdit-runtime")));
+    if let Some(lib) = extracted {
+        match Pdfium::bind_to_library(&lib) {
+            Ok(b) => return Ok(Box::leak(Box::new(Pdfium::new(b)))),
+            Err(e) => errors.push(format!("{}: {e}", lib.display())),
+        }
+    }
+    match Pdfium::bind_to_system_library() {
+        Ok(b) => Ok(Box::leak(Box::new(Pdfium::new(b)))),
+        Err(e) => {
+            errors.push(format!("thư viện hệ thống: {e}"));
+            Err(anyhow!("Không tải được PDFium.\n{}", errors.join("\n")))
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ObjKind {
+    Image,
+    Text,
+    Path,
+    Other,
+}
+
+#[derive(Clone, Debug)]
+pub struct ObjInfo {
+    pub index: usize,
+    pub kind: ObjKind,
+    /// khung bao, toạ độ trang
+    pub bounds: R,
+}
+
+/// Ánh xạ toạ độ trang (point PDF) <-> toạ độ hiển thị (point, gốc trên-trái, đã xoay).
+#[derive(Clone, Copy, Debug)]
+pub struct PageGeom {
+    pub to_disp: Affine,
+    pub to_page: Affine,
+    /// kích thước hiển thị (point) sau khi xoay
+    pub disp_w: f32,
+    pub disp_h: f32,
+}
+
+enum Undo {
+    /// bản sao một trang (trong tài liệu tạm, trang 0)
+    Page { index: i32, backup: Doc },
+    /// bản sao cả tài liệu
+    Whole { backup: Doc },
+}
+
+pub struct ClipItem {
+    pub image: RgbaImage,
+    /// vị trí gốc trên trang (để "Paste in Place")
+    pub rect: R,
+    pub page: usize,
+}
+
+pub struct Editor {
+    pub pdfium: &'static Pdfium,
+    pub doc: Doc,
+    pub path: Option<PathBuf>,
+    pub dirty: bool,
+    undo: Vec<Undo>,
+    redo: Vec<Undo>,
+    /// tăng mỗi khi trang thay đổi -> giao diện biết để render lại
+    pub page_versions: Vec<u64>,
+    version_counter: u64,
+}
+
+
+fn pts(v: f32) -> PdfPoints {
+    PdfPoints::new(v)
+}
+
+fn to_affine(m: &PdfMatrix) -> Affine {
+    Affine::new(m.a(), m.b(), m.c(), m.d(), m.e(), m.f())
+}
+
+fn kind_of(o: &PdfPageObject) -> ObjKind {
+    match o.object_type() {
+        PdfPageObjectType::Image => ObjKind::Image,
+        PdfPageObjectType::Text => ObjKind::Text,
+        PdfPageObjectType::Path => ObjKind::Path,
+        _ => ObjKind::Other,
+    }
+}
+
+fn quad_to_r(q: &PdfQuadPoints) -> R {
+    let r = q.to_rect();
+    R { x0: r.left().value, y0: r.bottom().value, x1: r.right().value, y1: r.top().value }
+}
+
+impl Editor {
+    pub fn new_empty(pdfium: &'static Pdfium) -> Result<Self> {
+        let doc = pdfium.create_new_pdf()?;
+        Ok(Self::from_doc(pdfium, doc, None))
+    }
+
+    pub fn open(pdfium: &'static Pdfium, path: &Path) -> Result<Self> {
+        let bytes = std::fs::read(path).with_context(|| format!("Không đọc được {}", path.display()))?;
+        let doc = pdfium
+            .load_pdf_from_byte_vec(bytes, None)
+            .map_err(|e| anyhow!("Không mở được PDF: {e}"))?;
+        Ok(Self::from_doc(pdfium, doc, Some(path.to_path_buf())))
+    }
+
+    /// Tạo tài liệu mới từ một file ảnh (mỗi ảnh = 1 trang).
+    pub fn open_image(pdfium: &'static Pdfium, path: &Path) -> Result<Self> {
+        let mut ed = Self::new_empty(pdfium)?;
+        ed.insert_image_file_raw(path, 0)?;
+        ed.path = None;
+        ed.dirty = true;
+        Ok(ed)
+    }
+
+    fn from_doc(pdfium: &'static Pdfium, doc: Doc, path: Option<PathBuf>) -> Self {
+        let n = doc.pages().len() as usize;
+        Self {
+            pdfium,
+            doc,
+            path,
+            dirty: false,
+            undo: vec![],
+            redo: vec![],
+            page_versions: vec![1; n],
+            version_counter: 1,
+        }
+    }
+
+    /// Tăng mỗi khi tài liệu thay đổi.
+    pub fn version(&self) -> u64 {
+        self.version_counter
+    }
+
+    pub fn page_count(&self) -> usize {
+        self.doc.pages().len() as usize
+    }
+
+    fn bump(&mut self, page: usize) {
+        self.version_counter += 1;
+        if page < self.page_versions.len() {
+            self.page_versions[page] = self.version_counter;
+        }
+        self.dirty = true;
+    }
+
+    fn bump_all(&mut self) {
+        let n = self.page_count();
+        self.version_counter += 1;
+        self.page_versions = vec![self.version_counter; n];
+        self.dirty = true;
+    }
+
+    // ------------------------------------------------------------------ hình học / render
+
+    pub fn geom(&self, page: usize) -> Result<PageGeom> {
+        let p = self.doc.pages().get(page as i32)?;
+        let dw = p.width().value;
+        let dh = p.height().value;
+        // dùng PDFium tính ánh xạ để khớp tuyệt đối với cách nó render (kể cả trang bị xoay)
+        let k = 100.0f32;
+        let cfg = PdfRenderConfig::new()
+            .set_fixed_size((dw * k).round() as i32, (dh * k).round() as i32);
+        let o = p.points_to_pixels(pts(0.0), pts(0.0), &cfg)?;
+        let ax = p.points_to_pixels(pts(1000.0), pts(0.0), &cfg)?;
+        let ay = p.points_to_pixels(pts(0.0), pts(1000.0), &cfg)?;
+        let (ox, oy) = (o.0 as f32 / k, o.1 as f32 / k);
+        let to_disp = Affine::new(
+            (ax.0 as f32 / k - ox) / 1000.0,
+            (ax.1 as f32 / k - oy) / 1000.0,
+            (ay.0 as f32 / k - ox) / 1000.0,
+            (ay.1 as f32 / k - oy) / 1000.0,
+            ox,
+            oy,
+        );
+        Ok(PageGeom { to_disp, to_page: to_disp.invert(), disp_w: dw, disp_h: dh })
+    }
+
+    /// Render trang theo chiều rộng pixel cho trước.
+    pub fn render(&self, page: usize, width_px: u32) -> Result<RgbaImage> {
+        let p = self.doc.pages().get(page as i32)?;
+        let g = self.geom(page)?;
+        let w = width_px.max(16) as i32;
+        let h = ((g.disp_h / g.disp_w) * w as f32).round().max(16.0) as i32;
+        let cfg = PdfRenderConfig::new().set_fixed_size(w, h).render_annotations(true);
+        let bmp = p.render_with_config(&cfg)?;
+        Ok(bmp.as_image()?.to_rgba8())
+    }
+
+    pub fn objects(&self, page: usize) -> Result<Vec<ObjInfo>> {
+        let p = self.doc.pages().get(page as i32)?;
+        let mut v = vec![];
+        for (i, o) in p.objects().iter().enumerate() {
+            if let Ok(q) = o.bounds() {
+                v.push(ObjInfo { index: i, kind: kind_of(&o), bounds: quad_to_r(&q) });
+            }
+        }
+        Ok(v)
+    }
+
+    /// Đối tượng trên cùng chứa điểm (x, y) toạ độ trang.
+    /// `include_background = false`: bỏ qua đối tượng phủ gần kín trang (ảnh scan nền),
+    /// để không vô tình kéo lệch cả trang.
+    pub fn hit_test(&self, page: usize, x: f32, y: f32, include_background: bool) -> Option<ObjInfo> {
+        let objs = self.objects(page).ok()?;
+        let g = self.geom(page).ok()?;
+        let page_area = g.disp_w * g.disp_h;
+        objs.into_iter().rev().find(|o| {
+            o.bounds.contains(x, y) && (include_background || o.bounds.w() * o.bounds.h() < page_area * 0.85)
+        })
+    }
+
+    /// Render riêng một đối tượng (nền trong suốt), cắt sát khung của nó.
+    /// Dùng cho Copy và xem trước khi kéo. `max_px`: giới hạn cạnh dài (None = theo DPI gốc).
+    pub fn render_object(&self, page: usize, index: usize, max_px: Option<u32>) -> Result<(RgbaImage, R)> {
+        let info = self
+            .objects(page)?
+            .into_iter()
+            .find(|o| o.index == index)
+            .ok_or_else(|| anyhow!("Không thấy đối tượng"))?;
+        let g = self.geom(page)?;
+        let dpi = self.effective_dpi_of(page, Some(index), &info.bounds);
+        // trang tạm chỉ chứa đúng đối tượng này
+        let tmp = self.backup_page(page)?;
+        {
+            let mut tp = tmp.pages().get(0)?;
+            tp.set_content_regeneration_strategy(PdfPageContentRegenerationStrategy::Manual);
+            let n = tp.objects().len();
+            for i in (0..n).rev() {
+                if i != index {
+                    tp.objects_mut().remove_object_at_index(i)?;
+                }
+            }
+            tp.regenerate_content()?;
+        }
+        let tp = tmp.pages().get(0)?;
+        let d = info.bounds.transform(&g.to_disp);
+        let mut scale = dpi / 72.0;
+        if let Some(m) = max_px {
+            let long = d.w().max(d.h()) * scale;
+            if long > m as f32 {
+                scale *= m as f32 / long;
+            }
+        }
+        let full_w = (g.disp_w * scale).round().clamp(16.0, 14000.0);
+        let scale = full_w / g.disp_w;
+        let full_h = (g.disp_h * scale).round().max(16.0);
+        let cfg = PdfRenderConfig::new()
+            .set_fixed_size(full_w as i32, full_h as i32)
+            .set_format(PdfBitmapFormat::BGRA)
+            .set_clear_color(PdfColor::new(255, 255, 255, 0))
+            .render_annotations(false);
+        let full = tp.render_with_config(&cfg)?.as_image()?.to_rgba8();
+        let x0 = (d.x0 * scale).floor().max(0.0) as u32;
+        let y0 = (d.y0 * scale).floor().max(0.0) as u32;
+        let x1 = ((d.x1 * scale).ceil() as u32).min(full.width());
+        let y1 = ((d.y1 * scale).ceil() as u32).min(full.height());
+        if x1 <= x0 || y1 <= y0 {
+            return Err(anyhow!("Đối tượng nằm ngoài trang"));
+        }
+        let img = image::imageops::crop_imm(&full, x0, y0, x1 - x0, y1 - y0).to_image();
+        let back = R { x0: x0 as f32 / scale, y0: y0 as f32 / scale, x1: x1 as f32 / scale, y1: y1 as f32 / scale };
+        Ok((img, back.transform(&g.to_page)))
+    }
+
+    // ------------------------------------------------------------------ undo / redo
+
+    fn backup_page(&self, page: usize) -> Result<Doc> {
+        let mut b = self.pdfium.create_new_pdf()?;
+        b.pages_mut().copy_page_from_document(&self.doc, page as i32, 0)?;
+        Ok(b)
+    }
+
+    fn backup_whole(&self) -> Result<Doc> {
+        let mut b = self.pdfium.create_new_pdf()?;
+        if self.page_count() > 0 {
+            b.pages_mut().append(&self.doc)?;
+        }
+        Ok(b)
+    }
+
+    fn push_undo(&mut self, u: Undo) {
+        self.undo.push(u);
+        if self.undo.len() > MAX_UNDO {
+            self.undo.remove(0);
+        }
+        self.redo.clear();
+    }
+
+    fn begin_page_edit(&mut self, page: usize) -> Result<()> {
+        let b = self.backup_page(page)?;
+        self.push_undo(Undo::Page { index: page as i32, backup: b });
+        Ok(())
+    }
+
+    fn begin_whole_edit(&mut self) -> Result<()> {
+        let b = self.backup_whole()?;
+        self.push_undo(Undo::Whole { backup: b });
+        Ok(())
+    }
+
+    /// Hoán đổi trạng thái hiện tại với bản sao lưu; trả về bản sao của trạng thái hiện tại.
+    fn swap_in(&mut self, u: Undo) -> Result<Undo> {
+        match u {
+            Undo::Page { index, backup } => {
+                let cur = self.backup_page(index as usize)?;
+                self.doc.pages().get(index)?.delete()?;
+                self.doc.pages_mut().copy_page_from_document(&backup, 0, index)?;
+                self.bump(index as usize);
+                Ok(Undo::Page { index, backup: cur })
+            }
+            Undo::Whole { backup } => {
+                let cur = std::mem::replace(&mut self.doc, backup);
+                self.bump_all();
+                Ok(Undo::Whole { backup: cur })
+            }
+        }
+    }
+
+    pub fn can_undo(&self) -> bool {
+        !self.undo.is_empty()
+    }
+    pub fn can_redo(&self) -> bool {
+        !self.redo.is_empty()
+    }
+
+    pub fn undo(&mut self) -> Result<()> {
+        if let Some(u) = self.undo.pop() {
+            let r = self.swap_in(u)?;
+            self.redo.push(r);
+        }
+        Ok(())
+    }
+
+    pub fn redo(&mut self) -> Result<()> {
+        if let Some(u) = self.redo.pop() {
+            let r = self.swap_in(u)?;
+            self.undo.push(r);
+        }
+        Ok(())
+    }
+
+    // ------------------------------------------------------------------ PDF Content
+
+    /// Độ phân giải (DPI) hiệu dụng của ảnh scan trong vùng, dùng khi chụp vùng.
+    fn effective_dpi(&self, page: usize, bbox: &R) -> f32 {
+        self.effective_dpi_of(page, None, bbox)
+    }
+
+    fn effective_dpi_of(&self, page: usize, only: Option<usize>, bbox: &R) -> f32 {
+        let mut dpi: f32 = 0.0;
+        if let Ok(p) = self.doc.pages().get(page as i32) {
+            for (i, o) in p.objects().iter().enumerate() {
+                if only.map(|k| k != i).unwrap_or(false) {
+                    continue;
+                }
+                let Some(img) = o.as_image_object() else { continue };
+                let Ok(q) = o.bounds() else { continue };
+                if !quad_to_r(&q).overlaps(bbox) {
+                    continue;
+                }
+                let (Ok(w), Ok(m)) = (img.width(), img.matrix()) else { continue };
+                let wpt = (m.a().powi(2) + m.b().powi(2)).sqrt();
+                if wpt > 1.0 {
+                    dpi = dpi.max(w as f32 / wpt * 72.0);
+                }
+            }
+        }
+        if dpi <= 0.0 { 200.0 } else { dpi.clamp(96.0, 400.0) }
+    }
+
+    /// Snapshot: chụp vùng thành ảnh (giữ độ phân giải của ảnh scan). Ngoài lasso là trong suốt.
+    pub fn snapshot(&self, page: usize, region: &Region) -> Result<ClipItem> {
+        let bbox = region.bbox();
+        let g = self.geom(page)?;
+        let dpi = self.effective_dpi(page, &bbox);
+        let scale = dpi / 72.0;
+        let wpx = (g.disp_w * scale).round().min(14000.0) as u32;
+        let scale = wpx as f32 / g.disp_w;
+        let full = self.render(page, wpx)?;
+        // khung vùng chọn trong toạ độ hiển thị -> pixel
+        let d = bbox.transform(&g.to_disp);
+        let x0 = (d.x0 * scale).floor().max(0.0) as u32;
+        let y0 = (d.y0 * scale).floor().max(0.0) as u32;
+        let x1 = ((d.x1 * scale).ceil() as u32).min(full.width());
+        let y1 = ((d.y1 * scale).ceil() as u32).min(full.height());
+        if x1 <= x0 || y1 <= y0 {
+            return Err(anyhow!("Vùng chọn rỗng"));
+        }
+        let mut out = image::imageops::crop_imm(&full, x0, y0, x1 - x0, y1 - y0).to_image();
+        if let Region::Poly(_) = region {
+            for (x, y, p) in out.enumerate_pixels_mut() {
+                let dx = (x0 + x) as f32 / scale + 0.5 / scale;
+                let dy = (y0 + y) as f32 / scale + 0.5 / scale;
+                let (px, py) = g.to_page.apply(dx, dy);
+                if !region.contains(px, py) {
+                    *p = Rgba([0, 0, 0, 0]);
+                }
+            }
+        }
+        // khung thực trên trang ứng với vùng pixel đã cắt
+        let back = R { x0: x0 as f32 / scale, y0: y0 as f32 / scale, x1: x1 as f32 / scale, y1: y1 as f32 / scale };
+        let rect = back.transform(&g.to_page);
+        Ok(ClipItem { image: out, rect, page })
+    }
+
+    /// Erase Content: xoá thật nội dung trong vùng.
+    /// - Ảnh (scan): tô điểm ảnh trong vùng bằng `fill` (mặc định trắng).
+    /// - Chữ / nét vẽ nằm gọn trong vùng: gỡ khỏi trang.
+    /// - Chữ / nét vẽ cắt ngang vùng: phủ một mảng màu nền đúng hình vùng chọn.
+    pub fn erase(&mut self, page: usize, region: &Region, fill: [u8; 3]) -> Result<()> {
+        self.begin_page_edit(page)?;
+        self.erase_no_undo(page, region, fill)?;
+        self.bump(page);
+        Ok(())
+    }
+
+    fn erase_no_undo(&mut self, page: usize, region: &Region, fill: [u8; 3]) -> Result<()> {
+        let bbox = region.bbox();
+        let mut p = self.doc.pages().get(page as i32)?;
+        p.set_content_regeneration_strategy(PdfPageContentRegenerationStrategy::Manual);
+        let mut remove: Vec<usize> = vec![];
+        let mut need_cover = false;
+        let n = p.objects().len();
+        for i in 0..n {
+            let mut o = p.objects().get(i)?;
+            let Ok(q) = o.bounds() else { continue };
+            let ob = quad_to_r(&q);
+            if !ob.overlaps(&bbox) {
+                continue;
+            }
+            let kind = kind_of(&o);
+            if kind == ObjKind::Image {
+                let Some(imgobj) = o.as_image_object_mut() else { continue };
+                let m = to_affine(&imgobj.matrix()?);
+                let raw = imgobj.get_raw_image()?;
+                if let Some(new_img) = erase_in_image(&raw, &m, region, fill) {
+                    imgobj.set_image(&new_img)?;
+                }
+            } else {
+                let fully = match region {
+                    Region::Rect(r) => ob.inside(r),
+                    Region::Poly(_) => ob.corners().iter().all(|&(x, y)| region.contains(x, y)),
+                };
+                if fully {
+                    remove.push(i);
+                } else {
+                    need_cover = true;
+                }
+            }
+        }
+        for &i in remove.iter().rev() {
+            p.objects_mut().remove_object_at_index(i)?;
+        }
+        if need_cover {
+            let color = PdfColor::new(fill[0], fill[1], fill[2], 255);
+            let pts_list: Vec<(f32, f32)> = match region {
+                Region::Rect(r) => r.corners().to_vec(),
+                Region::Poly(v) => v.clone(),
+            };
+            let (sx, sy) = pts_list[0];
+            let mut path = PdfPagePathObject::new(&self.doc, pts(sx), pts(sy), None, None, Some(color))?;
+            for &(x, y) in &pts_list[1..] {
+                path.line_to(pts(x), pts(y))?;
+            }
+            path.close_path()?;
+            p.objects_mut().add_path_object(path)?;
+        }
+        p.regenerate_content()?;
+        Ok(())
+    }
+
+    /// Cut Content = Snapshot + Erase, gộp thành một bước undo.
+    pub fn cut(&mut self, page: usize, region: &Region, fill: [u8; 3]) -> Result<ClipItem> {
+        let clip = self.snapshot(page, region)?;
+        self.erase(page, region, fill)?;
+        Ok(clip)
+    }
+
+    /// Thêm ảnh (có thể có alpha) làm nội dung PDF thật, đặt vào khung `rect` (toạ độ trang,
+    /// tính theo khung hiển thị). Trả về chỉ số đối tượng mới.
+    pub fn add_image(&mut self, page: usize, img: &RgbaImage, rect: R) -> Result<usize> {
+        self.begin_page_edit(page)?;
+        let idx = self.add_image_no_undo(page, img, rect)?;
+        self.bump(page);
+        Ok(idx)
+    }
+
+    fn add_image_no_undo(&mut self, page: usize, img: &RgbaImage, rect: R) -> Result<usize> {
+        let g = self.geom(page)?;
+        let mut p = self.doc.pages().get(page as i32)?;
+        let has_alpha = img.pixels().any(|px| px[3] < 255);
+        let mut obj = if has_alpha {
+            PdfPageImageObject::new(&self.doc, &DynamicImage::ImageRgba8(img.clone()))?
+        } else {
+            // ảnh đục: nén JPEG để file nhỏ
+            jpeg_image_object(&self.doc, &DynamicImage::ImageRgba8(img.clone()).to_rgb8(), 90)?
+        };
+        // Ảnh gốc hướng "thẳng đứng" theo màn hình. Nếu trang bị xoay, xoay ảnh theo.
+        // Ma trận: ô vuông đơn vị (0..1) -> khung hiển thị -> toạ độ trang.
+        let d = rect.transform(&g.to_disp); // khung trong toạ độ hiển thị (gốc trên-trái)
+        // điểm hiển thị của các góc ảnh: (0,0)->dưới-trái = (d.x0, d.y1); (1,0)->(d.x1,d.y1); (0,1)->(d.x0,d.y0)
+        let (ox, oy) = g.to_page.apply(d.x0, d.y1);
+        let (ux, uy) = g.to_page.apply(d.x1, d.y1);
+        let (vx, vy) = g.to_page.apply(d.x0, d.y0);
+        obj.transform(ux - ox, uy - oy, vx - ox, vy - oy, ox, oy)?;
+        p.objects_mut().add_image_object(obj)?;
+        Ok(p.objects().len() - 1)
+    }
+
+    /// Dán ảnh từ clipboard vào trang.
+    pub fn paste(&mut self, page: usize, clip: &ClipItem, rect: R) -> Result<usize> {
+        self.add_image(page, &clip.image, rect)
+    }
+
+    /// Áp phép biến đổi (toạ độ trang) cho đối tượng: di chuyển / đổi kích thước / xoay.
+    pub fn transform_object(&mut self, page: usize, index: usize, t: Affine) -> Result<()> {
+        self.begin_page_edit(page)?;
+        {
+            let p = self.doc.pages().get(page as i32)?;
+            let mut o = p.objects().get(index)?;
+            o.transform(t.a, t.b, t.c, t.d, t.e, t.f)?;
+        }
+        let mut p = self.doc.pages().get(page as i32)?;
+        p.regenerate_content()?;
+        self.bump(page);
+        Ok(())
+    }
+
+    pub fn delete_object(&mut self, page: usize, index: usize) -> Result<()> {
+        self.begin_page_edit(page)?;
+        let mut p = self.doc.pages().get(page as i32)?;
+        p.objects_mut().remove_object_at_index(index)?;
+        p.regenerate_content()?;
+        self.bump(page);
+        Ok(())
+    }
+
+    /// Copy một đối tượng thành ảnh (giữ nền trong suốt) để dán lại.
+    pub fn copy_object(&self, page: usize, index: usize) -> Result<ClipItem> {
+        let (image, rect) = self.render_object(page, index, None)?;
+        Ok(ClipItem { image, rect, page })
+    }
+
+    // ------------------------------------------------------------------ thao tác trang
+
+    pub fn delete_pages(&mut self, pages: &[usize]) -> Result<()> {
+        if pages.is_empty() {
+            return Ok(());
+        }
+        self.begin_whole_edit()?;
+        let mut v = pages.to_vec();
+        v.sort_unstable();
+        v.dedup();
+        for &i in v.iter().rev() {
+            self.doc.pages().get(i as i32)?.delete()?;
+        }
+        self.bump_all();
+        Ok(())
+    }
+
+    pub fn insert_blank(&mut self, at: usize) -> Result<()> {
+        self.begin_whole_edit()?;
+        let size = if self.page_count() > 0 {
+            let p = self.doc.pages().get(at.min(self.page_count() - 1) as i32)?;
+            PdfPagePaperSize::Custom(p.width(), p.height())
+        } else {
+            PdfPagePaperSize::a4()
+        };
+        self.doc.pages_mut().create_page_at_index(size, at as i32)?;
+        self.bump_all();
+        Ok(())
+    }
+
+    pub fn rotate_pages(&mut self, pages: &[usize], clockwise: bool) -> Result<()> {
+        self.begin_whole_edit()?;
+        for &i in pages {
+            let mut p = self.doc.pages().get(i as i32)?;
+            let cur = match p.rotation()? {
+                PdfPageRenderRotation::None => 0,
+                PdfPageRenderRotation::Degrees90 => 1,
+                PdfPageRenderRotation::Degrees180 => 2,
+                PdfPageRenderRotation::Degrees270 => 3,
+            };
+            let next = (cur + if clockwise { 1 } else { 3 }) % 4;
+            p.set_rotation(match next {
+                0 => PdfPageRenderRotation::None,
+                1 => PdfPageRenderRotation::Degrees90,
+                2 => PdfPageRenderRotation::Degrees180,
+                _ => PdfPageRenderRotation::Degrees270,
+            });
+        }
+        self.bump_all();
+        Ok(())
+    }
+
+    /// Di chuyển các trang `pages` tới vị trí `to` (chỉ số chèn tính trên thứ tự hiện tại).
+    /// Trả về chỉ số mới của các trang đã chuyển.
+    pub fn move_pages(&mut self, pages: &[usize], to: usize) -> Result<Vec<usize>> {
+        let n = self.page_count();
+        let mut moving: Vec<usize> = pages.iter().copied().filter(|&i| i < n).collect();
+        moving.sort_unstable();
+        moving.dedup();
+        if moving.is_empty() {
+            return Ok(vec![]);
+        }
+        let rest: Vec<usize> = (0..n).filter(|i| !moving.contains(i)).collect();
+        let insert_at = rest.iter().filter(|&&i| i < to).count();
+        let mut order = rest[..insert_at].to_vec();
+        order.extend(&moving);
+        order.extend(&rest[insert_at..]);
+        if order.iter().copied().eq(0..n) {
+            return Ok(moving);
+        }
+        let mut newdoc = self.pdfium.create_new_pdf()?;
+        for (dst, &src) in order.iter().enumerate() {
+            newdoc.pages_mut().copy_page_from_document(&self.doc, src as i32, dst as i32)?;
+        }
+        let old = std::mem::replace(&mut self.doc, newdoc);
+        self.push_undo(Undo::Whole { backup: old });
+        self.bump_all();
+        Ok((insert_at..insert_at + moving.len()).collect())
+    }
+
+    /// Chèn file PDF hoặc ảnh tại vị trí `at`. Trả về số trang đã chèn.
+    pub fn insert_file(&mut self, path: &Path, at: usize) -> Result<usize> {
+        self.begin_whole_edit()?;
+        let r = self.insert_file_raw(path, at);
+        if r.is_err() {
+            // hoàn tác phần dở dang
+            let _ = self.undo();
+            self.redo.clear();
+        }
+        self.bump_all();
+        r
+    }
+
+    fn insert_file_raw(&mut self, path: &Path, at: usize) -> Result<usize> {
+        let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
+        let at = at.min(self.page_count());
+        if ext == "pdf" {
+            let bytes = std::fs::read(path)?;
+            let src = self
+                .pdfium
+                .load_pdf_from_byte_vec(bytes, None)
+                .map_err(|e| anyhow!("Không mở được {}: {e}", path.display()))?;
+            let n = src.pages().len();
+            if n == 0 {
+                return Ok(0);
+            }
+            self.doc.pages_mut().copy_page_range_from_document(&src, 0..=n - 1, at as i32)?;
+            Ok(n as usize)
+        } else {
+            self.insert_image_file_raw(path, at)
+        }
+    }
+
+    /// Ảnh -> trang mới. Trang có kích thước bằng ảnh thu vừa khổ A4 (đứng hoặc ngang).
+    /// JPEG được nhúng nguyên bản (không nén lại). TIFF nhiều trang: chỉ lấy trang đầu.
+    fn insert_image_file_raw(&mut self, path: &Path, at: usize) -> Result<usize> {
+        let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
+        let img = image::open(path).with_context(|| format!("Không đọc được ảnh {}", path.display()))?;
+        let (w, h) = img.dimensions();
+        let (aw, ah) = if w > h { (842.0, 595.0) } else { (595.0, 842.0) };
+        let s = (aw / w as f32).min(ah / h as f32);
+        let (pw, ph) = (w as f32 * s, h as f32 * s);
+        let at = at.min(self.page_count());
+        let mut page = self
+            .doc
+            .pages_mut()
+            .create_page_at_index(PdfPagePaperSize::Custom(pts(pw), pts(ph)), at as i32)?;
+        let mut obj = if ext == "jpg" || ext == "jpeg" {
+            PdfPageImageObject::new_from_jpeg_file(&self.doc, path)?
+        } else if img.color().has_alpha() {
+            PdfPageImageObject::new(&self.doc, &img)?
+        } else {
+            jpeg_image_object(&self.doc, &img.to_rgb8(), 90)?
+        };
+        obj.transform(pw, 0.0, 0.0, ph, 0.0, 0.0)?;
+        page.objects_mut().add_image_object(obj)?;
+        Ok(1)
+    }
+
+    // ------------------------------------------------------------------ lưu
+
+    pub fn save(&mut self, path: Option<&Path>) -> Result<()> {
+        let target = match path {
+            Some(p) => p.to_path_buf(),
+            None => self.path.clone().ok_or_else(|| anyhow!("Chưa có đường dẫn lưu"))?,
+        };
+        // ghi ra file tạm rồi đổi tên, tránh hỏng file nếu lỗi giữa chừng
+        let tmp = target.with_extension("pdf.tmp");
+        self.doc.save_to_file(&tmp)?;
+        std::fs::rename(&tmp, &target)?;
+        self.path = Some(target);
+        self.dirty = false;
+        Ok(())
+    }
+}
+
+/// Tạo đối tượng ảnh JPEG (nén) từ ảnh RGB.
+fn jpeg_image_object(doc: &Doc, img: &image::RgbImage, quality: u8) -> Result<PdfPageImageObject<'static>> {
+    let mut buf = std::io::Cursor::new(Vec::new());
+    let enc = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut buf, quality);
+    img.write_with_encoder(enc)?;
+    buf.set_position(0);
+    Ok(PdfPageImageObject::new_from_jpeg_reader(doc, buf)?)
+}
+
+/// Tô các điểm ảnh của `raw` nằm trong `region`. `m` là ma trận ảnh (ô đơn vị -> trang).
+/// Trả về None nếu không có điểm nào bị đổi.
+pub fn erase_in_image(raw: &DynamicImage, m: &Affine, region: &Region, fill: [u8; 3]) -> Option<DynamicImage> {
+    let (w, h) = raw.dimensions();
+    if w == 0 || h == 0 {
+        return None;
+    }
+    let inv = m.invert();
+    // khung vùng chọn -> toạ độ đơn vị -> pixel
+    let ub = region.bbox().transform(&inv);
+    let px0 = ((ub.x0 * w as f32).floor().max(0.0)) as u32;
+    let px1 = ((ub.x1 * w as f32).ceil().min(w as f32)) as u32;
+    let py0 = (((1.0 - ub.y1) * h as f32).floor().max(0.0)) as u32;
+    let py1 = (((1.0 - ub.y0) * h as f32).ceil().min(h as f32)) as u32;
+    if px1 <= px0 || py1 <= py0 {
+        return None;
+    }
+    let mut changed = false;
+    let test = |px: u32, py: u32| -> bool {
+        let u = (px as f32 + 0.5) / w as f32;
+        let v = 1.0 - (py as f32 + 0.5) / h as f32;
+        let (x, y) = m.apply(u, v);
+        region.contains(x, y)
+    };
+    let gray = ((fill[0] as u32 * 299 + fill[1] as u32 * 587 + fill[2] as u32 * 114) / 1000) as u8;
+    let mut out = raw.clone();
+    match &mut out {
+        DynamicImage::ImageLuma8(b) => {
+            for py in py0..py1 {
+                for px in px0..px1 {
+                    if test(px, py) {
+                        b.put_pixel(px, py, image::Luma([gray]));
+                        changed = true;
+                    }
+                }
+            }
+        }
+        DynamicImage::ImageRgb8(b) => {
+            for py in py0..py1 {
+                for px in px0..px1 {
+                    if test(px, py) {
+                        b.put_pixel(px, py, image::Rgb(fill));
+                        changed = true;
+                    }
+                }
+            }
+        }
+        other => {
+            let mut b = other.to_rgba8();
+            for py in py0..py1 {
+                for px in px0..px1 {
+                    if test(px, py) {
+                        let a = b.get_pixel(px, py)[3];
+                        b.put_pixel(px, py, Rgba([fill[0], fill[1], fill[2], a]));
+                        changed = true;
+                    }
+                }
+            }
+            *other = DynamicImage::ImageRgba8(b);
+        }
+    }
+    changed.then_some(out)
+}
