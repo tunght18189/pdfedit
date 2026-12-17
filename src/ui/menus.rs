@@ -662,10 +662,10 @@ impl App {
             if let Some((tab, doc)) = cur!(self) {
                 let n = doc.ed.page_count();
                 let step = if layout.is_facing() { 2 } else { 1 };
-                if ui.small_button("⏮").clicked() {
+                if ui.small_button("⏮").on_hover_text(tr("Trang đầu (Home)", "First page (Home)")).clicked() {
                     tab.goto(0, n);
                 }
-                if ui.small_button("◀").clicked() {
+                if ui.small_button("◀").on_hover_text(tr("Trang trước (PgUp)", "Previous page (PgUp)")).clicked() {
                     tab.goto(tab.page.saturating_sub(step), n);
                 }
                 let mut p = tab.page + 1;
@@ -673,10 +673,10 @@ impl App {
                     tab.goto(p - 1, n);
                 }
                 ui.label(format!("/ {n}"));
-                if ui.small_button("▶").clicked() {
+                if ui.small_button("▶").on_hover_text(tr("Trang sau (PgDn)", "Next page (PgDn)")).clicked() {
                     tab.goto(tab.page + step, n);
                 }
-                if ui.small_button("⏭").clicked() {
+                if ui.small_button("⏭").on_hover_text(tr("Trang cuối (End)", "Last page (End)")).clicked() {
                     tab.goto(n.saturating_sub(1), n);
                 }
                 ui.separator();
@@ -695,11 +695,34 @@ impl App {
                         }
                     }
                 });
-                if ui.small_button("−").clicked() {
+                if ui.small_button("−").on_hover_text(tr("Thu nhỏ (Ctrl+−)", "Zoom out (Ctrl+−)")).clicked() {
                     step_zoom = Some(false);
                 }
-                if ui.small_button("+").clicked() {
+                if ui.small_button("+").on_hover_text(tr("Phóng to (Ctrl+=)", "Zoom in (Ctrl+=)")).clicked() {
                     step_zoom = Some(true);
+                }
+                // chỉnh nhanh: kích thước thật, vừa chiều rộng, vừa trang
+                let actual = tab.fit == Fit::None && (pct - 100.0).abs() < 0.5;
+                if ui
+                    .selectable_label(actual, "1:1")
+                    .on_hover_text(tr("Kích thước thật – 100% (Ctrl+8)", "Actual size – 100% (Ctrl+8)"))
+                    .clicked()
+                {
+                    new_zoom = Some(Z100);
+                }
+                if ui
+                    .selectable_label(tab.fit == Fit::Width, "↔")
+                    .on_hover_text(tr("Vừa chiều rộng: trang rộng bằng cửa sổ (Ctrl+0)", "Fit width: page width matches the window (Ctrl+0)"))
+                    .clicked()
+                {
+                    new_fit = Some(Fit::Width);
+                }
+                if ui
+                    .selectable_label(tab.fit == Fit::Page, "⛶")
+                    .on_hover_text(tr("Vừa trang: thấy trọn cả trang (Ctrl+9)", "Fit page: show the whole page (Ctrl+9)"))
+                    .clicked()
+                {
+                    new_fit = Some(Fit::Page);
                 }
                 ui.separator();
                 for (l, icon, vi, en) in [
