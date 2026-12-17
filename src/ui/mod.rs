@@ -892,6 +892,7 @@ impl eframe::App for App {
                 self.confirm_close_app = true;
             } else {
                 self.save_session(true);
+                instance::mark_closing();
             }
         }
 

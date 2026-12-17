@@ -34,14 +34,16 @@ fn main() -> eframe::Result {
         clipboard_shortcuts: false,
         ..Default::default()
     };
-    eframe::run_native(
+    let r = eframe::run_native(
         "PdfEdit",
         opts,
         Box::new(move |cc| {
             setup_fonts(&cc.egui_ctx);
             Ok(Box::new(ui::App::new(&cc.egui_ctx, files)))
         }),
-    )
+    );
+    // cửa sổ đã đóng: thoát ngay, không chờ các luồng nền (cổng nhận file, OCR…) hay phần dọn dẹp
+    std::process::exit(if r.is_ok() { 0 } else { 1 });
 }
 
 fn run_uninstall() {
