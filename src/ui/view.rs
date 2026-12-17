@@ -726,9 +726,13 @@ impl App {
             }
         }
         let mut open_ocr = false;
+        let mut ai_task = None;
         if let Some(st) = self.text_edit.as_mut().filter(|s| s.tab_id == tab.id) {
             match screen_rects.get(st.page).copied().flatten().filter(|r| r.intersects(view)) {
-                Some(r) => match st.ui(ctx, ed, rot, r, zoom) {
+                Some(r) => match {
+                    st.ai_on = self.settings.ai.provider != pdfedit::ai::Provider::Off;
+                    st.ui(ctx, ed, rot, r, zoom)
+                } {
                     super::textool::Outcome::Commit => {
                         self.text_fit = st.fit;
                         let st = self.text_edit.take().unwrap();
@@ -744,12 +748,16 @@ impl App {
                         self.text_edit = None;
                         open_ocr = true;
                     }
+                    super::textool::Outcome::Ai(t) => ai_task = Some(t),
                     super::textool::Outcome::None => {}
                 },
                 None => {}
             }
         }
 
+        if let Some(t) = ai_task {
+            self.ai.pending_text = Some(t);
+        }
         if open_ocr {
             self.ocr.open = true;
             self.ocr.scope_current();

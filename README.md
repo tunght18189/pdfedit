@@ -171,6 +171,28 @@ Lưu vào thư viện (`%APPDATA%\PdfEdit\signatures`) để dùng lại, bấm 
 File Explorer hiện biểu tượng PdfEdit như các phần mềm đọc PDF khác. Bản portable bị chuyển sang thư mục khác thì lần mở
 sau tự cập nhật đường dẫn. Bộ cài có lựa chọn "Đặt PdfEdit làm trình mở PDF"; gỡ cài đặt sẽ bỏ liên kết.
 
+**Trợ lý AI** (menu ✨ AI), chọn nguồn AI trong **AI → Cài đặt AI**:
+- **🖥 Ngoại tuyến**: bấm *Tải gói AI ngoại tuyến* (~1,4 GB, một lần). PdfEdit tải `llama-server` bản mới nhất của
+  [llama.cpp](https://github.com/ggml-org/llama.cpp) (bản Vulkan dùng được card đồ hoạ, lỗi thì tự chuyển CPU) và mô hình
+  [Qwen3.5-2B](https://huggingface.co/unsloth/Qwen3.5-2B-GGUF) (Q4_K_M) vào `PdfEdit-data\ai` (bản portable) hoặc
+  `%APPDATA%\PdfEdit\ai`. Không cần Internet khi dùng, tài liệu không rời khỏi máy. Máy chủ AI chỉ nghe ở 127.0.0.1,
+  nén KV-cache Q8_0, tự giải phóng mô hình khỏi RAM sau 3 phút không dùng (chỉnh được) và tắt theo PdfEdit.
+  Chạy được trên máy văn phòng RAM 8 GB. Tuỳ chọn tải thêm phần đọc ảnh (mmproj, +0,7 GB) để AI đọc thẳng trang scan.
+  Tải bị ngắt thì bấm lại để tải tiếp. Có thể chọn file `.gguf` khác. Mạng chặn Hugging Face thì đặt biến môi trường
+  `HF_ENDPOINT` sang máy chủ gương.
+- **✦ Gemini**: dán API key (miễn phí ở [Google AI Studio](https://aistudio.google.com/apikey)), chọn mô hình
+  (↻ Danh sách). Đọc ảnh scan, bảng và tài liệu dài tốt hơn mô hình nhỏ, nhưng nội dung được gửi lên Google.
+- **Máy chủ khác**: Ollama, LM Studio, OpenAI, OpenRouter… bất kỳ máy chủ nào theo chuẩn OpenAI.
+
+Dùng AI để:
+- **OCR + AI sửa dấu tiếng Việt**: trong hộp thoại OCR bật "✨ AI sửa dấu…". AI soát từng dòng chữ nhận dạng (kèm ảnh
+  trang nếu đọc được ảnh) và sửa dấu, chữ nhận nhầm (0/O, 1/l, rn/m). Dòng nào AI sửa khác quá nhiều so với chữ gốc thì
+  giữ nguyên, tránh AI tự bịa chữ. Lớp chữ tìm kiếm và chữ khi sửa trên ảnh đều dùng chữ đã sửa.
+- **Trợ lý AI**: hỏi đáp về trang hoặc cả tài liệu, tóm tắt, liệt kê ý chính và số liệu, dịch Việt ↔ Anh. Trang scan
+  chưa OCR được gửi dạng ảnh nếu nguồn AI đọc được ảnh. Câu trả lời hiện dần, chép được.
+- **✨ AI trong ô sửa chữ** (công cụ Sửa chữ T): sửa chính tả, viết lại, viết gọn, văn phong trang trọng, dịch.
+  Chữ mới hiện trong ô để kiểm tra trước khi bấm ✔.
+
 ## Cấu trúc mã
 
 ```
@@ -182,6 +204,10 @@ src/ui/annotui.rs công cụ chú thích, thanh thuộc tính, danh sách ghi ch
 third_party/pdfium-render  bản sao pdfium-render 0.9.7 (MIT/Apache-2.0), mở thêm API thô của PDFium cho annotation
 src/engine/ocr.rs lớp chữ OCR (chữ ẩn), sửa chữ OCR trên ảnh (xoá chữ cũ, màu mực)
 src/ocr.rs        bộ nhận dạng: Tesseract (hOCR) và Windows.Media.Ocr
+src/ai.rs         gọi AI theo chuẩn OpenAI /v1/chat/completions (ngoại tuyến, Gemini, máy chủ khác), nhận chữ từng đoạn
+src/ai/local.rs   tải và chạy llama-server + mô hình GGUF, tự nghỉ khi nhàn rỗi, tắt theo PdfEdit (Job Object)
+src/ai/tasks.rs   các việc AI: sửa chữ sau OCR (có kiểm tra chống bịa), tóm tắt, hỏi đáp, dịch, viết lại
+src/ui/aiui.rs    Cài đặt AI, Trợ lý AI, menu AI trong ô sửa chữ
 src/fontsubset.rs rút gọn font TrueType trước khi nhúng
 src/fontmatch.rs  tìm font máy khớp với font trong PDF (họ, đậm, nghiêng, condensed)
 src/geom.rs       affine 2D, khung, vùng chọn (chữ nhật / lasso)

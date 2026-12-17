@@ -24,11 +24,17 @@ pub struct OcrJob {
     pub done: usize,
     lines: usize,
     tx: Option<Sender<(usize, RgbaImage)>>,
-    rx: Receiver<(usize, anyhow::Result<OcrResult>)>,
+    rx: Receiver<(usize, anyhow::Result<OcrResult>, AiNote)>,
     cancel: Arc<AtomicBool>,
     errors: Vec<String>,
     replace: bool,
+    ai: bool,
+    ai_fixed: usize,
+    ai_errors: Vec<String>,
 }
+
+/// Kết quả bước AI sửa chữ của một trang: (số dòng đã sửa, lỗi AI nếu có).
+type AiNote = (usize, Option<String>);
 
 pub struct OcrUi {
     pub open: bool,
@@ -38,12 +44,14 @@ pub struct OcrUi {
     scope: Scope,
     range: String,
     replace: bool,
+    /// sửa dấu / chính tả bằng AI sau khi nhận dạng
+    pub ai_fix: bool,
     pub job: Option<OcrJob>,
 }
 
 impl Default for OcrUi {
     fn default() -> Self {
-        OcrUi { open: false, engines: None, engine: 0, lang: String::new(), scope: Scope::Current, range: String::new(), replace: true, job: None }
+        OcrUi { open: false, engines: None, engine: 0, lang: String::new(), scope: Scope::Current, range: String::new(), replace: true, ai_fix: false, job: None }
     }
 }
 
@@ -101,6 +109,9 @@ impl App {
         let mut start = false;
         let mut cancel = false;
         let mut redetect = false;
+        let mut open_ai = false;
+        let ai_on = self.settings.ai.enabled();
+        let ai_desc = self.settings.ai.describe();
         egui::Window::new(tr("🔍 Nhận dạng chữ (OCR)", "🔍 Text recognition (OCR)")).open(&mut open).collapsible(false).resizable(false).default_width(460.0).pivot(egui::Align2::CENTER_CENTER).default_pos(ctx.content_rect().center()).show(ctx, |ui| {
             let o = &mut self.ocr;
             let engines = o.engines.clone().unwrap_or_default();
@@ -164,6 +175,21 @@ impl App {
                 ui.end_row();
             });
             ui.checkbox(&mut o.replace, tr("Thay lớp chữ OCR cũ (nếu trang đã nhận dạng trước đó)", "Replace an existing OCR text layer"));
+            ui.horizontal(|ui| {
+                ui.add_enabled_ui(ai_on, |ui| {
+                    ui.checkbox(&mut o.ai_fix, egui::RichText::new(tr("✨ AI sửa dấu tiếng Việt, chính tả sau khi nhận dạng", "✨ AI fixes Vietnamese accents & spelling afterwards")))
+                        .on_hover_text(tr(
+                            "AI soát từng dòng chữ OCR (kèm ảnh trang nếu nguồn AI đọc được ảnh) và sửa dấu, chữ nhận nhầm. Dòng nào AI sửa khác quá nhiều so với chữ gốc thì giữ nguyên để tránh AI tự bịa chữ.",
+                            "The AI checks every OCR line (with the page image if supported) and fixes accents and misread characters. Lines changed too much are kept as recognised.",
+                        ));
+                });
+                if !ai_on && ui.small_button(tr("Cài đặt AI…", "AI settings…")).clicked() {
+                    open_ai = true;
+                }
+            });
+            if ai_on && o.ai_fix {
+                ui.label(egui::RichText::new(&ai_desc).small().weak());
+            }
             let e = &engines[o.engine.min(engines.len() - 1)];
             if !e.has_vietnamese() {
                 ui.colored_label(
@@ -193,6 +219,9 @@ impl App {
         if redetect {
             self.ocr.engines = None;
         }
+        if open_ai {
+            self.ai.settings_open = true;
+        }
         if cancel {
             if let Some(j) = &self.ocr.job {
                 j.cancel.store(true, Ordering::Relaxed);
@@ -219,21 +248,52 @@ impl App {
         let doc_id = doc.id;
         let lang = self.ocr.lang.clone();
         let (tx, wrx) = channel::<(usize, RgbaImage)>();
-        let (wtx, rx) = channel::<(usize, anyhow::Result<OcrResult>)>();
+        let (wtx, rx) = channel::<(usize, anyhow::Result<OcrResult>, AiNote)>();
         let cancel = Arc::new(AtomicBool::new(false));
         let c2 = cancel.clone();
+        let ai_cfg = (self.ocr.ai_fix && self.settings.ai.enabled()).then(|| self.settings.ai.clone());
+        let use_ai = ai_cfg.is_some();
         std::thread::spawn(move || {
+            let mut ep: Option<pdfedit::ai::Endpoint> = None;
+            let mut ai_dead: Option<String> = None;
             while let Ok((page, img)) = wrx.recv() {
                 if c2.load(Ordering::Relaxed) {
                     break;
                 }
-                let r = ocr::recognize(&engine, &img, &lang);
-                if wtx.send((page, r)).is_err() {
+                let mut r = ocr::recognize(&engine, &img, &lang);
+                let mut note: AiNote = (0, None);
+                if let (Some(cfg), Ok(res)) = (&ai_cfg, r.as_mut()) {
+                    if !res.lines.is_empty() {
+                        if let Some(e) = &ai_dead {
+                            note.1 = Some(e.clone());
+                        } else {
+                            let vision = cfg.vision();
+                            if ep.is_none() {
+                                match cfg.endpoint(vision) {
+                                    Ok(e) => ep = Some(e),
+                                    Err(e) => {
+                                        ai_dead = Some(format!("{e:#}"));
+                                        note.1 = ai_dead.clone();
+                                    }
+                                }
+                            }
+                            if let Some(e) = &ep {
+                                let part = if e.vision { pdfedit::ai::encode_image(&img, if cfg.provider == pdfedit::ai::Provider::Local { 1280 } else { 2000 }).ok() } else { None };
+                                let c3 = c2.clone();
+                                match pdfedit::ai::tasks::fix_ocr(e, res, part.as_ref(), &move || c3.load(Ordering::Relaxed)) {
+                                    Ok(n) => note.0 = n,
+                                    Err(err) => note.1 = Some(format!("{err:#}")),
+                                }
+                            }
+                        }
+                    }
+                }
+                if wtx.send((page, r, note)).is_err() {
                     break;
                 }
             }
         });
-        self.ocr.job = Some(OcrJob { doc_id, pages, next: 0, inflight: 0, done: 0, lines: 0, tx: Some(tx), rx, cancel, errors: vec![], replace: self.ocr.replace });
+        self.ocr.job = Some(OcrJob { doc_id, pages, next: 0, inflight: 0, done: 0, lines: 0, tx: Some(tx), rx, cancel, errors: vec![], replace: self.ocr.replace, ai: use_ai, ai_fixed: 0, ai_errors: vec![] });
         self.status = tr("Đang nhận dạng chữ…", "Recognising text…").into();
     }
 
@@ -266,11 +326,17 @@ impl App {
                 }
             }
         }
-        while let Ok((page, r)) = job.rx.try_recv() {
+        while let Ok((page, r, note)) = job.rx.try_recv() {
             job.inflight = job.inflight.saturating_sub(1);
             job.done += 1;
             if cancelled {
                 continue;
+            }
+            job.ai_fixed += note.0;
+            if let Some(e) = note.1 {
+                if !job.ai_errors.contains(&e) {
+                    job.ai_errors.push(e);
+                }
             }
             match r.and_then(|res| doc.ed.apply_ocr(page, &res, job.replace)) {
                 Ok(n) => job.lines += n,
@@ -293,8 +359,15 @@ impl App {
             } else if !job.errors.is_empty() {
                 format!("{}: {}", tr("Nhận dạng chữ có lỗi", "Text recognition errors"), job.errors.join("; "))
             } else {
+                let ai = if !job.ai {
+                    String::new()
+                } else if !job.ai_errors.is_empty() {
+                    format!(" {} {}", tr("AI không sửa được:", "AI correction failed:"), job.ai_errors.join("; "))
+                } else {
+                    format!(" {} {} {}.", tr("AI đã sửa", "AI corrected"), job.ai_fixed, tr("dòng", "lines"))
+                };
                 format!(
-                    "{} {} {}, {} {}. {}",
+                    "{} {} {}, {} {}.{ai} {}",
                     tr("Đã nhận dạng", "Recognised"),
                     job.pages.len(),
                     tr("trang", "pages"),

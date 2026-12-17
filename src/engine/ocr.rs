@@ -23,6 +23,13 @@ impl Editor {
         Ok(p.render_with_config(&cfg)?.as_image()?.to_rgba8())
     }
 
+    /// Toàn bộ chữ của trang (cả lớp chữ OCR ẩn), theo thứ tự đọc của PDFium.
+    pub fn page_text(&self, page: usize) -> String {
+        let Ok(p) = self.doc.pages().get(page as i32) else { return String::new() };
+        let Ok(t) = p.text() else { return String::new() };
+        t.all().replace('\r', "").replace('\u{2}', "")
+    }
+
     /// Trang có lớp chữ OCR (chữ ẩn) chưa.
     pub fn has_ocr_layer(&self, page: usize) -> bool {
         self.text_runs_cached(page).iter().any(|r| r.invisible)

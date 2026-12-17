@@ -6,3 +6,4 @@ pub mod paths;
 pub mod fontmatch;
 pub mod fontsubset;
 pub mod ocr;
+pub mod ai;

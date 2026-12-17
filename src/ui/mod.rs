@@ -32,6 +32,7 @@ macro_rules! pane_cur {
     }};
 }
 
+mod aiui;
 mod annotui;
 pub mod assoc;
 mod ctxmenu;
@@ -153,6 +154,8 @@ pub struct App {
     pub pending_style: Option<(usize, usize, pdfedit::engine::AnnotSpec)>,
     /// nhận dạng chữ (OCR)
     pub ocr: ocrui::OcrUi,
+    /// trợ lý AI, cài đặt AI
+    pub ai: aiui::AiUi,
     /// trang đã chép / cắt (PDF dạng byte)
     pub page_clip: Option<Vec<u8>>,
     /// hộp thoại thao tác trang đang mở
@@ -219,6 +222,7 @@ impl App {
             poly: None,
             pending_style: None,
             ocr: Default::default(),
+            ai: Default::default(),
             page_clip: None,
             page_dlg: None,
             server,
@@ -926,7 +930,8 @@ impl eframe::App for App {
             } else {
                 self.settings.window = self.win_state;
                 self.save_session(true);
-                instance::mark_closing();
+                pdfedit::ai::local::shutdown();
+            instance::mark_closing();
             }
         }
 
@@ -1003,6 +1008,7 @@ impl eframe::App for App {
         self.goto_dialog(&ctx);
         self.props_dialog(&ctx);
         self.ocr_window(&ctx);
+        self.ai_windows(&ctx);
         self.page_dialog(&ctx);
         self.close_tab_dialog(&ctx);
         self.close_app_dialog(&ctx);

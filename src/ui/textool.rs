@@ -31,6 +31,10 @@ pub struct TextEditState {
     /// bấm vào trang scan chưa có lớp chữ
     pub scan_hint: bool,
     focus_once: bool,
+    /// có nguồn AI để hiện nút ✨ AI
+    pub ai_on: bool,
+    /// AI đang viết lại chữ của ô
+    pub ai_busy: bool,
     /// số thứ tự lần mở ô sửa (để egui không dùng lại kích thước ô cũ)
     serial: u64,
 }
@@ -47,9 +51,14 @@ pub enum Outcome {
     Cancel,
     /// mở hộp thoại OCR cho trang này
     Ocr,
+    /// nhờ AI sửa / viết lại / dịch chữ trong ô
+    Ai(pdfedit::ai::tasks::TextTask),
 }
 
 impl TextEditState {
+    pub fn serial(&self) -> u64 {
+        self.serial
+    }
     /// Mở ô sửa tại điểm (x, y) toạ độ trang: chữ có sẵn thì sửa, chỗ trống thì thêm chữ mới.
     /// `whole_para`: bấm vào đoạn nhiều dòng thì sửa cả đoạn (giữ Alt để chỉ sửa một dòng).
     pub fn start(ed: &Editor, tab_id: u64, page: usize, x: f32, y: f32, fit: bool, whole_para: bool) -> TextEditState {
@@ -69,6 +78,8 @@ impl TextEditState {
                 font: None,
                 scan_hint: false,
                 focus_once: true,
+                ai_on: false,
+                ai_busy: false,
                 serial: next_serial(),
             };
         }
@@ -88,6 +99,8 @@ impl TextEditState {
                 font: None,
                 scan_hint: false,
                 focus_once: true,
+                ai_on: false,
+                ai_busy: false,
                 serial: next_serial(),
             };
         }
@@ -97,7 +110,7 @@ impl TextEditState {
             (s, b)
         });
         let (ox, ob, align) = ed.suggest_text_origin(page, x, y, &style, base);
-        TextEditState { tab_id, page, group: None, para: None, origin: (ox, ob), size: style.size, style, align, buf: String::new(), fit, font: None, scan_hint: ed.page_is_scan(page) && !ed.has_ocr_layer(page), focus_once: true, serial: next_serial() }
+        TextEditState { tab_id, page, group: None, para: None, origin: (ox, ob), size: style.size, style, align, buf: String::new(), fit, font: None, scan_hint: ed.page_is_scan(page) && !ed.has_ocr_layer(page), focus_once: true, ai_on: false, ai_busy: false, serial: next_serial() }
     }
 
     /// Khung (toạ độ trang) của ô sửa.
@@ -262,6 +275,12 @@ impl TextEditState {
                             ui.separator();
                             ui.label(egui::RichText::new(format!("{} {} {}", tr("Đoạn", "Paragraph"), p.lines.len(), tr("dòng", "lines"))).small())
                                 .on_hover_text(tr("Chữ tự xuống dòng theo lề cũ. Enter: xuống dòng, Ctrl+Enter: áp dụng. Giữ Alt khi bấm để chỉ sửa một dòng.", "Text re-wraps within the old margins. Enter: new line, Ctrl+Enter: apply. Hold Alt while clicking to edit one line only."));
+                        }
+                        if self.ai_on {
+                            ui.separator();
+                            if let Some(t) = super::aiui::text_menu(ui, self.ai_busy) {
+                                out = Outcome::Ai(t);
+                            }
                         }
                         let apply_tip = if self.para.is_some() { tr("Áp dụng (Ctrl+Enter)", "Apply (Ctrl+Enter)") } else { tr("Áp dụng (Enter)", "Apply (Enter)") };
                         if ui.button("✔").on_hover_text(apply_tip).clicked() {

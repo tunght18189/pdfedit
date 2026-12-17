@@ -149,6 +149,9 @@ pub struct Settings {
     pub side_comments: bool,
     #[serde(default = "yes")]
     pub show_annot_bar: bool,
+    /// nguồn AI và tuỳ chọn
+    #[serde(default)]
+    pub ai: pdfedit::ai::AiConfig,
 }
 
 fn default_author() -> String {
