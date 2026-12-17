@@ -74,6 +74,19 @@ fn thumb_size() -> f32 {
     130.0
 }
 
+/// Trạng thái cửa sổ: vị trí, cỡ (khi ở trạng thái thường, đơn vị điểm), phóng to, toàn màn hình.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
+pub struct WinState {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+    #[serde(default)]
+    pub maximized: bool,
+    #[serde(default)]
+    pub fullscreen: bool,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Settings {
     #[serde(default)]
@@ -122,6 +135,9 @@ pub struct Settings {
     pub crosshair: bool,
     #[serde(default)]
     pub recent: Vec<PathBuf>,
+    /// vị trí / cỡ cửa sổ lần trước
+    #[serde(default)]
+    pub window: Option<WinState>,
     /// kiểu mặc định của từng công cụ chú thích
     #[serde(default)]
     pub annot_styles: std::collections::BTreeMap<pdfedit::engine::AnnotKind, pdfedit::engine::AnnotStyle>,

@@ -33,6 +33,7 @@ macro_rules! pane_cur {
 }
 
 mod annotui;
+pub mod assoc;
 mod ctxmenu;
 pub mod i18n;
 pub mod instance;
@@ -45,7 +46,7 @@ mod sigtool;
 mod tab;
 mod textool;
 mod thumbs;
-mod util;
+pub mod util;
 mod view;
 
 use eframe::egui::{self, Color32, Pos2, Rect, TextureHandle, Vec2};
@@ -174,6 +175,8 @@ pub struct App {
     session_sig: String,
     session_saved_at: Instant,
     fullscreen: bool,
+    /// trạng thái cửa sổ hiện tại (để lưu khi đóng)
+    win_state: Option<settings::WinState>,
     last_drop: Option<(Instant, usize, u64)>,
     /// (trang, toạ độ hiển thị) nơi vừa bấm chuột phải
     pub ctx_point: Option<(usize, Pos2)>,
@@ -187,6 +190,7 @@ pub struct App {
 impl App {
     pub fn new(ctx: &egui::Context, files: Vec<PathBuf>) -> Self {
         let settings = Settings::load();
+        let win0 = settings.window;
         i18n::set_english(settings.english);
         let (pdfium, error) = match init_pdfium() {
             Ok(p) => (Some(p), None),
@@ -230,7 +234,8 @@ impl App {
             seen_version: 0,
             session_sig: String::new(),
             session_saved_at: Instant::now(),
-            fullscreen: false,
+            fullscreen: win0.map(|w| w.fullscreen).unwrap_or(false),
+            win_state: win0,
             last_drop: None,
             ctx_point: None,
             props: None,
@@ -886,11 +891,40 @@ impl eframe::App for App {
         };
         ctx.send_viewport_cmd(egui::ViewportCommand::Title(title));
 
+        // theo dõi vị trí / cỡ cửa sổ (chỉ ghi khi ở trạng thái thường, để khi bỏ phóng to còn cỡ cũ)
+        {
+            let (outer, inner, maxed, fs, minz) = ctx.input(|i| {
+                let v = i.viewport();
+                (v.outer_rect, v.inner_rect, v.maximized.unwrap_or(false), v.fullscreen.unwrap_or(false), v.minimized.unwrap_or(false))
+            });
+            if !minz {
+                let mut w = self.win_state.unwrap_or(settings::WinState { x: 0.0, y: 0.0, w: 1400.0, h: 900.0, maximized: false, fullscreen: false });
+                if !maxed && !fs {
+                    if let (Some(o), Some(i)) = (outer, inner) {
+                        w.x = o.min.x;
+                        w.y = o.min.y;
+                        w.w = i.width();
+                        w.h = i.height();
+                    }
+                } else if let Some(o) = outer {
+                    // phóng to / toàn màn hình ở màn hình khác: nhớ màn hình đó (góc trên-trái)
+                    let on_same = (o.min.x - w.x).abs() < o.width() && (o.min.y - w.y).abs() < o.height();
+                    if !on_same {
+                        w.x = o.min.x + 40.0;
+                        w.y = o.min.y + 40.0;
+                    }
+                }
+                w.maximized = maxed;
+                w.fullscreen = fs;
+                self.win_state = Some(w);
+            }
+        }
         if ctx.input(|i| i.viewport().close_requested()) {
             if self.any_dirty() && !self.allow_close {
                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
                 self.confirm_close_app = true;
             } else {
+                self.settings.window = self.win_state;
                 self.save_session(true);
                 instance::mark_closing();
             }

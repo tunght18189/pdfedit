@@ -163,6 +163,14 @@ trên trang. Chỉnh ngưỡng, giữ màu mực gốc hoặc ép về đen/xanh
 Lưu vào thư viện (`%APPDATA%\PdfEdit\signatures`) để dùng lại, bấm để đặt vào trang, sau đó kéo chỉnh kích thước.
 Ảnh được nhúng vào PDF với kênh trong suốt (SMask).
 
+**Nhớ cửa sổ**: mở lại đúng màn hình (máy nhiều màn hình), vị trí, cỡ cửa sổ, phóng to hoặc toàn màn hình như lần
+đóng trước. Màn hình phụ đã rút thì cửa sổ mở ở màn hình chính.
+
+**Trình mở PDF mặc định** (Công cụ → 📌, chạy được cả bản portable, không cần quyền quản trị): đăng ký PdfEdit cho file
+.pdf với biểu tượng file PDF màu cam riêng, rồi mở Default apps của Windows để chọn PdfEdit. Sau đó file PDF trong
+File Explorer hiện biểu tượng PdfEdit như các phần mềm đọc PDF khác. Bản portable bị chuyển sang thư mục khác thì lần mở
+sau tự cập nhật đường dẫn. Bộ cài có lựa chọn "Đặt PdfEdit làm trình mở PDF"; gỡ cài đặt sẽ bỏ liên kết.
+
 ## Cấu trúc mã
 
 ```

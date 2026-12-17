@@ -34,6 +34,7 @@ Name: "en"; MessagesFile: "compiler:Default.isl"
 [Tasks]
 Name: "desktopicon"; Description: "Tạo lối tắt ngoài Desktop"; Check: not IsPortable
 Name: "openwith"; Description: "Thêm PdfEdit vào ""Open with"" cho file PDF và ảnh"; Check: not IsPortable
+Name: "defaultpdf"; Description: "Đặt PdfEdit làm trình mở PDF (biểu tượng PdfEdit cho file .pdf)"; Check: not IsPortable
 
 [Files]
 Source: "..\target\release\PdfEdit.exe"; DestDir: "{app}"; Flags: ignoreversion
@@ -57,7 +58,11 @@ Root: HKCU; Subkey: "Software\Classes\.png\OpenWithList\PdfEdit.exe"; ValueType:
 Root: HKCU; Subkey: "Software\Classes\.jpg\OpenWithList\PdfEdit.exe"; ValueType: string; ValueName: ""; ValueData: ""; Flags: uninsdeletekey; Tasks: openwith
 
 [Run]
+Filename: "{app}\PdfEdit.exe"; Parameters: "--register"; Flags: runhidden waituntilterminated; Tasks: defaultpdf
 Filename: "{app}\PdfEdit.exe"; Description: "Chạy PdfEdit"; Flags: nowait postinstall skipifsilent
+
+[UninstallRun]
+Filename: "{app}\PdfEdit.exe"; Parameters: "--unregister"; Flags: runhidden waituntilterminated; RunOnceId: "UnregPdf"
 
 [Code]
 var

@@ -8,6 +8,15 @@ use std::path::PathBuf;
 
 fn main() -> eframe::Result {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    // liên kết file PDF (bộ cài gọi khi chọn "Đặt làm trình mở PDF")
+    if args.iter().any(|a| a == "--register") {
+        ui::assoc::register();
+        return Ok(());
+    }
+    if args.iter().any(|a| a == "--unregister") {
+        ui::assoc::unregister();
+        return Ok(());
+    }
     if args.iter().any(|a| a == "--uninstall") {
         run_uninstall();
         return Ok(());
@@ -21,10 +30,26 @@ fn main() -> eframe::Result {
         return Ok(());
     }
 
+    // bản portable đã chuyển chỗ: cập nhật đường dẫn trong liên kết file PDF (chạy nền)
+    std::thread::spawn(ui::assoc::refresh_if_moved);
     let mut viewport = egui::ViewportBuilder::default()
         .with_title("PdfEdit")
         .with_inner_size([1400.0, 900.0])
         .with_drag_and_drop(true);
+    // mở lại đúng màn hình, vị trí, cỡ, phóng to / toàn màn hình như lần đóng trước
+    if let Some(w) = settings.window {
+        if w.w >= 300.0 && w.h >= 200.0 {
+            viewport = viewport.with_inner_size([w.w, w.h]);
+        }
+        if ui::util::point_on_some_monitor(w.x + 60.0, w.y + 20.0) {
+            viewport = viewport.with_position([w.x, w.y]);
+        }
+        if w.fullscreen {
+            viewport = viewport.with_fullscreen(true);
+        } else if w.maximized {
+            viewport = viewport.with_maximized(true);
+        }
+    }
     if let Ok(icon) = eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon.png")) {
         viewport = viewport.with_icon(icon);
     }
@@ -61,6 +86,7 @@ fn run_uninstall() {
     if ok != MessageDialogResult::Yes {
         return;
     }
+    ui::assoc::unregister();
     let (level, msg) = match pdfedit::install::uninstall() {
         Ok(()) => (MessageLevel::Info, t("Đã gỡ PdfEdit.", "PdfEdit has been removed.").to_string()),
         Err(e) => (MessageLevel::Error, e),

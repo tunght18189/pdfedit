@@ -361,6 +361,32 @@ impl App {
             if ui.button(tr("✍ Chữ ký / con dấu xoá nền...", "✍ Signature / stamp background removal...")).clicked() {
                 self.sig.open = true;
             }
+            ui.separator();
+            if ui
+                .add_enabled(cfg!(windows), egui::Button::new(tr("📌 Đặt PdfEdit làm trình mở PDF mặc định...", "📌 Make PdfEdit the default PDF app...")))
+                .on_hover_text(tr(
+                    "Đăng ký PdfEdit (cả bản portable) cho file .pdf với biểu tượng riêng, rồi mở Default apps của Windows để chọn PdfEdit.",
+                    "Register PdfEdit (portable too) for .pdf files with its own icon, then open Windows Default apps to choose PdfEdit.",
+                ))
+                .clicked()
+            {
+                if super::assoc::register() {
+                    super::assoc::open_default_apps();
+                    self.status = tr(
+                        "Đã đăng ký PdfEdit cho file PDF. Trong Default apps, chọn PdfEdit cho .pdf để file PDF hiện biểu tượng PdfEdit.",
+                        "PdfEdit registered for PDF files. In Default apps, pick PdfEdit for .pdf so PDF files show the PdfEdit icon.",
+                    )
+                    .into();
+                } else {
+                    self.status = tr("Không đăng ký được liên kết file PDF.", "Could not register the PDF file association.").into();
+                }
+                ui.close();
+            }
+            if ui.add_enabled(cfg!(windows) && super::assoc::is_registered(), egui::Button::new(tr("Bỏ liên kết file PDF", "Remove PDF file association"))).clicked() {
+                super::assoc::unregister();
+                self.status = tr("Đã bỏ liên kết file PDF với PdfEdit.", "PDF file association removed.").into();
+                ui.close();
+            }
             if ui.add_enabled(has_doc, egui::Button::new(tr("🖼 Chèn ảnh vào trang...", "🖼 Insert image on page..."))).clicked() {
                 if let Some(p) = rfd::FileDialog::new().add_filter(tr("Ảnh", "Images"), &OPEN_EXT[1..]).pick_file() {
                     match image::open(&p) {

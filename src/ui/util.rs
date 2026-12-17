@@ -87,3 +87,25 @@ pub fn os_pointer_pos(ctx: &egui::Context) -> Option<Pos2> {
         ctx.input(|i| i.pointer.hover_pos().or(i.pointer.latest_pos()))
     }
 }
+
+
+/// Điểm (toạ độ điểm của egui) có nằm trên một màn hình đang cắm không (để không mở cửa sổ ra ngoài
+/// màn hình khi lần trước ở màn hình phụ nay đã rút).
+pub fn point_on_some_monitor(x: f32, y: f32) -> bool {
+    #[cfg(windows)]
+    unsafe {
+        use windows_sys::Win32::Foundation::POINT;
+        use windows_sys::Win32::Graphics::Gdi::{MonitorFromPoint, MONITOR_DEFAULTTONULL};
+        use windows_sys::Win32::UI::HiDpi::GetDpiForSystem;
+        let scale = GetDpiForSystem().max(96) as f32 / 96.0;
+        // toạ độ điểm có thể ứng với điểm ảnh theo tỉ lệ 1 hoặc tỉ lệ hệ thống
+        [1.0, scale].iter().any(|k| {
+            let p = POINT { x: (x * k) as i32, y: (y * k) as i32 };
+            !MonitorFromPoint(p, MONITOR_DEFAULTTONULL).is_null()
+        })
+    }
+    #[cfg(not(windows))]
+    {
+        x > -10000.0 && y > -10000.0 && x < 20000.0 && y < 20000.0
+    }
+}
