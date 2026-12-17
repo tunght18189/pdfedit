@@ -202,7 +202,7 @@ impl Editor {
 
     /// Cho chữ hiện ra (sau khi sửa chữ OCR): kiểu tô thường, màu mực, bỏ co giãn ngang của lớp OCR.
     pub(super) fn ocr_make_visible(&mut self, page: usize, idx: usize, ink: PdfColor) -> Result<()> {
-        let p = self.doc.pages().get(page as i32)?;
+        let mut p = self.doc.pages().get(page as i32)?;
         let mut o = p.objects().get(idx)?;
         let m = {
             let t = o.as_text_object_mut().ok_or_else(|| anyhow!("Không phải đối tượng chữ"))?;
@@ -216,6 +216,8 @@ impl Editor {
             let t = m.invert().then(&Affine::new(yu / xu, 0.0, 0.0, 1.0, 0.0, 0.0)).then(&m);
             o.transform(t.a, t.b, t.c, t.d, t.e, t.f)?;
         }
+        drop(o);
+        p.regenerate_content()?;
         Ok(())
     }
 }

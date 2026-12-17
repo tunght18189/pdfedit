@@ -528,7 +528,7 @@ impl Editor {
         let seen: std::collections::HashSet<char> =
             self.text_runs_cached(page).iter().filter(|r| r.font_name == style.font_name).flat_map(|r| r.text.chars().collect::<Vec<_>>()).collect();
         let all_seen = text.chars().filter(|c| !c.is_whitespace()).all(|c| seen.contains(&c));
-        let p = self.doc.pages().get(page as i32)?;
+        let mut p = self.doc.pages().get(page as i32)?;
         let ok = family.is_none() && all_seen && {
             let mut o = p.objects().get(idx)?;
             let t = o.as_text_object_mut().ok_or_else(|| anyhow!("Không phải đối tượng chữ"))?;
@@ -544,6 +544,10 @@ impl Editor {
             }
             ok
         };
+        if ok {
+            // đổi chữ trực tiếp trên đối tượng không đánh dấu trang cần ghi lại: ghi ngay
+            p.regenerate_content()?;
+        }
         let mut substituted = None;
         let idx = if ok {
             idx
@@ -571,12 +575,14 @@ impl Editor {
         if let Some(sz) = size {
             if (sz - style.size).abs() > 0.01 && style.size > 0.0 {
                 let k = sz / style.size;
-                let p = self.doc.pages().get(page as i32)?;
+                let mut p = self.doc.pages().get(page as i32)?;
                 let mut o = p.objects().get(idx)?;
                 let m = o.as_text_object().unwrap().matrix().map(|m| to_affine(&m))?;
                 // thu phóng quanh gốc chữ (đường chân chữ, đầu dòng)
                 let t = Affine::scale_about(k, k, m.e, m.f);
                 o.transform(t.a, t.b, t.c, t.d, t.e, t.f)?;
+                drop(o);
+                p.regenerate_content()?;
             }
         }
         Ok((idx, substituted))
@@ -762,7 +768,7 @@ impl Editor {
         if !style.horizontal() {
             return Ok(info);
         }
-        let p = self.doc.pages().get(page as i32)?;
+        let mut p = self.doc.pages().get(page as i32)?;
         let mut o = p.objects().get(idx)?;
         let nb = quad_to_r(&o.bounds()?);
         // lề giữ lại so với đường kẻ (như chữ cũ)
@@ -798,6 +804,8 @@ impl Editor {
         if dx.abs() > 0.01 {
             o.transform(1.0, 0.0, 0.0, 1.0, dx, 0.0)?;
         }
+        drop(o);
+        p.regenerate_content()?;
         Ok(info)
     }
 }
