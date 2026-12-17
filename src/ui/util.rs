@@ -109,3 +109,44 @@ pub fn point_on_some_monitor(x: f32, y: f32) -> bool {
         x > -10000.0 && y > -10000.0 && x < 20000.0 && y < 20000.0
     }
 }
+
+/// PdfEdit tắt phím tắt clipboard có sẵn của egui để Ctrl+C / X / V dùng cho đối tượng và trang.
+/// Khi đang gõ trong một ô chữ, đổi các phím đó lại thành Chép / Cắt / Dán chữ để ô chữ dùng được
+/// clipboard như bình thường (dán API key, câu hỏi, chữ đang sửa...).
+pub fn text_clipboard(ctx: &eframe::egui::Context) {
+    use eframe::egui::{Event, Key};
+    if !ctx.egui_wants_keyboard_input() {
+        return;
+    }
+    ctx.input_mut(|i| {
+        if !i.events.iter().any(|e| matches!(e, Event::Key { pressed: true, .. })) {
+            return;
+        }
+        let mut out = Vec::with_capacity(i.events.len());
+        for e in std::mem::take(&mut i.events) {
+            if let Event::Key { key, pressed: true, modifiers, .. } = &e {
+                let cmd = modifiers.command_only();
+                let ins = cfg!(windows) && *key == Key::Insert;
+                if (cmd && *key == Key::V) || (ins && modifiers.shift && !modifiers.ctrl) || *key == Key::Paste {
+                    if let Some(t) = arboard::Clipboard::new().ok().and_then(|mut c| c.get_text().ok()) {
+                        let t = t.replace("\r\n", "\n");
+                        if !t.is_empty() {
+                            out.push(Event::Paste(t));
+                        }
+                    }
+                    continue;
+                }
+                if (cmd && *key == Key::C) || (ins && modifiers.ctrl && !modifiers.shift) || *key == Key::Copy {
+                    out.push(Event::Copy);
+                    continue;
+                }
+                if (cmd && *key == Key::X) || *key == Key::Cut {
+                    out.push(Event::Cut);
+                    continue;
+                }
+            }
+            out.push(e);
+        }
+        i.events = out;
+    });
+}

@@ -176,7 +176,8 @@ sau tự cập nhật đường dẫn. Bộ cài có lựa chọn "Đặt PdfEdi
   [llama.cpp](https://github.com/ggml-org/llama.cpp) (bản Vulkan dùng được card đồ hoạ, lỗi thì tự chuyển CPU) và mô hình
   [Qwen3.5-2B](https://huggingface.co/unsloth/Qwen3.5-2B-GGUF) (Q4_K_M) vào `PdfEdit-data\ai` (bản portable) hoặc
   `%APPDATA%\PdfEdit\ai`. Không cần Internet khi dùng, tài liệu không rời khỏi máy. Máy chủ AI chỉ nghe ở 127.0.0.1,
-  nén KV-cache Q8_0, tự giải phóng mô hình khỏi RAM sau 3 phút không dùng (chỉnh được) và tắt theo PdfEdit.
+  nén KV-cache Q8_0, tự giải phóng mô hình khỏi RAM sau 3 phút không dùng (chỉnh được, hoặc chọn "Không nhả RAM"
+  cho máy nhiều RAM) và tắt theo PdfEdit. Mô hình được nạp trước ngay khi mở Trợ lý AI hoặc hộp thoại OCR có bật AI.
   Chạy được trên máy văn phòng RAM 8 GB. Tuỳ chọn tải thêm phần đọc ảnh (mmproj, +0,7 GB) để AI đọc thẳng trang scan.
   Tải bị ngắt thì bấm lại để tải tiếp. Có thể chọn file `.gguf` khác. Mạng chặn Hugging Face thì đặt biến môi trường
   `HF_ENDPOINT` sang máy chủ gương.

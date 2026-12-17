@@ -55,7 +55,7 @@ fn main() -> eframe::Result {
     }
     let opts = eframe::NativeOptions {
         viewport,
-        // tự xử lý Ctrl+C / Ctrl+X / Ctrl+V để copy-dán ảnh
+        // tự xử lý Ctrl+C / Ctrl+X / Ctrl+V để copy-dán ảnh; trong ô chữ xem ui::util::text_clipboard
         clipboard_shortcuts: false,
         ..Default::default()
     };

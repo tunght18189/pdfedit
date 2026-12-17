@@ -873,6 +873,7 @@ impl App {
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        util::text_clipboard(&ctx);
 
         // file gửi từ tiến trình khác (mở file khi PdfEdit đang chạy)
         let mut incoming: Vec<PathBuf> = vec![];

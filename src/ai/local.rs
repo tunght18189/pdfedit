@@ -350,6 +350,9 @@ struct Running {
 }
 
 static SERVER: Mutex<Option<Running>> = Mutex::new(None);
+/// chỉ một luồng khởi động máy chủ tại một thời điểm (nạp trước + yêu cầu thật)
+static START: Mutex<()> = Mutex::new(());
+static STARTING: AtomicBool = AtomicBool::new(false);
 static BUSY: AtomicUsize = AtomicUsize::new(0);
 /// lần khởi động bằng GPU bị lỗi: lần sau dùng CPU
 static GPU_FAILED: AtomicBool = AtomicBool::new(false);
@@ -399,10 +402,13 @@ fn log_tail() -> String {
 
 /// Bảo đảm máy chủ cục bộ đang chạy với cài đặt hiện tại; trả về (cổng, có đọc ảnh).
 pub fn ensure_running(cfg: &AiConfig, want_vision: bool) -> Result<(u16, bool)> {
+    let _g = START.lock().unwrap_or_else(|e| e.into_inner());
+    let _ = want_vision;
     let model = model_path(cfg).ok_or_else(|| anyhow!("Chưa có mô hình AI. Vào AI → Cài đặt AI → Tải gói AI ngoại tuyến."))?;
     let exe = server_exe().ok_or_else(|| anyhow!("Chưa có llama-server. Vào AI → Cài đặt AI → Tải gói AI ngoại tuyến."))?;
     let mmproj = mmproj_path(cfg);
-    let vision = want_vision && mmproj.is_some();
+    // có phần đọc ảnh thì luôn nạp kèm, để không phải khởi động lại khi cần đọc ảnh trang scan
+    let vision = mmproj.is_some();
     let gpu = cfg.use_gpu && !GPU_FAILED.load(Ordering::Relaxed);
     {
         let mut g = SERVER.lock().unwrap();
@@ -417,6 +423,14 @@ pub fn ensure_running(cfg: &AiConfig, want_vision: bool) -> Result<(u16, bool)> 
             *g = None;
         }
     }
+    STARTING.store(true, Ordering::Relaxed);
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            STARTING.store(false, Ordering::Relaxed);
+        }
+    }
+    let _reset = Reset;
     match start(&exe, &model, if vision { mmproj.as_deref() } else { None }, gpu, cfg) {
         Ok(port) => Ok((port, vision)),
         Err(e) if gpu => {
@@ -449,8 +463,11 @@ fn start_with(exe: &Path, model: &Path, mmproj: Option<&Path>, gpu: bool, cfg: &
     cmd.args(["--host", "127.0.0.1", "--port", &port.to_string()])
         .args(["-c", &cfg.ctx.clamp(2048, 131072).to_string()])
         .args(["-np", "1", "-t", &threads.to_string()])
-        .args(["--reasoning", "off", "--no-webui"])
-        .args(["--sleep-idle-seconds", &(cfg.idle_min.clamp(1, 600) * 60).to_string()]);
+        .args(["--reasoning", "off", "--no-webui"]);
+    if cfg.idle_min > 0 {
+        // nhả mô hình khỏi RAM sau N phút không dùng (0 = giữ luôn)
+        cmd.args(["--sleep-idle-seconds", &(cfg.idle_min.min(600) * 60).to_string()]);
+    }
     if quant_kv {
         // nén KV-cache Q8_0: bớt RAM cho ngữ cảnh gần một nửa
         cmd.args(["-ctk", "q8_0"]);
@@ -506,6 +523,28 @@ pub fn status_line() -> Option<String> {
         if r.vision { ", đọc được ảnh" } else { "" },
         if BUSY.load(Ordering::Relaxed) > 0 { ", đang xử lý" } else { "" }
     ))
+}
+
+/// Đang khởi động / nạp mô hình.
+pub fn is_starting() -> bool {
+    STARTING.load(Ordering::Relaxed)
+}
+
+/// Nạp trước mô hình ở luồng nền (khi người dùng mở Trợ lý AI hoặc OCR có AI), để lúc hỏi thật
+/// không phải chờ. Không làm gì nếu không dùng AI ngoại tuyến, chưa có gói, hoặc đang chạy.
+pub fn preload(cfg: &AiConfig) {
+    if cfg.provider != super::Provider::Local || is_starting() || is_running() {
+        return;
+    }
+    if model_path(cfg).is_none() || server_exe().is_none() {
+        return;
+    }
+    let cfg = cfg.clone();
+    STARTING.store(true, Ordering::Relaxed);
+    std::thread::spawn(move || {
+        let _ = ensure_running(&cfg, false);
+        STARTING.store(false, Ordering::Relaxed);
+    });
 }
 
 pub fn gpu_failed() -> bool {

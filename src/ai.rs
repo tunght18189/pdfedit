@@ -41,7 +41,7 @@ pub struct AiConfig {
     /// file .gguf người dùng chọn; trống = mô hình tải về mặc định
     pub local_model: String,
     pub use_gpu: bool,
-    /// phút nhàn rỗi trước khi máy chủ cục bộ giải phóng mô hình khỏi RAM
+    /// phút nhàn rỗi trước khi máy chủ cục bộ giải phóng mô hình khỏi RAM; 0 = không bao giờ
     pub idle_min: u32,
     /// độ dài ngữ cảnh (token) của máy chủ cục bộ
     pub ctx: u32,

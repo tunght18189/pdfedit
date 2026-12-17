@@ -64,6 +64,8 @@ pub struct AiUi {
     text_job: Option<(u64, Receiver<anyhow::Result<String>>)>,
     /// việc AI vừa chọn trong ô sửa chữ (chạy ở khung hình này)
     pub pending_text: Option<TextTask>,
+    /// khung hình trước có đang mở Trợ lý AI / OCR có AI không (để nạp trước mô hình một lần)
+    prev_want: bool,
 }
 
 impl Default for AiUi {
@@ -88,6 +90,7 @@ impl Default for AiUi {
             focus_input: false,
             text_job: None,
             pending_text: None,
+            prev_want: false,
         }
     }
 }
@@ -172,6 +175,12 @@ impl App {
         if let Some(t) = self.ai.pending_text.take() {
             self.ai_text_task(t);
         }
+        // mở Trợ lý AI hoặc OCR có AI: nạp trước mô hình ngoại tuyến ở luồng nền
+        let want = self.ai.panel_open || (self.ocr.open && self.ocr.ai_fix);
+        if want && !self.ai.prev_want {
+            local::preload(&self.settings.ai);
+        }
+        self.ai.prev_want = want;
         self.drive_ai(ctx);
         self.ai_settings_window(ctx);
         self.ai_panel(ctx);
@@ -411,6 +420,10 @@ impl App {
         let enabled = self.settings.ai.enabled();
         let describe = self.settings.ai.describe();
         let local_starting = self.settings.ai.provider == Provider::Local && !local::is_running();
+        let preloading = self.settings.ai.provider == Provider::Local && local::is_starting() && self.ai.job.is_none();
+        if preloading {
+            ctx.request_repaint_after(std::time::Duration::from_millis(250));
+        }
         egui::Window::new(tr("💬 Trợ lý AI", "💬 AI assistant"))
             .open(&mut open)
             .default_size([460.0, 560.0])
@@ -422,6 +435,10 @@ impl App {
                 let a = &mut self.ai;
                 ui.horizontal(|ui| {
                     ui.label(RichText::new(&describe).small().color(if enabled { GREEN } else { ORANGE }));
+                    if preloading {
+                        ui.add(egui::Spinner::new().size(10.0));
+                        ui.label(RichText::new(tr("đang nạp mô hình…", "loading model…")).small().weak());
+                    }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if ui.small_button("⚙").on_hover_text(tr("Cài đặt AI", "AI settings")).clicked() {
                             open_settings = true;
@@ -481,7 +498,7 @@ impl App {
                                             ui.add(egui::Spinner::new());
                                             let secs = j.started.elapsed().as_secs();
                                             ui.label(RichText::new(if local_starting && !j.got_first {
-                                                format!("{} {secs}s", tr("Đang khởi động AI ngoại tuyến (lần đầu mất 10–60 giây)…", "Starting offline AI (first time takes 10–60 s)…"))
+                                                format!("{} {secs}s", tr("Đang nạp mô hình AI ngoại tuyến (10–60 giây)…", "Loading the offline AI model (10–60 s)…"))
                                             } else {
                                                 format!("{} {secs}s", tr("Đang đọc tài liệu…", "Reading the document…"))
                                             }).weak());
@@ -864,9 +881,22 @@ fn local_section(ui: &mut egui::Ui, a: &mut AiUi, c: &mut AiConfig, start: &mut 
     ui.collapsing(tr("Tuỳ chọn nâng cao", "Advanced"), |ui| {
         ui.checkbox(&mut c.use_gpu, tr("Dùng card đồ hoạ (Vulkan) nếu có", "Use the graphics card (Vulkan) if available"))
             .on_hover_text(tr("Bỏ chọn nếu máy bị treo hoặc lỗi khi chạy AI. Đổi lựa chọn này cần tải lại llama-server (🔄 Cập nhật).", "Untick if the computer hangs or errors when running AI."));
-        ui.horizontal(|ui| {
-            ui.label(tr("Giải phóng RAM sau", "Free RAM after"));
-            ui.add(egui::DragValue::new(&mut c.idle_min).range(1..=120).suffix(tr(" phút không dùng", " idle minutes")));
+        let mut keep = c.idle_min == 0;
+        if ui
+            .checkbox(&mut keep, tr("Không nhả RAM: giữ mô hình luôn sẵn sàng (máy nhiều RAM)", "Never free RAM: keep the model loaded (plenty of RAM)"))
+            .on_hover_text(tr("Mô hình nằm trong RAM (~1,5–2 GB) cho tới khi đóng PdfEdit, AI luôn trả lời ngay.", "The model stays in RAM (~1.5–2 GB) until PdfEdit closes, so AI always answers right away."))
+            .changed()
+        {
+            c.idle_min = if keep { 0 } else { 3 };
+        }
+        ui.add_enabled_ui(!keep, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(tr("Giải phóng RAM sau", "Free RAM after"));
+                let mut v = c.idle_min.max(1);
+                if ui.add(egui::DragValue::new(&mut v).range(1..=120).suffix(tr(" phút không dùng", " idle minutes"))).changed() && !keep {
+                    c.idle_min = v;
+                }
+            });
         });
         ui.horizontal(|ui| {
             ui.label(tr("Độ dài ngữ cảnh", "Context length"));
