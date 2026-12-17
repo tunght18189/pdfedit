@@ -142,6 +142,8 @@ pub struct Editor {
     /// font hệ thống đã nhúng vào tài liệu (để không nhúng lại nhiều lần)
     /// font máy đã nhúng (bản rút gọn): mỗi file font -> các bộ ký tự đã nhúng
     font_cache: std::collections::HashMap<PathBuf, Vec<(std::collections::BTreeSet<char>, PdfFontToken)>>,
+    /// bản font rút gọn không hiển thị được trên máy này: nhúng nguyên font
+    no_subset: bool,
     /// các đoạn chữ của trang, nhớ đệm theo phiên bản trang
     runs_cache: std::cell::RefCell<std::collections::HashMap<usize, (u64, Vec<TextRun>)>>,
     /// chú thích của trang, nhớ đệm theo phiên bản trang
@@ -209,6 +211,7 @@ impl Editor {
             version_counter: 1,
             geom_cache: Default::default(),
             font_cache: Default::default(),
+            no_subset: false,
             runs_cache: Default::default(),
             annots_cache: Default::default(),
             paras_cache: Default::default(),

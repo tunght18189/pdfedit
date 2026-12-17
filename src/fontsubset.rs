@@ -14,7 +14,8 @@ fn rd32(d: &[u8], o: usize) -> Option<u32> {
 }
 
 /// Bảng được giữ lại (ngoài cmap / glyf / loca / post được tạo lại).
-const KEEP: [&[u8; 4]; 5] = [b"head", b"hhea", b"hmtx", b"maxp", b"OS/2"];
+/// (giữ cả bảng hinting: nhỏ, và một số trình hiển thị cần chúng với font của Microsoft)
+const KEEP: [&[u8; 4]; 9] = [b"head", b"hhea", b"hmtx", b"maxp", b"OS/2", b"cvt ", b"fpgm", b"prep", b"gasp"];
 
 /// Rút gọn font `data` (TrueType, không phải .ttc) cho các ký tự `chars`.
 /// Trả về None nếu font không phải TrueType có bảng glyf (khi đó nên nhúng nguyên font).

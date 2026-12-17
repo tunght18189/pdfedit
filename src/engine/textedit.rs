@@ -375,11 +375,58 @@ impl Editor {
             self.ocr_make_visible(page, idx, ink)?;
         }
         let mut info = self.fit_and_align(page, idx, &group.style, &gb, &frame, opt)?;
+        let mut substituted = substituted;
+        let mut idx = idx;
+        if substituted.is_none() && !self.text_obj_sane(page, idx, &gb) {
+            // chữ mới không hiện / lệch chỗ với font nhúng: làm lại bằng font máy cùng họ
+            let (i2, sub2) = self.set_run_text(page, idx, &group.style, new_text, opt.size, Some(&group.style.font_name))?;
+            if let Some(ink) = ink {
+                self.ocr_make_visible(page, i2, ink)?;
+            }
+            info = self.fit_and_align(page, i2, &group.style, &gb, &frame, opt)?;
+            substituted = sub2;
+            idx = i2;
+        }
+        {
+            let mut p = self.doc.pages().get(page as i32)?;
+            p.regenerate_content()?;
+        }
+        // kiểm tra chữ có thật sự hiện trên trang (font máy rút gọn bị trình hiển thị từ chối thì
+        // chữ không hiện): nếu không, làm lại với font máy đầy đủ
+        if substituted.is_some() && ink.is_none() && !self.ink_visible(page, idx) {
+            self.no_subset = true;
+            self.font_cache.clear();
+            let (i2, sub2) = self.set_run_text(page, idx, &group.style, new_text, opt.size, Some(&group.style.font_name))?;
+            info = self.fit_and_align(page, i2, &group.style, &gb, &frame, opt)?;
+            substituted = sub2;
+            idx = i2;
+            let mut p = self.doc.pages().get(page as i32)?;
+            p.regenerate_content()?;
+            if !self.ink_visible(page, idx) {
+                return Err(anyhow!("Chữ mới không hiển thị được với font {}", substituted.clone().unwrap_or_default()));
+            }
+        }
         info.substituted = substituted;
         info.index = idx;
-        let mut p = self.doc.pages().get(page as i32)?;
-        p.regenerate_content()?;
         Ok(info)
+    }
+
+    /// Đối tượng chữ `idx` có vẽ ra điểm ảnh màu chữ không (kiểm tra bằng cách vẽ vùng của nó).
+    fn ink_visible(&self, page: usize, idx: usize) -> bool {
+        let Ok(p) = self.doc.pages().get(page as i32) else { return true };
+        let Ok(o) = p.objects().get(idx) else { return true };
+        let (Ok(q), Ok(c)) = (o.bounds(), o.fill_color()) else { return true };
+        let b = quad_to_r(&q);
+        if b.w() < 1.0 || b.h() < 1.0 {
+            return false;
+        }
+        drop(o);
+        drop(p);
+        let Ok(clip) = self.snapshot_render(page, &Region::Rect(b)) else { return true };
+        let (cr, cg, cb) = (c.red() as i32, c.green() as i32, c.blue() as i32);
+        let n = clip.image.pixels().len().max(1);
+        let hits = clip.image.pixels().filter(|p| p[3] > 0 && (p[0] as i32 - cr).abs() + (p[1] as i32 - cg).abs() + (p[2] as i32 - cb).abs() < 90).count();
+        hits >= 3.max(n / 400)
     }
 
     /// Thêm chữ mới tại (x, đường chân chữ), cùng kiểu với `style`.
@@ -388,18 +435,18 @@ impl Editor {
             return Err(anyhow!("Chữ rỗng"));
         }
         self.begin_page_edit(page)?;
-        let r = (|| -> Result<TextEditInfo> {
+        let run = |ed: &mut Editor| -> Result<TextEditInfo> {
             // Chữ mới dùng font máy cùng họ / đậm / nghiêng với chữ mẫu, chép màu, kiểu tô,
             // cỡ chữ, tỉ lệ và độ nghiêng; đặt gốc chữ tại (x, đường chân chữ).
             let q = font_query(style, opt.font);
             let (path, family) = fontmatch::find(&q).ok_or_else(|| anyhow!("Không tìm thấy font phù hợp trên máy cho \"{}\"", style.font_name))?;
-            let token = self.load_font(&path, text)?;
+            let token = ed.load_font(&path, text)?;
             let (render, fill) = if style.invisible {
                 // kiểu lấy từ lớp chữ OCR: chữ mới hiện, màu mực của dòng mẫu trên ảnh
-                let (ink, _) = self.ink_and_paper(page, &style.bounds);
+                let (ink, _) = ed.ink_and_paper(page, &style.bounds);
                 (PdfPageTextRenderMode::FilledUnstroked, PdfColor::new(ink[0], ink[1], ink[2], 255))
             } else {
-                let p = self.doc.pages().get(page as i32)?;
+                let p = ed.doc.pages().get(page as i32)?;
                 match p.objects().get(style.index) {
                     Ok(o) if o.as_text_object().is_some() => (o.as_text_object().unwrap().render_mode(), o.fill_color()?),
                     _ => (PdfPageTextRenderMode::FilledUnstroked, PdfColor::new(style.color[0], style.color[1], style.color[2], style.color[3])),
@@ -416,19 +463,19 @@ impl Editor {
                 }
                 s
             };
-            let mut nt = PdfPageTextObject::new(&self.doc, text, token, pts(style.unscaled))?;
+            let mut nt = PdfPageTextObject::new(&ed.doc, text, token, pts(style.unscaled))?;
             nt.set_fill_color(fill)?;
             let _ = nt.set_render_mode(render);
             let m = style.matrix;
             nt.transform(m.a, m.b, m.c, m.d, x, baseline)?;
-            let mut p = self.doc.pages().get(page as i32)?;
+            let mut p = ed.doc.pages().get(page as i32)?;
             p.objects_mut().add_text_object(nt)?;
             let idx = p.objects().len() - 1;
             drop(p);
             if let Some(sz) = opt.size {
                 if (sz - style.size).abs() > 0.01 && style.size > 0.0 {
                     let k = sz / style.size;
-                    let p = self.doc.pages().get(page as i32)?;
+                    let p = ed.doc.pages().get(page as i32)?;
                     let mut o = p.objects().get(idx)?;
                     let t = Affine::scale_about(k, k, x, baseline);
                     o.transform(t.a, t.b, t.c, t.d, t.e, t.f)?;
@@ -442,14 +489,28 @@ impl Editor {
                 TextAlign::Right => R { x0: x - 0.5, x1: x, y0: baseline, y1: baseline + style.size * 0.7 },
                 TextAlign::Center => R { x0: x - 0.25, x1: x + 0.25, y0: baseline, y1: baseline + style.size * 0.7 },
             };
-            let frame = self.text_frame(page, &probe, &[idx])?;
-            let mut info = self.fit_and_align(page, idx, style, &probe, &TextFrame { align, ..frame }, opt)?;
+            let frame = ed.text_frame(page, &probe, &[idx])?;
+            let mut info = ed.fit_and_align(page, idx, style, &probe, &TextFrame { align, ..frame }, opt)?;
             info.substituted = substituted;
             info.index = idx;
-            let mut p = self.doc.pages().get(page as i32)?;
+            let mut p = ed.doc.pages().get(page as i32)?;
             p.regenerate_content()?;
             Ok(info)
-        })();
+        };
+        let mut r = run(self);
+        if let Ok(info) = &r {
+            if !style.invisible && !self.no_subset && !self.ink_visible(page, info.index) {
+                // font máy rút gọn không hiển thị được: làm lại với font đầy đủ
+                let idx = info.index;
+                if let Ok(mut p) = self.doc.pages().get(page as i32) {
+                    let _ = p.objects_mut().remove_object_at_index(idx);
+                    let _ = p.regenerate_content();
+                }
+                self.no_subset = true;
+                self.font_cache.clear();
+                r = run(self);
+            }
+        }
         if r.is_err() {
             let _ = self.undo();
             self.redo.clear();
@@ -461,8 +522,14 @@ impl Editor {
     /// Đặt chữ cho text object `idx`. Dùng font nhúng sẵn nếu đủ ký tự, nếu không thì thay bằng
     /// text object mới dùng font hệ thống cùng họ. Trả về (chỉ số object, tên font thay thế).
     fn set_run_text(&mut self, page: usize, idx: usize, style: &TextRun, text: &str, size: Option<f32>, family: Option<&str>) -> Result<(usize, Option<String>)> {
+        // Font nhúng thường chỉ chứa các ký tự đã dùng; PDFium có thể "nhận" ký tự không có trong font
+        // (đổi sang mã .notdef) nên chỉ dùng lại font nhúng khi mọi ký tự mới đã xuất hiện trên trang
+        // với cùng font đó.
+        let seen: std::collections::HashSet<char> =
+            self.text_runs_cached(page).iter().filter(|r| r.font_name == style.font_name).flat_map(|r| r.text.chars().collect::<Vec<_>>()).collect();
+        let all_seen = text.chars().filter(|c| !c.is_whitespace()).all(|c| seen.contains(&c));
         let p = self.doc.pages().get(page as i32)?;
-        let ok = family.is_none() && {
+        let ok = family.is_none() && all_seen && {
             let mut o = p.objects().get(idx)?;
             let t = o.as_text_object_mut().ok_or_else(|| anyhow!("Không phải đối tượng chữ"))?;
             let old = t.text();
@@ -526,10 +593,51 @@ impl Editor {
             }
         }
         let data = std::fs::read(path).with_context(|| format!("Không đọc được font {}", path.display()))?;
+        if self.no_subset {
+            // nhúng nguyên font (khi bản rút gọn không hiển thị được)
+            let all: std::collections::BTreeSet<char> = ttf_parser::Face::parse(&data, 0)
+                .map(|f| {
+                    let mut v = std::collections::BTreeSet::new();
+                    if let Some(t) = f.tables().cmap {
+                        for st in t.subtables {
+                            if st.is_unicode() {
+                                st.codepoints(|c| {
+                                    if let Some(ch) = char::from_u32(c) {
+                                        v.insert(ch);
+                                    }
+                                });
+                            }
+                        }
+                    }
+                    v
+                })
+                .unwrap_or_default();
+            let token = self.doc.fonts_mut().load_true_type_from_bytes(&data, true)?;
+            self.font_cache.entry(path.to_path_buf()).or_default().push((all, token));
+            return Ok(token);
+        }
         let bytes = crate::fontsubset::subset(&data, &need).unwrap_or(data);
         let token = self.doc.fonts_mut().load_true_type_from_bytes(&bytes, true)?;
         self.font_cache.entry(path.to_path_buf()).or_default().push((need, token));
         Ok(token)
+    }
+
+    /// Chữ vừa sửa có hiện đúng chỗ không: khung hợp lệ, gần chỗ cũ, các ký tự đều có hình.
+    fn text_obj_sane(&self, page: usize, idx: usize, old: &R) -> bool {
+        let Ok(p) = self.doc.pages().get(page as i32) else { return false };
+        let Ok(o) = p.objects().get(idx) else { return false };
+        let Ok(q) = o.bounds() else { return false };
+        let b = quad_to_r(&q);
+        let Ok(g) = self.geom(page) else { return false };
+        let page_w = g.disp_w.max(g.disp_h);
+        let near = b.x0 < old.x1 + page_w * 0.5 && b.x1 > old.x0 - page_w * 0.5 && b.y0 < old.y1 + old.h() * 2.0 && b.y1 > old.y0 - old.h() * 2.0;
+        let ok_size = b.w() > 0.5 && b.h() > 0.5 && b.w() < page_w * 3.0;
+        // mọi ký tự (trừ dấu cách) phải có hình trong font qua đúng mã ký tự đã ghi
+        let glyphs_ok = o.as_text_object().map(|t| {
+            let text = t.text();
+            !squash(&text).is_empty() && font_has_chars(&t.font(), &text)
+        }).unwrap_or(false);
+        near && ok_size && glyphs_ok
     }
 
     /// Khung chứa chữ: đường kẻ ô bảng hai bên, chữ khác cùng dòng, lề trang.
