@@ -34,6 +34,50 @@ impl App {
         if shift && !cmd && pressed(Key::F9) {
             self.settings.grid = !self.settings.grid;
         }
+        // thao tác trang (phím tắt như Revu)
+        if cmd && shift && self.has_doc() {
+            use super::pageops::PageAction as P;
+            let obj_sel = cur_ref!(self).map(|(t, _)| t.sel.is_some()).unwrap_or(false);
+            let act = if pressed(Key::N) {
+                Some(P::InsertBlank)
+            } else if pressed(Key::I) {
+                Some(P::InsertPages)
+            } else if pressed(Key::X) {
+                Some(P::Extract)
+            } else if pressed(Key::Y) {
+                Some(P::Replace)
+            } else if pressed(Key::D) {
+                Some(P::Delete)
+            } else if pressed(Key::M) {
+                Some(P::Flatten)
+            } else if pressed(Key::R) && !obj_sel {
+                Some(P::RotateCw)
+            } else {
+                None
+            };
+            if let Some(a) = act {
+                self.page_action(a);
+                return;
+            }
+        }
+        // chép / cắt / dán trang khi con trỏ ở bảng thumbnails
+        let over_thumbs_cmd = cmd && ctx.input(|i| i.pointer.hover_pos()).zip(self.thumb_panel_rect).map(|(p, r)| r.contains(p)).unwrap_or(false) && self.has_doc();
+        if over_thumbs_cmd && !shift {
+            use super::pageops::PageAction as P;
+            let act = if pressed(Key::C) {
+                Some(P::Copy)
+            } else if pressed(Key::X) {
+                Some(P::Cut)
+            } else if pressed(Key::V) && self.page_clip.is_some() {
+                Some(P::PasteAfter)
+            } else {
+                None
+            };
+            if let Some(a) = act {
+                self.page_action(a);
+                return;
+            }
+        }
         if cmd {
             if pressed(Key::O) {
                 self.open_dialog();

@@ -70,6 +70,9 @@ fn yes() -> bool {
 fn thumbs_w() -> f32 {
     190.0
 }
+fn thumb_size() -> f32 {
+    130.0
+}
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Settings {
@@ -88,6 +91,9 @@ pub struct Settings {
     pub show_toolbar: bool,
     #[serde(default = "thumbs_w")]
     pub thumbs_width: f32,
+    /// cỡ thumbnail (px); bảng rộng thì xếp nhiều cột
+    #[serde(default = "thumb_size")]
+    pub thumb_size: f32,
     #[serde(default = "yes")]
     pub restore_session: bool,
     #[serde(default = "yes")]

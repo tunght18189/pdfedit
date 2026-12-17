@@ -38,6 +38,7 @@ pub mod i18n;
 pub mod instance;
 mod menus;
 mod ocrui;
+mod pageops;
 mod panes;
 pub mod settings;
 mod sigtool;
@@ -96,7 +97,7 @@ pub enum FillMode {
     Custom,
 }
 
-const OPEN_EXT: [&str; 8] = ["pdf", "png", "jpg", "jpeg", "tif", "tiff", "bmp", "webp"];
+pub(super) const OPEN_EXT: [&str; 8] = ["pdf", "png", "jpg", "jpeg", "tif", "tiff", "bmp", "webp"];
 const ZOOM_PRESETS: [f32; 10] = [25.0, 50.0, 75.0, 100.0, 125.0, 150.0, 200.0, 300.0, 400.0, 800.0];
 /// zoom "100%": 1 point PDF = 1/72 inch trên màn hình 96 DPI
 const Z100: f32 = 96.0 / 72.0;
@@ -151,6 +152,10 @@ pub struct App {
     pub pending_style: Option<(usize, usize, pdfedit::engine::AnnotSpec)>,
     /// nhận dạng chữ (OCR)
     pub ocr: ocrui::OcrUi,
+    /// trang đã chép / cắt (PDF dạng byte)
+    pub page_clip: Option<Vec<u8>>,
+    /// hộp thoại thao tác trang đang mở
+    pub page_dlg: Option<pageops::PageDlg>,
 
     server: Option<instance::Server>,
     pub thumb_panel_rect: Option<Rect>,
@@ -210,6 +215,8 @@ impl App {
             poly: None,
             pending_style: None,
             ocr: Default::default(),
+            page_clip: None,
+            page_dlg: None,
             server,
             thumb_panel_rect: None,
             files_hovering: false,
@@ -726,14 +733,6 @@ impl App {
         };
     }
 
-    fn rotate_pages(&mut self, cw: bool) {
-        let Some((tab, doc)) = cur!(self) else { return };
-        let pages = tab.selected_pages();
-        let r = doc.ed.rotate_pages(&pages, cw);
-        tab.after_doc_change(&doc.ed);
-        self.report(r);
-    }
-
     pub(super) fn delete_pages(&mut self) {
         let Some((tab, doc)) = cur!(self) else { return };
         let pages = tab.selected_pages();
@@ -750,33 +749,9 @@ impl App {
     }
 
     fn page_ops_buttons(&mut self, ui: &mut egui::Ui) {
-        let has = self.has_doc();
-        ui.add_enabled_ui(has, |ui| {
-            if ui.button(tr("➕ Chèn trang trắng sau trang chọn", "➕ Insert blank page after selection")).clicked() {
-                if let Some((tab, doc)) = cur!(self) {
-                    let at = tab.selected_pages().last().map(|p| p + 1).unwrap_or(0);
-                    let r = doc.ed.insert_blank(at);
-                    tab.after_doc_change(&doc.ed);
-                    tab.goto(at, doc.ed.page_count());
-                    self.report(r);
-                }
-            }
-            if ui.button(tr("📄 Chèn file (PDF / ảnh)...", "📄 Insert file (PDF / image)...")).clicked() {
-                if let Some(files) = rfd::FileDialog::new().add_filter(tr("PDF / Ảnh", "PDF / Images"), &OPEN_EXT).pick_files() {
-                    let at = cur_ref!(self).map(|(t, _)| t.selected_pages().last().map(|p| p + 1).unwrap_or(0)).unwrap_or(0);
-                    self.insert_files(&files, at);
-                }
-            }
-            if ui.button(tr("🗑 Xoá trang đã chọn", "🗑 Delete selected pages")).clicked() {
-                self.delete_pages();
-            }
-            if ui.button(tr("⟳ Xoay phải 90°", "⟳ Rotate right 90°")).clicked() {
-                self.rotate_pages(true);
-            }
-            if ui.button(tr("⟲ Xoay trái 90°", "⟲ Rotate left 90°")).clicked() {
-                self.rotate_pages(false);
-            }
-        });
+        if let Some(a) = self.page_menu_items(ui) {
+            self.page_action(a);
+        }
     }
 
     // ------------------------------------------------------------------ xem
@@ -993,6 +968,7 @@ impl eframe::App for App {
         self.goto_dialog(&ctx);
         self.props_dialog(&ctx);
         self.ocr_window(&ctx);
+        self.page_dialog(&ctx);
         self.close_tab_dialog(&ctx);
         self.close_app_dialog(&ctx);
 

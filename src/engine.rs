@@ -1189,6 +1189,155 @@ impl Editor {
         Ok((insert_at..insert_at + moving.len()).collect())
     }
 
+    /// Các trang `pages` thành một PDF riêng (dạng byte) – dùng cho chép / cắt trang, tách trang.
+    pub fn pages_to_bytes(&self, pages: &[usize]) -> Result<Vec<u8>> {
+        let mut nd = self.pdfium.create_new_pdf()?;
+        for (k, &i) in pages.iter().enumerate() {
+            nd.pages_mut().copy_page_from_document(&self.doc, i as i32, k as i32)?;
+        }
+        Ok(nd.save_to_bytes()?)
+    }
+
+    /// Tách các trang `pages` ra file PDF mới `path`.
+    pub fn extract_pages(&self, pages: &[usize], path: &Path) -> Result<()> {
+        let bytes = self.pages_to_bytes(pages)?;
+        std::fs::write(path, bytes).with_context(|| format!("Không ghi được {}", path.display()))?;
+        Ok(())
+    }
+
+    /// Chèn các trang của PDF (dạng byte) tại vị trí `at`. `src_pages` None = mọi trang.
+    /// Trả về số trang đã chèn.
+    pub fn insert_pdf_bytes(&mut self, bytes: Vec<u8>, src_pages: Option<&[usize]>, at: usize) -> Result<usize> {
+        let src = self.pdfium.load_pdf_from_byte_vec(bytes, None).map_err(|e| anyhow!("Không đọc được trang: {e}"))?;
+        self.begin_whole_edit()?;
+        let r = self.insert_from(&src, src_pages, at);
+        if r.is_err() {
+            let _ = self.undo();
+            self.redo.clear();
+        }
+        self.bump_all();
+        r
+    }
+
+    /// Số trang của một file PDF (không mở vào trình soạn).
+    pub fn file_page_count(&self, path: &Path) -> Result<usize> {
+        let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
+        if ext != "pdf" {
+            return Ok(1);
+        }
+        let d = self.pdfium.load_pdf_from_byte_vec(std::fs::read(path)?, None).map_err(|e| anyhow!("Không mở được {}: {e}", path.display()))?;
+        Ok(d.pages().len() as usize)
+    }
+
+    /// Chèn một số trang (`src_pages`, None = tất cả) của file PDF / ảnh tại `at`.
+    pub fn insert_file_pages(&mut self, path: &Path, src_pages: Option<&[usize]>, at: usize) -> Result<usize> {
+        let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
+        if ext != "pdf" || src_pages.is_none() {
+            return self.insert_file(path, at);
+        }
+        let bytes = std::fs::read(path)?;
+        self.insert_pdf_bytes(bytes, src_pages, at)
+    }
+
+    fn insert_from(&mut self, src: &PdfDocument, src_pages: Option<&[usize]>, at: usize) -> Result<usize> {
+        let n = src.pages().len() as usize;
+        let list: Vec<usize> = match src_pages {
+            Some(v) => v.iter().copied().filter(|&i| i < n).collect(),
+            None => (0..n).collect(),
+        };
+        let mut pos = at.min(self.page_count());
+        for &i in &list {
+            self.doc.pages_mut().copy_page_from_document(src, i as i32, pos as i32)?;
+            pos += 1;
+        }
+        Ok(list.len())
+    }
+
+    /// Thay các trang `targets` (theo thứ tự) bằng các trang `src_pages` của file `path`.
+    /// Trả về số trang đã thay.
+    pub fn replace_pages(&mut self, targets: &[usize], path: &Path, src_pages: &[usize]) -> Result<usize> {
+        let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
+        let tmp_doc;
+        let src: &PdfDocument = if ext == "pdf" {
+            tmp_doc = self.pdfium.load_pdf_from_byte_vec(std::fs::read(path)?, None).map_err(|e| anyhow!("Không mở được {}: {e}", path.display()))?;
+            &tmp_doc
+        } else {
+            // ảnh: tạo PDF một trang
+            let mut e = Editor::new_empty(self.pdfium)?;
+            e.insert_file(path, 0)?;
+            let n = e.page_count();
+            if n > 1 {
+                e.delete_pages(&(1..n).collect::<Vec<_>>())?;
+            }
+            tmp_doc = self.pdfium.load_pdf_from_byte_vec(e.doc.save_to_bytes()?, None)?;
+            &tmp_doc
+        };
+        let sn = src.pages().len() as usize;
+        let mut t: Vec<usize> = targets.iter().copied().filter(|&i| i < self.page_count()).collect();
+        t.sort_unstable();
+        t.dedup();
+        let pairs: Vec<(usize, usize)> = t.into_iter().zip(src_pages.iter().copied().filter(|&j| j < sn)).collect();
+        if pairs.is_empty() {
+            return Ok(0);
+        }
+        self.begin_whole_edit()?;
+        let r = (|| -> Result<usize> {
+            for &(i, j) in &pairs {
+                self.doc.pages_mut().copy_page_from_document(src, j as i32, i as i32)?;
+                self.doc.pages().get(i as i32 + 1)?.delete()?;
+            }
+            Ok(pairs.len())
+        })();
+        if r.is_err() {
+            let _ = self.undo();
+            self.redo.clear();
+        }
+        self.bump_all();
+        r
+    }
+
+    /// Nhân đôi các trang: bản sao đặt ngay sau trang cuối cùng được chọn. Trả về vị trí bản sao đầu.
+    pub fn duplicate_pages(&mut self, pages: &[usize]) -> Result<usize> {
+        let mut v = pages.to_vec();
+        v.sort_unstable();
+        v.dedup();
+        let at = v.last().map(|p| p + 1).unwrap_or(0);
+        let bytes = self.pages_to_bytes(&v)?;
+        self.insert_pdf_bytes(bytes, None, at)?;
+        Ok(at)
+    }
+
+    /// Xoay các trang 180°.
+    pub fn rotate_pages_180(&mut self, pages: &[usize]) -> Result<()> {
+        self.rotate_pages(pages, true)?;
+        // gộp hai lần xoay thành một bước hoàn tác
+        let u = self.undo.pop();
+        self.rotate_pages(pages, true)?;
+        if let Some(u) = u {
+            self.undo.pop();
+            self.undo.push(u);
+        }
+        Ok(())
+    }
+
+    /// Xuất các trang thành ảnh PNG / JPEG vào thư mục `dir` (tên: <base>_<số trang>.png).
+    pub fn export_page_images(&self, pages: &[usize], dir: &Path, base: &str, dpi: f32, jpeg: bool) -> Result<usize> {
+        let mut n = 0;
+        for &i in pages {
+            let g = self.geom(i)?;
+            let w = (g.disp_w * dpi / 72.0).round().max(16.0) as u32;
+            let img = self.render(i, w)?;
+            let path = dir.join(format!("{base}_{:03}.{}", i + 1, if jpeg { "jpg" } else { "png" }));
+            if jpeg {
+                image::DynamicImage::ImageRgba8(img).to_rgb8().save_with_format(&path, image::ImageFormat::Jpeg)?;
+            } else {
+                img.save(&path)?;
+            }
+            n += 1;
+        }
+        Ok(n)
+    }
+
     /// Chèn file PDF hoặc ảnh tại vị trí `at`. Trả về số trang đã chèn.
     pub fn insert_file(&mut self, path: &Path, at: usize) -> Result<usize> {
         self.begin_whole_edit()?;

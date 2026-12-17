@@ -128,8 +128,13 @@ Trên chỗ trống: Dán, Dán đúng chỗ, Hoàn tác / Làm lại, chọn c�
 
 Màu nền khi xoá: Trắng, **Màu giấy (tự động)** lấy màu quanh vùng chọn (hợp với giấy scan ngả vàng), hoặc màu tuỳ chọn.
 
-**Thumbnails (giống PDF-XChange)**: chọn nhiều trang (Ctrl/Shift), kéo để đổi thứ tự, xoay, xoá,
-chèn trang trắng, chèn file. **Kéo file PDF / ảnh từ Explorer thả vào bảng trang**: vạch đỏ đi theo con trỏ,
+**Thumbnails (giống Bluebeam Revu / PDF-XChange)**: kéo rộng bảng thì thumbnail xếp thành nhiều cột; nút − / +
+hoặc Ctrl + lăn chuột để đổi cỡ thumbnail. Chọn nhiều trang (Ctrl/Shift, Ctrl+A), kéo để đổi thứ tự.
+**Chuột phải vào các trang đã chọn**: cắt / chép / dán trang (Ctrl+X / C / V khi con trỏ ở bảng trang, dán được
+sang tài liệu khác), chèn trang trắng (Ctrl+Shift+N), chèn trang từ file – chọn trang của file và vị trí trước / sau /
+đầu / cuối (Ctrl+Shift+I), tách trang ra file mới hoặc mỗi trang một file, có thể xoá sau khi tách (Ctrl+Shift+X),
+thay trang bằng trang của file khác (Ctrl+Shift+Y), xoá (Ctrl+Shift+D), nhân đôi, xoay 90° / 180° (Ctrl+Shift+R),
+xuất trang thành ảnh PNG / JPEG, gộp đối tượng vào trang (Ctrl+Shift+M). Các lệnh này cũng có ở menu Trang. **Kéo file PDF / ảnh từ Explorer thả vào bảng trang**: vạch đỏ đi theo con trỏ,
 thả ở đâu chèn đúng chỗ đó. Thả vào vùng xem trang thì mở thành tab mới. Ảnh JPEG được nhúng nguyên bản.
 
 **Xem như trình đọc PDF** (menu Xem / View và thanh trạng thái): một trang, cuộn liên tục, hai trang,

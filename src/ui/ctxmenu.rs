@@ -210,6 +210,17 @@ impl App {
                 self.flatten_page(page);
                 ui.close();
             }
+            ui.menu_button(tr("Thao tác trang", "Page operations"), |ui| {
+                if let Some(a) = super::pageops::menu_items(ui, true, self.page_clip.is_some()) {
+                    if let Some((t, _)) = cur!(self) {
+                        if !t.thumb_sel.contains(&page) {
+                            t.thumb_sel = [page].into();
+                        }
+                    }
+                    self.page_action(a);
+                    ui.close();
+                }
+            });
             ui.menu_button(tr("Trang", "Page"), |ui| {
                 if ui.button(tr("⟳ Xoay trang phải 90°", "⟳ Rotate page clockwise")).clicked() {
                     self.rotate_one_page(page, true);
