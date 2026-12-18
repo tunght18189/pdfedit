@@ -15,7 +15,14 @@ Dùng Grep tìm trong `src/ui/` (không đọc cả file): trạng thái chọn 
 `src/ui/view.rs`, `src/ui/annotui.rs`, `src/ui/textool.rs`, `src/ui/menus.rs`, `src/ui/mod.rs` (chỉ phần trạng thái tab/lệnh), tệp mới `src/ui/history.rs` nếu cần.
 
 ## Cấm đụng
-`third_party/`, `src/ai/`, `src/engine/ocr.rs`, `src/ui/aiui.rs`, `src/ui/util.rs::text_clipboard`.
+`third_party/`, `src/ai/`, `src/engine/ocr.rs`, `src/ui/aiui.rs`, `src/ui/util.rs::text_clipboard`, `Cargo.toml`, `main.rs`, phần thanh tab và `save_session` (thuộc WO-3).
+
+**Ranh giới giữa các WO:**
+- Không thêm thư viện mới; chỉ dùng crate đã có trong `Cargo.toml`.
+- `src/ui/mod.rs` cũng bị WO-3 sửa: ở đây chỉ đụng phần trạng thái lệnh/Undo, không đụng thanh tab.
+- Không thêm phím tắt liên quan tab (Ctrl+Tab, Ctrl+W...). Chỉ thêm Ctrl+Z / Ctrl+Y.
+- Ngăn xếp Undo/Redo gắn theo TỪNG TÀI LIỆU (cạnh `d.ed`/tab), không đặt ở cấp `App`, để chuyển tab không dính lịch sử của tài liệu khác. Trạng thái chọn (`sel`) và Typewriter cũng theo tab/tài liệu. Hiện `text_edit` và `annot_edit` đang ở cấp `App`: khi đổi tab phải huỷ hoặc commit trước.
+- WO-2 gộp vào `main` SAU WO-1 và WO-3 (rebase lên `main` trước khi gộp).
 
 ## Việc cần làm (làm từng bước, mỗi bước một commit nhỏ)
 1. **Tách ba trạng thái:** hover / đang chọn / đang gõ. Click vùng trống thì xoá đang chọn và đang gõ (hết viền xanh nét đứt). Hit-test theo thứ tự z từ trên xuống.

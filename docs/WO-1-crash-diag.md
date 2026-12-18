@@ -15,7 +15,9 @@
 - `Cargo.toml` `[profile.release]` (xem quyết định bên dưới)
 
 ## Cấm đụng
-`third_party/`, logic OCR/AI/hiển thị, bố cục giao diện.
+`third_party/`, logic OCR/AI/hiển thị, bố cục giao diện, `save_session` và logic tab (thuộc WO-3).
+
+**Ranh giới giữa các WO:** chỉ WO-1 được sửa `Cargo.toml` và `main.rs`. WO-1 nên được gộp vào `main` TRƯỚC các WO khác.
 
 ## Việc cần làm
 1. Cài `std::panic::set_hook` ngay đầu `main`: ghi vào `<data_dir>/crash.log` (nối thêm, tạo thư mục nếu thiếu, cắt log khi > ~200 KB): thời gian, tên luồng, `file:line`, thông điệp, `std::backtrace::Backtrace::force_capture()`. Hook không được tự panic.
@@ -23,7 +25,8 @@
 3. Quyết định `panic = "abort"` → `"unwind"`: thử `unwind` để lỗi ở luồng OCR/AI/tải không giết cả app. Nếu chọn, phải kiểm tra mọi luồng nền báo lỗi về giao diện (không để thanh tiến trình treo mãi) và thay `Mutex::lock().unwrap()` bằng `unwrap_or_else(|e| e.into_inner())` để khoá bị nhiễm độc không gây panic dây chuyền.
 4. Cân nhắc bọc phần vẽ mỗi khung hình (`impl eframe::App for App`, `fn ui` trong `src/ui/mod.rs`) bằng `catch_unwind`: hiện thông báo trong app, chặn lặp vô hạn (ví dụ 3 lỗi liên tiếp thì hiện hộp thoại và thoát). Chỉ làm nếu bước 3 chọn `unwind`; ghi rõ rủi ro trạng thái dở dang vào mô tả commit.
 5. Rà các `unwrap()` ở danh sách nghi ngờ; ưu tiên chỗ phụ thuộc chỉ số trang, `screen_rects`, `take()` trạng thái sửa chữ.
-6. Chỉ ghi vào log đường dẫn và tên file ở mức cần thiết; tuyệt đối không ghi API key hay nội dung tài liệu.
+6. `panic hook` KHÔNG được gọi `save_session` hay bất kỳ mã lưu tài liệu nào (không an toàn khi đang panic). Chỉ ghi log và hiện hộp thoại.
+7. Chỉ ghi vào log đường dẫn và tên file ở mức cần thiết; tuyệt đối không ghi API key hay nội dung tài liệu.
 
 ## Bất biến
 Không `unwrap()` mới ở UI; giữ `text_clipboard`; không đổi `clipboard_shortcuts`; không in API key.
