@@ -1,0 +1,37 @@
+{
+  "model": "sonnet",
+  "env": {
+    "BASH_MAX_OUTPUT_LENGTH": "20000",
+    "DISABLE_NON_ESSENTIAL_MODEL_CALLS": "1",
+    "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1"
+  },
+  "permissions": {
+    "allow": [
+      "Bash(cargo check:*)",
+      "Bash(cargo test:*)",
+      "Bash(cargo clippy:*)",
+      "Bash(cargo fmt:*)",
+      "Bash(cargo build:*)",
+      "Bash(git status:*)",
+      "Bash(git diff:*)",
+      "Bash(git log:*)"
+    ],
+    "ask": [
+      "Bash(git commit:*)",
+      "Bash(git push:*)"
+    ],
+    "deny": [
+      "Read(./target/**)",
+      "Read(./third_party/**)",
+      "Read(./Cargo.lock)",
+      "Read(./**/*.pdf)",
+      "Read(./**/*.exe)",
+      "Read(./**/*.gguf)",
+      "Read(./**/PdfEdit-data/**)",
+      "Read(./.env)",
+      "Read(./settings.json)",
+      "Bash(rm -rf:*)"
+    ]
+  },
+  "cleanupPeriodDays": 14
+}
