@@ -29,6 +29,7 @@ Máy phát triển: Windows (VS Code). Có thể tự chạy và test cả nhán
 - Đã xử lý, không làm lại: `-ctk q8_0` lỗi với model nhỏ (tự thử lại không cờ); TLS `UnknownIssuer` (dùng `PlatformVerifier`).
 - Sửa dấu OCR bằng AI: chỉ nhận dòng có Levenshtein (không dấu) <= max(2, len/4).
 - Linux/CI: UI test bằng Xvfb + python-xlib và server OpenAI giả. Chỉ áp dụng khi chạy trên Linux.
+- Giao việc theo lát nhỏ: dùng mẫu `docs/work-order-template.md`.
 - Bảo mật: không đụng `PdfEdit-data`; không đọc/commit `.env`, `settings.json`; không in API key ra log.
 
 ## Phát hành
