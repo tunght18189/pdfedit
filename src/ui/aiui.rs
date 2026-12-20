@@ -318,11 +318,10 @@ impl App {
             if squashed < 3 && ed.page_is_scan(p) {
                 if vision && ctx.images.len() < max_images {
                     let dpi = if cfg.provider == Provider::Local { 110.0 } else { 150.0 };
-                    if let Ok(img) = ed.ocr_image(p, dpi) {
-                        if let Ok(part) = ai::encode_image(&img, if cfg.provider == Provider::Local { 1280 } else { 2000 }) {
+                    if let Ok(img) = ed.ocr_image(p, dpi)
+                        && let Ok(part) = ai::encode_image(&img, if cfg.provider == Provider::Local { 1280 } else { 2000 }) {
                             ctx.images.push((p + 1, part));
                         }
-                    }
                 }
                 continue;
             }
@@ -516,11 +515,10 @@ impl App {
                                     ui.add(egui::Label::new(RichText::new(&l.text).color(RED)).wrap());
                                 } else {
                                     ui.add(egui::Label::new(&l.text).selectable(true).wrap());
-                                    if !(a.job.is_some() && i == last) {
-                                        if ui.small_button(tr("📋 Chép", "📋 Copy")).clicked() {
+                                    if !(a.job.is_some() && i == last)
+                                        && ui.small_button(tr("📋 Chép", "📋 Copy")).clicked() {
                                             ui.ctx().copy_text(l.text.clone());
                                         }
-                                    }
                                 }
                             });
                         }
@@ -553,11 +551,10 @@ impl App {
                     }
                 });
             });
-        if stop {
-            if let Some(j) = &self.ai.job {
+        if stop
+            && let Some(j) = &self.ai.job {
                 j.cancel.store(true, Ordering::Relaxed);
             }
-        }
         if new_chat {
             if let Some(j) = self.ai.job.take() {
                 j.cancel.store(true, Ordering::Relaxed);
@@ -572,11 +569,10 @@ impl App {
         if let Some(q) = send {
             self.ai_send(q);
         }
-        if !open {
-            if let Some(j) = self.ai.job.take() {
+        if !open
+            && let Some(j) = self.ai.job.take() {
                 j.cancel.store(true, Ordering::Relaxed);
             }
-        }
         self.ai.panel_open = open;
     }
 
@@ -585,8 +581,8 @@ impl App {
             return;
         }
         // kết quả tải gói / thử kết nối / danh sách mô hình
-        if let Some(p) = &self.ai.dl {
-            if p.finished.load(Ordering::Relaxed) {
+        if let Some(p) = &self.ai.dl
+            && p.finished.load(Ordering::Relaxed) {
                 self.ai.dl_msg = Some(match p.error.lock().unwrap_or_else(|e| e.into_inner()).take() {
                     Some(e) => (false, e),
                     None => (true, tr("Đã tải xong gói AI ngoại tuyến.", "Offline AI pack downloaded.").into()),
@@ -597,9 +593,8 @@ impl App {
                 }
                 local::reset_gpu_failed();
             }
-        }
-        if let Some((t0, rx)) = &self.ai.test {
-            if let Ok(r) = rx.try_recv() {
+        if let Some((t0, rx)) = &self.ai.test
+            && let Ok(r) = rx.try_recv() {
                 let secs = t0.elapsed().as_secs_f32();
                 self.ai.test_msg = Some(match r {
                     Ok(a) => (true, format!("{} ({secs:.1}s): {}", tr("Kết nối tốt", "Connected"), a.chars().take(120).collect::<String>())),
@@ -607,9 +602,8 @@ impl App {
                 });
                 self.ai.test = None;
             }
-        }
-        if let Some(rx) = &self.ai.models {
-            if let Ok(r) = rx.try_recv() {
+        if let Some(rx) = &self.ai.models
+            && let Ok(r) = rx.try_recv() {
                 match r {
                     Ok(v) => {
                         self.ai.model_list = v;
@@ -619,7 +613,6 @@ impl App {
                 }
                 self.ai.models = None;
             }
-        }
 
         let before = self.settings.ai.clone();
         let mut open = true;
@@ -748,11 +741,10 @@ impl App {
             self.ai.dl = Some(p);
             self.ai.dl_msg = None;
         }
-        if cancel_dl {
-            if let Some(p) = &self.ai.dl {
+        if cancel_dl
+            && let Some(p) = &self.ai.dl {
                 p.cancel.store(true, Ordering::Relaxed);
             }
-        }
         if remove {
             self.ai.dl_msg = Some(match local::remove_pack() {
                 Ok(()) => (true, tr("Đã xoá gói AI ngoại tuyến.", "Offline AI pack removed.").into()),
@@ -864,11 +856,10 @@ fn local_section(ui: &mut egui::Ui, a: &mut AiUi, c: &mut AiConfig, start: &mut 
                 if ui.button(tr("🔄 Cập nhật llama-server", "🔄 Update llama-server")).on_hover_text(tr("Tải bản llama-server mới nhất", "Download the latest llama-server")).clicked() {
                     *start = Some(PackRequest { server: true, model: false, vision: false, gpu: c.use_gpu });
                 }
-                if ui.button(tr("📂 Dùng file .gguf khác...", "📂 Use another .gguf file...")).clicked() {
-                    if let Some(p) = rfd::FileDialog::new().add_filter("GGUF", &["gguf"]).pick_file() {
+                if ui.button(tr("📂 Dùng file .gguf khác...", "📂 Use another .gguf file...")).clicked()
+                    && let Some(p) = rfd::FileDialog::new().add_filter("GGUF", &["gguf"]).pick_file() {
                         c.local_model = p.to_string_lossy().to_string();
                     }
-                }
                 if !c.local_model.is_empty() && ui.small_button(tr("↺ Mô hình mặc định", "↺ Default model")).clicked() {
                     c.local_model.clear();
                 }

@@ -43,11 +43,10 @@ impl App {
                     self.panes[0].tabs.push(t);
                 }
             }
-            if let Some(d) = focused_doc {
-                if let Some(i) = self.panes[0].tabs.iter().position(|t| t.doc == d) {
+            if let Some(d) = focused_doc
+                && let Some(i) = self.panes[0].tabs.iter().position(|t| t.doc == d) {
                     self.panes[0].active = i;
                 }
-            }
         }
         self.settings.split = None;
         self.focus = 0;
@@ -180,11 +179,10 @@ impl App {
             }
         };
         // khung đang làm việc = khung vừa được bấm chuột
-        if let Some(p) = ctx.input(|i| if i.pointer.any_pressed() { i.pointer.interact_pos() } else { None }) {
-            if let Some(i) = rects.iter().position(|r| r.contains(p)) {
+        if let Some(p) = ctx.input(|i| if i.pointer.any_pressed() { i.pointer.interact_pos() } else { None })
+            && let Some(i) = rects.iter().position(|r| r.contains(p)) {
                 self.focus = i;
             }
-        }
         if self.focus >= self.panes.len() {
             self.focus = 0;
         }
@@ -201,14 +199,13 @@ impl App {
             if resp.hovered() || resp.dragged() {
                 ctx.set_cursor_icon(if split == Some(SplitDir::Vertical) { CursorIcon::ResizeHorizontal } else { CursorIcon::ResizeVertical });
             }
-            if resp.dragged() {
-                if let Some(p) = resp.interact_pointer_pos() {
+            if resp.dragged()
+                && let Some(p) = resp.interact_pointer_pos() {
                     self.settings.split_ratio = match split {
                         Some(SplitDir::Vertical) => ((p.x - full.left()) / full.width()).clamp(0.1, 0.9),
                         _ => ((p.y - full.top()) / full.height()).clamp(0.1, 0.9),
                     };
                 }
-            }
             // bấm đúp thanh chia: chia đều
             if resp.double_clicked() {
                 self.balance();

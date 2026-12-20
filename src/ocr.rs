@@ -89,12 +89,11 @@ fn no_window(cmd: &mut Command) -> &mut Command {
 pub fn find_tesseract() -> Option<PathBuf> {
     let exe = if cfg!(windows) { "tesseract.exe" } else { "tesseract" };
     let mut cands: Vec<PathBuf> = vec![];
-    if let Ok(me) = std::env::current_exe() {
-        if let Some(d) = me.parent() {
+    if let Ok(me) = std::env::current_exe()
+        && let Some(d) = me.parent() {
             cands.push(d.join("tesseract").join(exe));
             cands.push(d.join("Tesseract-OCR").join(exe));
         }
-    }
     if let Some(path) = std::env::var_os("PATH") {
         cands.extend(std::env::split_paths(&path).map(|p| p.join(exe)));
     }
@@ -131,11 +130,10 @@ pub fn detect() -> Vec<OcrEngine> {
         }
     }
     #[cfg(windows)]
-    if let Ok(langs) = winocr::languages() {
-        if !langs.is_empty() {
+    if let Ok(langs) = winocr::languages()
+        && !langs.is_empty() {
             v.push(OcrEngine::Windows { langs });
         }
-    }
     v
 }
 
@@ -263,11 +261,10 @@ pub fn parse_hocr(h: &str) -> Vec<OcrLine> {
                     }
                 }
                 let text = decode_entities(text.trim());
-                if !text.is_empty() {
-                    if let Some(l) = lines.last_mut() {
+                if !text.is_empty()
+                    && let Some(l) = lines.last_mut() {
                         l.words.push(OcrWord { text, bbox: [b[0], b[1], b[2], b[3]], conf });
                     }
-                }
             }
             _ => {}
         }

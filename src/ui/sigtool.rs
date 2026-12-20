@@ -8,6 +8,7 @@ use image::RgbaImage;
 use pdfedit::signature::{self, InkMode, SigParams};
 use std::path::PathBuf;
 
+#[derive(Default)]
 pub struct SigTool {
     pub open: bool,
     pub source: Option<RgbaImage>,
@@ -19,20 +20,6 @@ pub struct SigTool {
     pub library_loaded: bool,
 }
 
-impl Default for SigTool {
-    fn default() -> Self {
-        SigTool {
-            open: false,
-            source: None,
-            params: SigParams::default(),
-            result: None,
-            preview: None,
-            dirty: false,
-            library: vec![],
-            library_loaded: false,
-        }
-    }
-}
 
 fn sig_dir() -> PathBuf {
     pdfedit::paths::paths().signatures_dir()
@@ -57,8 +44,8 @@ impl App {
             .default_width(520.0)
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
-                    if ui.button(tr("📂 Mở ảnh...", "📂 Open image...")).clicked() {
-                        if let Some(p) = rfd::FileDialog::new().add_filter(tr("Ảnh", "Images"), &IMG_EXT).pick_file() {
+                    if ui.button(tr("📂 Mở ảnh...", "📂 Open image...")).clicked()
+                        && let Some(p) = rfd::FileDialog::new().add_filter(tr("Ảnh", "Images"), &IMG_EXT).pick_file() {
                             match image::open(&p) {
                                 Ok(i) => {
                                     self.sig.source = Some(i.to_rgba8());
@@ -67,7 +54,6 @@ impl App {
                                 Err(e) => self.status = format!("{}: {e}", tr("Lỗi", "Error")),
                             }
                         }
-                    }
                     if ui.button(tr("📋 Dán từ clipboard", "📋 Paste from clipboard")).clicked() {
                         match get_system_clipboard().or_else(|| self.clip.as_ref().map(|c| c.image.clone())) {
                             Some(i) => {
@@ -154,13 +140,11 @@ impl App {
                             }
                         }
                     }
-                    if ui.add_enabled(has, egui::Button::new(tr("Xuất PNG...", "Export PNG..."))).clicked() {
-                        if let (Some(p), Some(r)) = (rfd::FileDialog::new().add_filter("PNG", &["png"]).set_file_name("signature.png").save_file(), &self.sig.result) {
-                            if let Err(e) = r.save(&p) {
+                    if ui.add_enabled(has, egui::Button::new(tr("Xuất PNG...", "Export PNG..."))).clicked()
+                        && let (Some(p), Some(r)) = (rfd::FileDialog::new().add_filter("PNG", &["png"]).set_file_name("signature.png").save_file(), &self.sig.result)
+                            && let Err(e) = r.save(&p) {
                                 self.status = format!("{}: {e}", tr("Lỗi", "Error"));
                             }
-                        }
-                    }
                 });
                 ui.separator();
                 ui.label(tr("Thư viện (bấm để đặt vào trang):", "Library (click to place on page):"));
@@ -186,8 +170,8 @@ impl App {
             let (p, _, _) = self.sig.library.remove(i);
             let _ = std::fs::remove_file(p);
         }
-        if let Some(img) = place {
-            if has_doc {
+        if let Some(img) = place
+            && has_doc {
                 self.placing = Some((img, None));
                 self.status = tr(
                     "Bấm vào trang để đặt chữ ký (Esc để huỷ). Sau đó kéo để chỉnh vị trí, kích thước, góc xoay.",
@@ -195,7 +179,6 @@ impl App {
                 )
                 .into();
             }
-        }
     }
 
     fn load_sig_library(&mut self, ctx: &egui::Context) {

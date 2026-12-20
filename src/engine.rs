@@ -250,11 +250,10 @@ impl Editor {
 
     pub fn geom(&self, page: usize) -> Result<PageGeom> {
         let ver = self.page_versions.get(page).copied().unwrap_or(0);
-        if let Some((v, g)) = self.geom_cache.borrow().get(&page) {
-            if *v == ver {
+        if let Some((v, g)) = self.geom_cache.borrow().get(&page)
+            && *v == ver {
                 return Ok(*g);
             }
-        }
         let g = self.geom_uncached(page)?;
         self.geom_cache.borrow_mut().insert(page, (ver, g));
         Ok(g)
@@ -348,12 +347,11 @@ impl Editor {
                 return false;
             }
             // ảnh xoay: kiểm tra đúng hình bình hành chứ không chỉ khung bao
-            if o.kind == ObjKind::Image {
-                if let Ok(f) = self.object_frame(page, o.index) {
+            if o.kind == ObjKind::Image
+                && let Ok(f) = self.object_frame(page, o.index) {
                     let (u, v) = f.invert().apply(x, y);
                     return (-0.001..=1.001).contains(&u) && (-0.001..=1.001).contains(&v);
                 }
-            }
             true
         })
     }
@@ -554,11 +552,10 @@ impl Editor {
         let bbox = region.bbox();
         if let Some((bi, m, w, h)) = self.bg_grid(page, &bbox, None) {
             let others = self.objects(page)?.iter().any(|o| o.index != bi && o.bounds.overlaps(&bbox));
-            if !others {
-                if let Some(c) = self.snapshot_raw(page, region, bi, &m, w, h)? {
+            if !others
+                && let Some(c) = self.snapshot_raw(page, region, bi, &m, w, h)? {
                     return Ok(c);
                 }
-            }
         }
         self.snapshot_render(page, region)
     }
@@ -956,10 +953,10 @@ impl Editor {
             let tx = (fx - x0 as f32).clamp(0.0, 1.0);
             let ty = (fy - y0 as f32).clamp(0.0, 1.0);
             let mut out = [0f32; 4];
-            for c in 0..4 {
+            for (c, o) in out.iter_mut().enumerate() {
                 let a = ov.get_pixel(x0, y0)[c] as f32 * (1.0 - tx) + ov.get_pixel(x1, y0)[c] as f32 * tx;
                 let b = ov.get_pixel(x0, y1)[c] as f32 * (1.0 - tx) + ov.get_pixel(x1, y1)[c] as f32 * tx;
-                out[c] = a * (1.0 - ty) + b * ty;
+                *o = a * (1.0 - ty) + b * ty;
             }
             Some(out)
         };
@@ -1245,10 +1242,8 @@ impl Editor {
             Some(v) => v.iter().copied().filter(|&i| i < n).collect(),
             None => (0..n).collect(),
         };
-        let mut pos = at.min(self.page_count());
-        for &i in &list {
+        for (pos, &i) in (at.min(self.page_count())..).zip(list.iter()) {
             self.doc.pages_mut().copy_page_from_document(src, i as i32, pos as i32)?;
-            pos += 1;
         }
         Ok(list.len())
     }

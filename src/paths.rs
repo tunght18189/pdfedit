@@ -4,6 +4,7 @@
 //!   - cạnh file exe có thư mục `PdfEdit-data`
 //!   - cạnh file exe có file `portable.txt`
 //!   - tên file exe có chữ "portable" (ví dụ `PdfEdit-Portable.exe`)
+//!
 //! Khi đó mọi dữ liệu (thư viện chữ ký, pdfium.dll giải nén) nằm trong `PdfEdit-data`,
 //! không ghi gì vào máy. Ngược lại dữ liệu nằm trong %APPDATA%\PdfEdit.
 

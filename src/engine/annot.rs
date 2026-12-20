@@ -431,11 +431,10 @@ impl Editor {
     /// Như `annots` nhưng nhớ đệm theo phiên bản trang (dùng khi rê chuột / vẽ mỗi khung hình).
     pub fn annots_cached(&self, page: usize) -> Vec<AnnotInfo> {
         let ver = self.page_versions.get(page).copied().unwrap_or(0);
-        if let Some((v, a)) = self.annots_cache.borrow().get(&page) {
-            if *v == ver {
+        if let Some((v, a)) = self.annots_cache.borrow().get(&page)
+            && *v == ver {
                 return a.clone();
             }
-        }
         let a = self.annots(page).unwrap_or_default();
         self.annots_cache.borrow_mut().insert(page, (ver, a.clone()));
         a
@@ -567,7 +566,7 @@ impl Editor {
                 let r = c.loose_bounds().ok()?;
                 let r = R { x0: r.left().value, y0: r.bottom().value, x1: r.right().value, y1: r.top().value };
                 let ws = c.unicode_char().map(|ch| ch.is_whitespace()).unwrap_or(true);
-                (r.w() > 0.0 && r.h() > 0.0).then_some((c.index() as usize, r, ws))
+                (r.w() > 0.0 && r.h() > 0.0).then_some((c.index(), r, ws))
             })
             .collect();
         if chars.is_empty() {
@@ -609,7 +608,8 @@ impl Editor {
         let js = serde_json::to_string(&spec)?;
         let st = spec.style.clone();
         let alpha = (st.opacity.clamp(0.05, 1.0) * 255.0).round() as u32;
-        let res = self.with_raw_page(page, |b, pg| unsafe {
+        
+        self.with_raw_page(page, |b, pg| unsafe {
             let subtype = match spec.kind {
                 AnnotKind::Note => FPDF_ANNOT_TEXT,
                 AnnotKind::Highlight => FPDF_ANNOT_HIGHLIGHT,
@@ -671,8 +671,7 @@ impl Editor {
             let idx = b.FPDFPage_GetAnnotIndex(pg, a);
             b.FPDFPage_CloseAnnot(a);
             Ok(idx.max(0) as usize)
-        })?;
-        res
+        })?
     }
 
     /// Hộp chữ: annotation Stamp chứa khung + chữ (font máy nhúng vào file).

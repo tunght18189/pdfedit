@@ -31,8 +31,8 @@ pub fn insert_index(rects: &[Rect], p: Pos2) -> usize {
             if p.y < top - LABEL_H && i == 0 {
                 return 0;
             }
-            for k in i..=j {
-                if p.x < rects[k].center().x {
+            for (k, r) in rects.iter().enumerate().take(j + 1).skip(i) {
+                if p.x < r.center().x {
                     return k;
                 }
             }
@@ -277,11 +277,10 @@ impl App {
             }
         }
         // file từ Explorer đang kéo vào: vạch chèn theo vị trí con trỏ
-        if files_hover {
-            if let Some(p) = os_ptr.filter(|p| panel_rect.contains(*p)) {
+        if files_hover
+            && let Some(p) = os_ptr.filter(|p| panel_rect.contains(*p)) {
                 indicator = Some(insert_index(&rects, p));
             }
-        }
         if let Some(at) = indicator {
             let line = indicator_line(&rects, at, panel_rect);
             let p = ui.painter_at(panel_rect);

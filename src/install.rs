@@ -107,11 +107,10 @@ mod imp {
         if let Some(l) = start_menu_lnk() {
             shortcut(&l, &exe)?;
         }
-        if desktop {
-            if let Some(l) = desktop_lnk() {
+        if desktop
+            && let Some(l) = desktop_lnk() {
                 shortcut(&l, &exe)?;
             }
-        }
 
         // "Mở bằng" cho PDF và ảnh
         let open_cmd = format!("\"{exe_s}\" \"%1\"");

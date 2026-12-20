@@ -16,7 +16,7 @@ pub fn to_color_image_night(img: &RgbaImage, night: bool) -> ColorImage {
         return to_color_image(img);
     }
     let mut v = img.as_raw().clone();
-    for px in v.chunks_exact_mut(4) {
+    for px in v.as_chunks_mut::<4>().0 {
         // chỉ đảo độ sáng, giữ màu (dấu đỏ vẫn đỏ, chữ ký xanh vẫn xanh), nền dịu mắt
         let l = (px[0] as f32 * 0.299 + px[1] as f32 * 0.587 + px[2] as f32 * 0.114).round();
         let shift = 255.0 - 2.0 * l;
@@ -74,12 +74,11 @@ pub fn os_pointer_pos(ctx: &egui::Context) -> Option<Pos2> {
         let mut p = POINT { x: 0, y: 0 };
         let ok = unsafe { GetCursorPos(&mut p) } != 0;
         let inner = ctx.input(|i| i.viewport().inner_rect);
-        if ok {
-            if let Some(inner) = inner {
+        if ok
+            && let Some(inner) = inner {
                 let ppp = ctx.pixels_per_point();
                 return Some(Pos2::new(p.x as f32 / ppp - inner.min.x, p.y as f32 / ppp - inner.min.y));
             }
-        }
         ctx.input(|i| i.pointer.hover_pos())
     }
     #[cfg(not(windows))]

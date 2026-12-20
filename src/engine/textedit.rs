@@ -204,11 +204,10 @@ impl Editor {
     /// Như `text_runs` nhưng nhớ đệm theo phiên bản trang (dùng khi rê chuột).
     pub fn text_runs_cached(&self, page: usize) -> Vec<TextRun> {
         let ver = self.page_versions.get(page).copied().unwrap_or(0);
-        if let Some((v, r)) = self.runs_cache.borrow().get(&page) {
-            if *v == ver {
+        if let Some((v, r)) = self.runs_cache.borrow().get(&page)
+            && *v == ver {
                 return r.clone();
             }
-        }
         let r = self.text_runs(page).unwrap_or_default();
         self.runs_cache.borrow_mut().insert(page, (ver, r.clone()));
         r
@@ -315,11 +314,10 @@ impl Editor {
                     if let Some(a) = prev {
                         edge(a, pt);
                     }
-                    if s.is_close() {
-                        if let Some(st) = start {
+                    if s.is_close()
+                        && let Some(st) = start {
                             edge(pt, st);
                         }
-                    }
                 }
                 prev = Some(pt);
             }
@@ -472,15 +470,14 @@ impl Editor {
             p.objects_mut().add_text_object(nt)?;
             let idx = p.objects().len() - 1;
             drop(p);
-            if let Some(sz) = opt.size {
-                if (sz - style.size).abs() > 0.01 && style.size > 0.0 {
+            if let Some(sz) = opt.size
+                && (sz - style.size).abs() > 0.01 && style.size > 0.0 {
                     let k = sz / style.size;
                     let p = ed.doc.pages().get(page as i32)?;
                     let mut o = p.objects().get(idx)?;
                     let t = Affine::scale_about(k, k, x, baseline);
                     o.transform(t.a, t.b, t.c, t.d, t.e, t.f)?;
                 }
-            }
             let substituted = Some(family);
             // khung tại vị trí mới: từ điểm bấm tới đường kẻ / chữ bên phải
             let align = opt.align.unwrap_or(TextAlign::Left);
@@ -498,8 +495,8 @@ impl Editor {
             Ok(info)
         };
         let mut r = run(self);
-        if let Ok(info) = &r {
-            if !style.invisible && !self.no_subset && !self.ink_visible(page, info.index) {
+        if let Ok(info) = &r
+            && !style.invisible && !self.no_subset && !self.ink_visible(page, info.index) {
                 // font máy rút gọn không hiển thị được: làm lại với font đầy đủ
                 let idx = info.index;
                 if let Ok(mut p) = self.doc.pages().get(page as i32) {
@@ -510,7 +507,6 @@ impl Editor {
                 self.font_cache.clear();
                 r = run(self);
             }
-        }
         if r.is_err() {
             let _ = self.undo();
             self.redo.clear();
@@ -572,8 +568,8 @@ impl Editor {
             substituted = Some(family);
             idx
         };
-        if let Some(sz) = size {
-            if (sz - style.size).abs() > 0.01 && style.size > 0.0 {
+        if let Some(sz) = size
+            && (sz - style.size).abs() > 0.01 && style.size > 0.0 {
                 let k = sz / style.size;
                 let mut p = self.doc.pages().get(page as i32)?;
                 let mut o = p.objects().get(idx)?;
@@ -584,7 +580,6 @@ impl Editor {
                 drop(o);
                 p.regenerate_content()?;
             }
-        }
         Ok((idx, substituted))
     }
 
@@ -593,11 +588,10 @@ impl Editor {
     pub(super) fn load_font(&mut self, path: &Path, text: &str) -> Result<PdfFontToken> {
         let mut need: std::collections::BTreeSet<char> = text.chars().filter(|c| !c.is_control()).collect();
         need.insert(' ');
-        if let Some(list) = self.font_cache.get(path) {
-            if let Some((_, t)) = list.iter().find(|(have, _)| need.is_subset(have)) {
+        if let Some(list) = self.font_cache.get(path)
+            && let Some((_, t)) = list.iter().find(|(have, _)| need.is_subset(have)) {
                 return Ok(*t);
             }
-        }
         let data = std::fs::read(path).with_context(|| format!("Không đọc được font {}", path.display()))?;
         if self.no_subset {
             // nhúng nguyên font (khi bản rút gọn không hiển thị được)
@@ -694,18 +688,15 @@ impl Editor {
                                 start = Some(pt);
                             }
                             _ => {
-                                if let Some(a) = prev {
-                                    if (a.0 - pt.0).abs() < 0.6 {
+                                if let Some(a) = prev
+                                    && (a.0 - pt.0).abs() < 0.6 {
                                         add_vertical((a.0 + pt.0) / 2.0, a.1, pt.1, &mut cell_l, &mut cell_r);
                                     }
-                                }
-                                if s.is_close() {
-                                    if let Some(st) = start {
-                                        if (st.0 - pt.0).abs() < 0.6 {
+                                if s.is_close()
+                                    && let Some(st) = start
+                                        && (st.0 - pt.0).abs() < 0.6 {
                                             add_vertical((st.0 + pt.0) / 2.0, st.1, pt.1, &mut cell_l, &mut cell_r);
                                         }
-                                    }
-                                }
                             }
                         }
                         prev = Some(pt);
@@ -967,11 +958,10 @@ impl Editor {
                     if let Some(a) = prev {
                         add(a, pt);
                     }
-                    if s.is_close() {
-                        if let Some(st) = start {
+                    if s.is_close()
+                        && let Some(st) = start {
                             add(pt, st);
                         }
-                    }
                 }
                 prev = Some(pt);
             }
@@ -989,11 +979,10 @@ impl Editor {
     /// Mọi đoạn văn của trang (dòng lẻ cũng là một đoạn một dòng), nhớ đệm theo phiên bản trang.
     pub fn paragraphs_cached(&self, page: usize) -> Vec<TextPara> {
         let ver = self.page_versions.get(page).copied().unwrap_or(0);
-        if let Some((v, p)) = self.paras_cache.borrow().get(&page) {
-            if *v == ver {
+        if let Some((v, p)) = self.paras_cache.borrow().get(&page)
+            && *v == ver {
                 return p.clone();
             }
-        }
         let p = self.find_paragraphs(page);
         self.paras_cache.borrow_mut().insert(page, (ver, p.clone()));
         p
@@ -1050,11 +1039,10 @@ impl Editor {
                 }
                 let first = idx.len() == 1;
                 let Some(gap) = compatible(&lines[cur], &lines[nx], first) else { break };
-                if let Some(l) = leading {
-                    if (gap - l).abs() > lines[cur].style.size * 0.2 {
+                if let Some(l) = leading
+                    && (gap - l).abs() > lines[cur].style.size * 0.2 {
                         break;
                     }
-                }
                 // dòng dưới phải thuộc đúng cột này: dòng trên của nó cũng là `cur`
                 leading.get_or_insert(gap);
                 idx.push(nx);

@@ -202,11 +202,10 @@ pub fn hover_cursor(tab: &Tab, ed: &Editor, screen_rects: &[Option<Rect>], zoom:
             egui::CursorIcon::ResizeNeSw
         });
     }
-    if let Some((pr, b)) = sel_disp(tab, ed, screen_rects, rot) {
-        if rect_s(pr, zoom, &b).expand(2.0).contains(p) {
+    if let Some((pr, b)) = sel_disp(tab, ed, screen_rects, rot)
+        && rect_s(pr, zoom, &b).expand(2.0).contains(p) {
             return Some(egui::CursorIcon::Move);
         }
-    }
     let pg = page_at(screen_rects, p)?;
     let g = view_geom(ed, pg, rot).ok()?;
     let d = s2d(screen_rects[pg]?, zoom, p);
@@ -220,12 +219,11 @@ pub fn select_drag_start(tab: &mut Tab, ed: &Editor, screen_rects: &[Option<Rect
         let (pr, _) = sel_disp(tab, ed, screen_rects, rot)?;
         return Some(Drag::AResize { hu, hv, cur: s2d(pr, zoom, s) });
     }
-    if let Some((pr, b)) = sel_disp(tab, ed, screen_rects, rot) {
-        if rect_s(pr, zoom, &b).expand(2.0).contains(s) {
+    if let Some((pr, b)) = sel_disp(tab, ed, screen_rects, rot)
+        && rect_s(pr, zoom, &b).expand(2.0).contains(s) {
             let d = s2d(pr, zoom, s);
             return Some(Drag::AMove { start: d, cur: d });
         }
-    }
     let pg = page_at(screen_rects, s)?;
     let g = view_geom(ed, pg, rot).ok()?;
     let d = s2d(screen_rects[pg]?, zoom, s);
@@ -243,6 +241,7 @@ pub fn select_drag_start(tab: &mut Tab, ed: &Editor, screen_rects: &[Option<Rect
 }
 
 /// Bấm với công cụ Chọn. true = đã chọn chú thích. Bấm đúp: mở ô sửa nội dung.
+#[allow(clippy::too_many_arguments)] // tham số rời để tránh mượn trùng Tab/Editor/ACtx; gom vào struct sẽ lan rộng
 pub fn select_click(tab: &mut Tab, ed: &Editor, a: &mut ACtx, screen_rects: &[Option<Rect>], zoom: f32, rot: u8, s: Pos2, double: bool) -> bool {
     if handle_at(tab, ed, screen_rects, zoom, rot, s).is_some() {
         return true;
@@ -378,6 +377,7 @@ fn drag_affine(drag: &Drag, b: &R, shift: bool) -> Option<Affine> {
 }
 
 /// Kết thúc kéo: tạo chú thích mới hoặc ghi lại di chuyển / đổi kích thước.
+#[allow(clippy::too_many_arguments)] // tham số rời để tránh mượn trùng Tab/Editor/ACtx; gom vào struct sẽ lan rộng
 pub fn finish_drag(drag: Drag, tab: &mut Tab, ed: &mut Editor, a: &mut ACtx, zoom: f32, rot: u8, kind: Option<AnnotKind>, shift: bool) {
     match drag {
         Drag::Draw { page, pts } => {
@@ -459,6 +459,7 @@ pub fn finish_drag(drag: Drag, tab: &mut Tab, ed: &mut Editor, a: &mut ACtx, zoo
 }
 
 /// Bấm với công cụ chú thích (không kéo).
+#[allow(clippy::too_many_arguments)] // tham số rời để tránh mượn trùng Tab/Editor/ACtx; gom vào struct sẽ lan rộng
 pub fn draw_click(kind: AnnotKind, tab: &mut Tab, ed: &mut Editor, a: &mut ACtx, screen_rects: &[Option<Rect>], zoom: f32, rot: u8, s: Pos2, double: bool, shift: bool) {
     let Some(pg) = page_at(screen_rects, s) else { return };
     let Some(pr) = screen_rects.get(pg).copied().flatten() else { return };
@@ -611,8 +612,8 @@ fn paint_spec(painter: &egui::Painter, spec: &AnnotSpec, f: &dyn Fn(f32, f32) ->
 #[allow(clippy::too_many_arguments)]
 pub fn paint(ctx: &egui::Context, painter: &egui::Painter, tab: &Tab, ed: &Editor, a: &ACtx, screen_rects: &[Option<Rect>], zoom: f32, rot: u8, kind: Option<AnnotKind>, hover: Option<Pos2>, shift: bool) {
     // hình đang vẽ
-    if let (Drag::Draw { page, pts }, Some(kind)) = (&tab.drag, kind) {
-        if let (Some(pr), Ok(g)) = (screen_rects.get(*page).copied().flatten(), view_geom(ed, *page, rot)) {
+    if let (Drag::Draw { page, pts }, Some(kind)) = (&tab.drag, kind)
+        && let (Some(pr), Ok(g)) = (screen_rects.get(*page).copied().flatten(), view_geom(ed, *page, rot)) {
             let f = |x: f32, y: f32| d2s(pr, zoom, super::tab::apply(&g.to_disp, Pos2::new(x, y)));
             let pp: Vec<[f32; 2]> = pts.iter().map(|p| {
                 let (x, y) = g.to_page.apply(p.x, p.y);
@@ -639,10 +640,9 @@ pub fn paint(ctx: &egui::Context, painter: &egui::Painter, tab: &Tab, ed: &Edito
             }
             paint_spec(painter, &spec, &f, zoom);
         }
-    }
     // đường gấp khúc / đa giác dở dang
-    if let (Some(p), Some(kind)) = (a.poly.as_ref().filter(|p| p.tab_id == tab.id), kind) {
-        if let Some(pr) = screen_rects.get(p.page).copied().flatten() {
+    if let (Some(p), Some(kind)) = (a.poly.as_ref().filter(|p| p.tab_id == tab.id), kind)
+        && let Some(pr) = screen_rects.get(p.page).copied().flatten() {
             let st = style_for(a.styles, kind);
             let stroke = Stroke::new((st.width * zoom).max(1.0), c32(st.stroke, st.opacity));
             let mut sp: Vec<Pos2> = p.pts.iter().map(|q| d2s(pr, zoom, *q)).collect();
@@ -659,10 +659,9 @@ pub fn paint(ctx: &egui::Context, painter: &egui::Painter, tab: &Tab, ed: &Edito
                 painter.circle_filled(*q, 3.0, BLUE);
             }
         }
-    }
     // khung chọn + xem trước khi kéo
-    if let Some(s) = tab.asel.as_ref() {
-        if let (Some(pr), Ok(g)) = (screen_rects.get(s.page).copied().flatten(), view_geom(ed, s.page, rot)) {
+    if let Some(s) = tab.asel.as_ref()
+        && let (Some(pr), Ok(g)) = (screen_rects.get(s.page).copied().flatten(), view_geom(ed, s.page, rot)) {
             let b = s.info.rect.transform(&g.to_disp);
             let m = drag_affine(&tab.drag, &b, shift).unwrap_or(Affine::IDENTITY);
             let moving = !matches!(tab.drag, Drag::None);
@@ -689,11 +688,10 @@ pub fn paint(ctx: &egui::Context, painter: &egui::Painter, tab: &Tab, ed: &Edito
                 }
             }
         }
-    }
     // chú giải khi rê chuột lên chú thích có nội dung
-    if let (Some(h), true) = (hover, matches!(tab.drag, Drag::None) && a.edit.is_none() && !egui::Popup::is_any_open(ctx)) {
-        if let Some(pg) = page_at(screen_rects, h) {
-            if let (Ok(g), Some(pr)) = (view_geom(ed, pg, rot), screen_rects[pg]) {
+    if let (Some(h), true) = (hover, matches!(tab.drag, Drag::None) && a.edit.is_none() && !egui::Popup::is_any_open(ctx))
+        && let Some(pg) = page_at(screen_rects, h)
+            && let (Ok(g), Some(pr)) = (view_geom(ed, pg, rot), screen_rects[pg]) {
                 let d = s2d(pr, zoom, h);
                 let (x, y) = g.to_page.apply(d.x, d.y);
                 if let Some(info) = ed.annot_at(pg, x, y, 2.0 / zoom) {
@@ -711,8 +709,6 @@ pub fn paint(ctx: &egui::Context, painter: &egui::Painter, tab: &Tab, ed: &Edito
                     }
                 }
             }
-        }
-    }
 }
 
 pub enum Outcome {
