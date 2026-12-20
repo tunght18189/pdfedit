@@ -647,6 +647,22 @@ impl App {
                 _ => {}
             }
         }
+        // ====================================================== bấm: ghi ô đang gõ, bỏ chọn cũ (trước hit-test / tạo hộp mới)
+        let click_plan = {
+            let editing_here = self.annot_edit.as_ref().is_some_and(|e| e.tab_id == tab.id);
+            let plan = annotui::plan_click(effective_tool, resp.clicked() || resp.double_clicked(), editing_here);
+            if plan.commit_edit
+                && let Some(e) = self.annot_edit.take()
+            {
+                annotui::commit_edit(e, tab, ed, &mut self.status);
+            }
+            if plan.clear_selection {
+                tab.sel = None;
+                tab.asel = None;
+            }
+            plan
+        };
+        let consume_click = click_plan.consume_click;
         // ====================================================== chú thích: kết thúc kéo, bấm
         {
             let mut a = ACtx { edit: &mut self.annot_edit, poly: &mut self.poly, styles: &self.settings.annot_styles, author: &self.settings.author, status: &mut self.status };
@@ -654,7 +670,8 @@ impl App {
                 annotui::finish_drag(d, tab, ed, &mut a, zoom, rot, annot_kind, shift);
             }
             let dbl = resp.double_clicked();
-            if let (true, Some(hs)) = (resp.clicked() || dbl, hover_screen) {
+            // cú bấm đã dùng để đóng ô gõ (công cụ chú thích) thì không tạo hộp / ghi chú mới
+            if let (true, Some(hs)) = ((resp.clicked() || dbl) && !consume_click, hover_screen) {
                 match effective_tool {
                     Tool::Select => annot_clicked = annotui::select_click(tab, ed, &mut a, &screen_rects, zoom, rot, hs, dbl),
                     Tool::Annot(k) => annotui::draw_click(k, tab, ed, &mut a, &screen_rects, zoom, rot, hs, dbl, shift),

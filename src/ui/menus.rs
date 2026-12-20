@@ -642,7 +642,16 @@ impl App {
     }
 
     pub(super) fn toolbar(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        // Hoàn tác / Làm lại của tài liệu đang xem (dùng ngăn xếp Undo sẵn có của Editor)
+        let (can_undo, can_redo) = cur_ref!(self).map(|(_, d)| (d.ed.can_undo(), d.ed.can_redo())).unwrap_or((false, false));
         ui.horizontal_wrapped(|ui| {
+            if ui.add_enabled(can_undo, egui::Button::new("↶")).on_hover_text(tr("Hoàn tác (Ctrl+Z)", "Undo (Ctrl+Z)")).clicked() {
+                self.undo();
+            }
+            if ui.add_enabled(can_redo, egui::Button::new("↷")).on_hover_text(tr("Làm lại (Ctrl+Y)", "Redo (Ctrl+Y)")).clicked() {
+                self.redo();
+            }
+            ui.separator();
             for t in [Tool::Pan, Tool::Select, Tool::EditText, Tool::Snapshot, Tool::Cut, Tool::Erase] {
                 if ui.selectable_label(self.tool == t, t.label()).clicked() {
                     self.set_tool(t);
