@@ -356,6 +356,17 @@ impl App {
                 self.add_view(self.focus, id);
                 if is_pdf(p) {
                     self.settings.add_recent(&canon);
+                    // mở lại đúng trang / zoom của lần đóng gần nhất
+                    if let Some(v) = settings::find_view(&self.settings.file_views, &canon).cloned()
+                        && let Some((t, doc)) = cur!(self)
+                    {
+                        t.fit = v.fit;
+                        if v.zoom > 0.0 {
+                            t.zoom = v.zoom;
+                        }
+                        let n = doc.ed.page_count();
+                        t.goto(v.page, n);
+                    }
                 }
                 self.status = format!("{} {}", tr("Đã mở", "Opened"), p.display());
                 true
@@ -448,6 +459,15 @@ impl App {
         }
         let tid = p.tabs[i].id;
         self.flush_edits(|id| id == tid);
+        // nhớ trang / zoom để mở lại file này sau khi đã đóng tab
+        let view = self.panes.get(pane).and_then(|p| p.tabs.get(i)).and_then(|t| {
+            let path = self.doc_path(t.doc).filter(|p| is_pdf(p))?.clone();
+            Some(SessionDoc { path, page: t.page, zoom: t.zoom, fit: t.fit, pane: 0 })
+        });
+        if let Some(v) = view {
+            self.remember_view(v);
+            self.settings.save();
+        }
         let Some(p) = self.panes.get_mut(pane) else { return };
         let t = p.tabs.remove(i);
         if p.active >= p.tabs.len() {
@@ -625,6 +645,12 @@ impl App {
         (out, actives)
     }
 
+    /// Ghi nhớ trang / zoom của một file theo đường dẫn chuẩn hoá.
+    fn remember_view(&mut self, mut v: SessionDoc) {
+        v.path = std::fs::canonicalize(&v.path).unwrap_or(v.path);
+        settings::remember_view(&mut self.settings.file_views, v, settings::MAX_FILE_VIEWS);
+    }
+
     fn save_session(&mut self, force: bool) {
         let (docs, actives) = self.session_docs();
         let s = &self.settings;
@@ -636,6 +662,12 @@ impl App {
         );
         if !force && (sig == self.session_sig || self.session_saved_at.elapsed().as_secs() < 3) {
             return;
+        }
+        if force {
+            // thoát app: các tab còn mở cũng được nhớ, để mở lại file lúc tắt "Mở lại các file khi khởi động"
+            for d in &docs {
+                self.remember_view(d.clone());
+            }
         }
         [self.settings.active, self.settings.active_right] = actives;
         self.settings.session = docs;
