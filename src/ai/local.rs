@@ -121,12 +121,12 @@ pub struct Progress {
 
 impl Progress {
     fn set_stage(&self, s: impl Into<String>) {
-        *self.stage.lock().unwrap() = s.into();
+        *self.stage.lock().unwrap_or_else(|e| e.into_inner()) = s.into();
         self.done.store(0, Ordering::Relaxed);
         self.total.store(0, Ordering::Relaxed);
     }
     pub fn stage(&self) -> String {
-        self.stage.lock().unwrap().clone()
+        self.stage.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
     pub fn fraction(&self) -> Option<f32> {
         let t = self.total.load(Ordering::Relaxed);
@@ -153,7 +153,8 @@ fn agent() -> ureq::Agent {
 
 /// Tải gói AI (chạy trong luồng nền). Ghi lỗi và trạng thái vào `p`.
 pub fn download_pack(p: Arc<Progress>, req: PackRequest) {
-    let r = (|| -> Result<()> {
+    // panic trong lúc tải phải thành lỗi hiển thị + finished = true, không để thanh tiến trình treo
+    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<()> {
         std::fs::create_dir_all(models_dir())?;
         if req.server {
             install_server(&p, req.gpu)?;
@@ -167,9 +168,10 @@ pub fn download_pack(p: Arc<Progress>, req: PackRequest) {
             download(&format!("{}/{MODEL_REPO}/resolve/main/{MMPROJ_FILE}", hf_endpoint()), &models_dir().join(MMPROJ_FILE), &p)?;
         }
         Ok(())
-    })();
+    }))
+    .unwrap_or_else(|_| Err(anyhow!("Lỗi nội bộ khi tải gói AI (xem crash.log).")));
     if let Err(e) = r {
-        *p.error.lock().unwrap() = Some(if p.cancel.load(Ordering::Relaxed) { "Đã huỷ tải.".into() } else { format!("{e:#}") });
+        *p.error.lock().unwrap_or_else(|e| e.into_inner()) = Some(if p.cancel.load(Ordering::Relaxed) { "Đã huỷ tải.".into() } else { format!("{e:#}") });
     }
     p.finished.store(true, Ordering::Relaxed);
 }
@@ -370,7 +372,7 @@ impl Drop for InUse {
 }
 
 pub fn is_running() -> bool {
-    let mut g = SERVER.lock().unwrap();
+    let mut g = SERVER.lock().unwrap_or_else(|e| e.into_inner());
     match g.as_mut() {
         Some(r) => matches!(r.child.try_wait(), Ok(None)),
         None => false,
@@ -379,7 +381,7 @@ pub fn is_running() -> bool {
 
 /// Tắt máy chủ cục bộ (gọi khi thoát PdfEdit hoặc đổi cài đặt).
 pub fn shutdown() {
-    if let Some(mut r) = SERVER.lock().unwrap().take() {
+    if let Some(mut r) = SERVER.lock().unwrap_or_else(|e| e.into_inner()).take() {
         let _ = r.child.kill();
         let _ = r.child.wait();
     }
@@ -411,7 +413,7 @@ pub fn ensure_running(cfg: &AiConfig, want_vision: bool) -> Result<(u16, bool)> 
     let vision = mmproj.is_some();
     let gpu = cfg.use_gpu && !GPU_FAILED.load(Ordering::Relaxed);
     {
-        let mut g = SERVER.lock().unwrap();
+        let mut g = SERVER.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(r) = g.as_mut() {
             let alive = matches!(r.child.try_wait(), Ok(None));
             // đang chạy đúng cấu hình (máy chủ có phần đọc ảnh vẫn dùng được cho chữ)
@@ -505,13 +507,13 @@ fn start_with(exe: &Path, model: &Path, mmproj: Option<&Path>, gpu: bool, cfg: &
         }
         std::thread::sleep(Duration::from_millis(300));
     }
-    *SERVER.lock().unwrap() = Some(Running { child, port, model: model.to_path_buf(), gpu, vision: mmproj.is_some(), ctx: cfg.ctx, idle_min: cfg.idle_min });
+    *SERVER.lock().unwrap_or_else(|e| e.into_inner()) = Some(Running { child, port, model: model.to_path_buf(), gpu, vision: mmproj.is_some(), ctx: cfg.ctx, idle_min: cfg.idle_min });
     Ok(port)
 }
 
 /// Thông tin máy chủ đang chạy (để hiện trong Cài đặt AI).
 pub fn status_line() -> Option<String> {
-    let mut g = SERVER.lock().unwrap();
+    let mut g = SERVER.lock().unwrap_or_else(|e| e.into_inner());
     let r = g.as_mut()?;
     if !matches!(r.child.try_wait(), Ok(None)) {
         return None;
@@ -542,7 +544,8 @@ pub fn preload(cfg: &AiConfig) {
     let cfg = cfg.clone();
     STARTING.store(true, Ordering::Relaxed);
     std::thread::spawn(move || {
-        let _ = ensure_running(&cfg, false);
+        // panic ở đây không được để STARTING kẹt true (UI sẽ báo "đang khởi động" mãi)
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| ensure_running(&cfg, false)));
         STARTING.store(false, Ordering::Relaxed);
     });
 }

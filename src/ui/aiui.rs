@@ -16,6 +16,12 @@ const ORANGE: Color32 = Color32::from_rgb(230, 140, 30);
 const RED: Color32 = Color32::from_rgb(220, 70, 60);
 const GREEN: Color32 = Color32::from_rgb(70, 170, 90);
 
+/// Chạy việc ở luồng nền; nếu panic thì trả lỗi để giao diện nhận kết quả, không chờ mãi.
+/// (Chi tiết panic đã được ghi vào crash.log bởi panic hook.)
+fn guard_bg<T>(f: impl FnOnce() -> anyhow::Result<T>) -> anyhow::Result<T> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).unwrap_or_else(|_| Err(anyhow::anyhow!("{}", tr("Lỗi nội bộ ở luồng AI (xem crash.log).", "Internal error in the AI thread (see crash.log)."))))
+}
+
 enum Ev {
     Delta(String),
     Done(anyhow::Result<String>),
@@ -277,7 +283,7 @@ impl App {
         let cfg = self.settings.ai.clone();
         let (tx, rx) = channel();
         std::thread::spawn(move || {
-            let r = cfg.endpoint(false).and_then(|ep| tasks::transform_text(&ep, task, &text));
+            let r = guard_bg(|| cfg.endpoint(false).and_then(|ep| tasks::transform_text(&ep, task, &text)));
             let _ = tx.send(r);
         });
         self.ai.text_job = Some((serial, rx));
@@ -395,10 +401,12 @@ impl App {
         let cancel = Arc::new(AtomicBool::new(false));
         let c2 = cancel.clone();
         std::thread::spawn(move || {
-            let r = cfg.endpoint(want_vision).and_then(|ep| {
-                ai::chat(&ep, &msgs, &ChatOpts::default(), &mut |d| {
-                    let _ = tx.send(Ev::Delta(d.to_string()));
-                    !c2.load(Ordering::Relaxed)
+            let r = guard_bg(|| {
+                cfg.endpoint(want_vision).and_then(|ep| {
+                    ai::chat(&ep, &msgs, &ChatOpts::default(), &mut |d| {
+                        let _ = tx.send(Ev::Delta(d.to_string()));
+                        !c2.load(Ordering::Relaxed)
+                    })
                 })
             });
             let _ = tx.send(Ev::Done(r));
@@ -579,7 +587,7 @@ impl App {
         // kết quả tải gói / thử kết nối / danh sách mô hình
         if let Some(p) = &self.ai.dl {
             if p.finished.load(Ordering::Relaxed) {
-                self.ai.dl_msg = Some(match p.error.lock().unwrap().take() {
+                self.ai.dl_msg = Some(match p.error.lock().unwrap_or_else(|e| e.into_inner()).take() {
                     Some(e) => (false, e),
                     None => (true, tr("Đã tải xong gói AI ngoại tuyến.", "Offline AI pack downloaded.").into()),
                 });
@@ -714,7 +722,7 @@ impl App {
             let cfg = self.settings.ai.clone();
             let (tx, rx) = channel();
             std::thread::spawn(move || {
-                let r = cfg.endpoint(false).and_then(|ep| ai::ask(&ep, &[Msg::user("Trả lời đúng một câu ngắn bằng tiếng Việt: Xin chào, bạn là ai?")], &ChatOpts { temperature: 0.2, max_tokens: Some(60) }));
+                let r = guard_bg(|| cfg.endpoint(false).and_then(|ep| ai::ask(&ep, &[Msg::user("Trả lời đúng một câu ngắn bằng tiếng Việt: Xin chào, bạn là ai?")], &ChatOpts { temperature: 0.2, max_tokens: Some(60) })));
                 let _ = tx.send(r);
             });
             self.ai.test = Some((Instant::now(), rx));
@@ -728,7 +736,7 @@ impl App {
                     cfg.gemini_model = ai::GEMINI_DEFAULT_MODEL.into();
                 }
                 let gem = cfg.provider == Provider::Gemini;
-                let r = cfg.endpoint(false).and_then(|ep| ai::list_models(&ep)).map(|v| if gem { v.into_iter().filter(|m| m.contains("gemini") && !m.contains("embedding") && !m.contains("tts") && !m.contains("image")).collect() } else { v });
+                let r = guard_bg(|| cfg.endpoint(false).and_then(|ep| ai::list_models(&ep)).map(|v| if gem { v.into_iter().filter(|m| m.contains("gemini") && !m.contains("embedding") && !m.contains("tts") && !m.contains("image")).collect() } else { v }));
                 let _ = tx.send(r);
             });
             self.ai.models = Some(rx);

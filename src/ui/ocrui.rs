@@ -326,7 +326,20 @@ impl App {
                 }
             }
         }
-        while let Ok((page, r, note)) = job.rx.try_recv() {
+        loop {
+            let (page, r, note) = match job.rx.try_recv() {
+                Ok(v) => v,
+                Err(std::sync::mpsc::TryRecvError::Empty) => break,
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    // luồng OCR đã chết (panic hoặc thoát sớm): kết thúc việc, không để thanh tiến trình treo
+                    if !cancelled && job.done < job.pages.len() {
+                        job.errors.push(tr("Luồng nhận dạng dừng đột ngột (xem crash.log)", "Recognition thread stopped unexpectedly (see crash.log)").into());
+                        job.done = job.pages.len();
+                    }
+                    job.inflight = 0;
+                    break;
+                }
+            };
             job.inflight = job.inflight.saturating_sub(1);
             job.done += 1;
             if cancelled {
@@ -345,7 +358,7 @@ impl App {
         }
         let finished = job.done >= job.pages.len() || (cancelled && job.inflight == 0);
         if finished {
-            let job = self.ocr.job.take().unwrap();
+            let Some(job) = self.ocr.job.take() else { return };
             for p in &mut self.panes {
                 for t in &mut p.tabs {
                     if t.doc == job.doc_id {

@@ -6,7 +6,72 @@ mod ui;
 use eframe::egui;
 use std::path::PathBuf;
 
+/// Cắt `crash.log` khi vượt ngưỡng này (giữ phần đuôi mới nhất).
+const CRASH_LOG_MAX: u64 = 200 * 1024;
+
+/// Ghi một mục panic vào crash.log. Mọi lỗi I/O bị nuốt; không lưu tài liệu, không ghi API key.
+fn write_crash_log(thread_name: &str, loc: &str, msg: &str) {
+    use std::io::Write;
+    let path = pdfedit::paths::crash_log_path();
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    if std::fs::metadata(&path).map(|m| m.len() > CRASH_LOG_MAX).unwrap_or(false) {
+        let keep = std::fs::read(&path).map(|b| b[b.len().saturating_sub((CRASH_LOG_MAX / 2) as usize)..].to_vec()).unwrap_or_default();
+        let _ = std::fs::write(&path, keep);
+    }
+    let bt = std::backtrace::Backtrace::force_capture();
+    let entry = format!(
+        "==== {} | PdfEdit {} | luồng: {} ====\n{}\n{}\n{}\n\n",
+        chrono::Local::now().format("%Y-%m-%d %H:%M:%S"),
+        env!("CARGO_PKG_VERSION"),
+        thread_name,
+        loc,
+        msg,
+        bt
+    );
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
+        let _ = f.write_all(entry.as_bytes());
+    }
+}
+
+/// Cài panic hook: luôn ghi crash.log; panic ở luồng chính thì báo bằng hộp thoại rồi thoát.
+/// Hook KHÔNG được gọi mã lưu tài liệu/phiên (không an toàn khi đang panic).
+fn install_panic_hook() {
+    let default = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        // rút PanicHookInfo thành chuỗi trước, để catch_unwind chỉ bắt dữ liệu sở hữu (UnwindSafe)
+        let thread = std::thread::current();
+        let thread_name = thread.name().unwrap_or("(không tên)").to_string();
+        let msg = if let Some(s) = info.payload().downcast_ref::<&str>() {
+            (*s).to_string()
+        } else if let Some(s) = info.payload().downcast_ref::<String>() {
+            s.clone()
+        } else {
+            "(không rõ thông điệp)".to_string()
+        };
+        let loc = info.location().map(|l| format!("{}:{}", l.file(), l.line())).unwrap_or_else(|| "?".into());
+        // hook không được tự panic: mọi thứ bọc trong catch_unwind
+        let _ = std::panic::catch_unwind(|| write_crash_log(&thread_name, &loc, &msg));
+        if thread.name() == Some("main") {
+            let _ = std::panic::catch_unwind(|| {
+                let en = ui::settings::Settings::load().english;
+                let path = pdfedit::paths::crash_log_path();
+                let text = if en {
+                    format!("PdfEdit hit an error and must close.\nDetails were saved to:\n{}", path.display())
+                } else {
+                    format!("PdfEdit gặp lỗi và phải đóng.\nChi tiết đã được ghi vào:\n{}", path.display())
+                };
+                rfd::MessageDialog::new().set_title("PdfEdit").set_level(rfd::MessageLevel::Error).set_description(text).show();
+            });
+            std::process::exit(1);
+        }
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| default(info)));
+    }));
+}
+
 fn main() -> eframe::Result {
+    install_panic_hook();
     let args: Vec<String> = std::env::args().skip(1).collect();
     // liên kết file PDF (bộ cài gọi khi chọn "Đặt làm trình mở PDF")
     if args.iter().any(|a| a == "--register") {

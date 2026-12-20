@@ -118,7 +118,7 @@ impl Editor {
             }
         }
         let snap = |s: f32| -> f32 {
-            let c = clusters.iter().find(|c| s >= c[0] - 0.01 && s <= *c.last().unwrap() + 0.01).unwrap();
+            let Some(c) = clusters.iter().find(|c| c.first().zip(c.last()).is_some_and(|(lo, hi)| s >= *lo - 0.01 && s <= *hi + 0.01)) else { return (s * 2.0).round() / 2.0 };
             let m = c.iter().sum::<f32>() / c.len() as f32;
             (m * 2.0).round() / 2.0
         };

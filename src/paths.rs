@@ -61,6 +61,11 @@ pub fn paths() -> &'static AppPaths {
     P.get_or_init(compute)
 }
 
+/// File ghi lỗi nghiêm trọng (panic) của app, nằm trong thư mục dữ liệu.
+pub fn crash_log_path() -> PathBuf {
+    paths().data_dir.join("crash.log")
+}
+
 /// Bật chế độ portable: tạo `PdfEdit-data` cạnh exe và chép thư viện chữ ký sang.
 /// Có tác dụng từ lần chạy sau.
 pub fn enable_portable() -> std::io::Result<PathBuf> {

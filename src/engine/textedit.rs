@@ -448,7 +448,7 @@ impl Editor {
             } else {
                 let p = ed.doc.pages().get(page as i32)?;
                 match p.objects().get(style.index) {
-                    Ok(o) if o.as_text_object().is_some() => (o.as_text_object().unwrap().render_mode(), o.fill_color()?),
+                    Ok(o) if o.as_text_object().is_some() => (o.as_text_object().map(|t| t.render_mode()).unwrap_or(PdfPageTextRenderMode::FilledUnstroked), o.fill_color()?),
                     _ => (PdfPageTextRenderMode::FilledUnstroked, PdfColor::new(style.color[0], style.color[1], style.color[2], style.color[3])),
                 }
             };
@@ -560,7 +560,7 @@ impl Editor {
             let mut p = self.doc.pages().get(page as i32)?;
             let (m, render, fill) = {
                 let o = p.objects().get(idx)?;
-                let t = o.as_text_object().unwrap();
+                let t = o.as_text_object().ok_or_else(|| anyhow!("Đối tượng không còn là chữ"))?;
                 (t.matrix()?, t.render_mode(), o.fill_color()?)
             };
             let mut nt = PdfPageTextObject::new(&self.doc, text, token, pts(style.unscaled))?;
@@ -577,7 +577,7 @@ impl Editor {
                 let k = sz / style.size;
                 let mut p = self.doc.pages().get(page as i32)?;
                 let mut o = p.objects().get(idx)?;
-                let m = o.as_text_object().unwrap().matrix().map(|m| to_affine(&m))?;
+                let m = o.as_text_object().ok_or_else(|| anyhow!("Đối tượng không còn là chữ"))?.matrix().map(|m| to_affine(&m))?;
                 // thu phóng quanh gốc chữ (đường chân chữ, đầu dòng)
                 let t = Affine::scale_about(k, k, m.e, m.f);
                 o.transform(t.a, t.b, t.c, t.d, t.e, t.f)?;
@@ -783,7 +783,7 @@ impl Editor {
         if opt.fit && avail > 2.0 && w > avail {
             let s = avail / w;
             let (sx, sy) = if s >= 0.75 { (s, 1.0) } else { (s, s / 0.75) };
-            let m = o.as_text_object().unwrap().matrix().map(|m| to_affine(&m))?;
+            let m = o.as_text_object().ok_or_else(|| anyhow!("Đối tượng không còn là chữ"))?.matrix().map(|m| to_affine(&m))?;
             let t = m.invert().then(&Affine::new(sx, 0.0, 0.0, sy, 0.0, 0.0)).then(&m);
             o.transform(t.a, t.b, t.c, t.d, t.e, t.f)?;
             info.hscale = sx / sy;
@@ -1125,7 +1125,8 @@ impl Editor {
         let page = para.page;
         let st = &para.style;
         let all_idx: Vec<usize> = para.lines.iter().flat_map(|l| l.indices.iter().copied()).collect();
-        let first_base = line_base(&para.lines[0]);
+        let (Some(first_line), Some(last_line)) = (para.lines.first(), para.lines.last()) else { return Err(anyhow!("Đoạn văn không có dòng nào")) };
+        let first_base = line_base(first_line);
         let left = para.lines.iter().skip(if para.indent > 0.0 { 1 } else { 0 }).map(|g| g.bounds.x0).fold(f32::MAX, f32::min).min(para.lines[0].bounds.x0);
         let right = para.bounds.x1;
         let width = (right - left).max(st.size * 2.0);
@@ -1136,7 +1137,7 @@ impl Editor {
         // chỗ trống bên dưới: đường kẻ ngang hoặc chữ khác gần nhất cùng cột, lề dưới trang
         let rules = self.h_rules(page);
         let mut limit = self.geom(page).map(|g| R { x0: 0.0, y0: 0.0, x1: g.disp_w, y1: g.disp_h }.transform(&g.to_page).y0 + 20.0).unwrap_or(20.0);
-        let last_base = line_base(para.lines.last().unwrap());
+        let last_base = line_base(last_line);
         for &(y, x0, x1) in &rules {
             if y < last_base && x0 < right && x1 > left {
                 limit = limit.max(y + 1.0);
@@ -1187,12 +1188,12 @@ impl Editor {
                 return 0.0;
             }
             let w = match token {
-                Some(t) => PdfPageTextObject::new(&ed.doc, s, t, pts(st.unscaled)).and_then(|o| o.width()).map(|w| w.value),
-                None => (|| {
-                    let p = ed.doc.pages().get(page as i32)?;
-                    let o = p.objects().get(st.index)?;
-                    let font = o.as_text_object().unwrap().font();
-                    PdfPageTextObject::new(&ed.doc, s, &font, pts(st.unscaled))?.width().map(|w| w.value)
+                Some(t) => PdfPageTextObject::new(&ed.doc, s, t, pts(st.unscaled)).and_then(|o| o.width()).map(|w| w.value).ok(),
+                None => (|| -> Option<f32> {
+                    let p = ed.doc.pages().get(page as i32).ok()?;
+                    let o = p.objects().get(st.index).ok()?;
+                    let font = o.as_text_object()?.font();
+                    PdfPageTextObject::new(&ed.doc, s, &font, pts(st.unscaled)).ok()?.width().ok().map(|w| w.value)
                 })(),
             };
             w.unwrap_or(s.chars().count() as f32 * st.unscaled * 0.5) * ma
@@ -1260,7 +1261,7 @@ impl Editor {
                 None => {
                     let p = ed.doc.pages().get(page as i32)?;
                     let so = p.objects().get(st.index)?;
-                    let font = so.as_text_object().unwrap().font();
+                    let font = so.as_text_object().ok_or_else(|| anyhow!("Đối tượng không còn là chữ"))?.font();
                     PdfPageTextObject::new(&ed.doc, s, &font, pts(st.unscaled))?
                 }
             };
