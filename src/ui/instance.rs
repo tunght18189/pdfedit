@@ -129,8 +129,8 @@ pub fn start(ctx: egui::Context) -> Option<Server> {
                 continue;
             }
             let _ = w.write_all(format!("{OK} {}", std::process::id()).as_bytes());
-            ib.lock().unwrap().extend(files);
-            *wk.lock().unwrap() = true;
+            ib.lock().unwrap_or_else(|e| e.into_inner()).extend(files);
+            *wk.lock().unwrap_or_else(|e| e.into_inner()) = true;
             ctx.request_repaint();
         }
     });

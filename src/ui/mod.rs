@@ -458,9 +458,10 @@ impl App {
         };
         let r = ed.save(path.as_deref());
         if self.report(r).is_some() {
-            let d = self.docs.iter_mut().find(|d| d.id == id).unwrap();
+            // đã lưu xong; nếu thiếu tài liệu/đường dẫn (không xảy ra bình thường) thì coi như lưu được, bỏ qua phần ghi nhớ
+            let Some(d) = self.docs.iter_mut().find(|d| d.id == id) else { return true };
             d.source_hint = None;
-            let p = d.ed.path.clone().unwrap();
+            let Some(p) = d.ed.path.clone() else { return true };
             self.settings.add_recent(&p);
             self.status = format!("{} {}", tr("Đã lưu", "Saved"), p.display());
             true
@@ -879,8 +880,8 @@ impl eframe::App for App {
         let mut incoming: Vec<PathBuf> = vec![];
         let mut wake = false;
         if let Some(s) = &self.server {
-            incoming = std::mem::take(&mut *s.inbox.lock().unwrap());
-            wake = std::mem::take(&mut *s.wake.lock().unwrap());
+            incoming = std::mem::take(&mut *s.inbox.lock().unwrap_or_else(|e| e.into_inner()));
+            wake = std::mem::take(&mut *s.wake.lock().unwrap_or_else(|e| e.into_inner()));
         }
         for f in incoming {
             self.open_path_any(&f);
@@ -1042,7 +1043,10 @@ impl App {
         if over_thumbs || cont.is_some() {
             let at = match cont {
                 Some((_, next, _)) => next,
-                None => thumbs::insert_index(&cur_ref!(self).unwrap().0.thumb_rects, p.unwrap()),
+                None => match (cur_ref!(self), p) {
+                    (Some((t, _)), Some(p)) => thumbs::insert_index(&t.thumb_rects, p),
+                    _ => return,
+                },
             };
             let before = cur_ref!(self).map(|(_, d)| d.ed.page_count()).unwrap_or(0);
             self.insert_files(&dropped, at);

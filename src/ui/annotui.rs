@@ -251,8 +251,9 @@ pub fn select_click(tab: &mut Tab, ed: &Editor, a: &mut ACtx, screen_rects: &[Op
         tab.asel = None;
         return false;
     };
+    let Some(pr) = screen_rects.get(pg).copied().flatten() else { return false };
     let Ok(g) = view_geom(ed, pg, rot) else { return false };
-    let d = s2d(screen_rects[pg].unwrap(), zoom, s);
+    let d = s2d(pr, zoom, s);
     let (x, y) = g.to_page.apply(d.x, d.y);
     match ed.annot_at(pg, x, y, 4.0 / zoom) {
         Some(info) => {
@@ -296,10 +297,9 @@ pub fn draw_drag_start(kind: AnnotKind, screen_rects: &[Option<Rect>], zoom: f32
     if kind.is_vertex() || kind == AnnotKind::Note {
         return Drag::None;
     }
-    match page_at(screen_rects, s) {
-        Some(pg) => Drag::Draw { page: pg, pts: vec![s2d(screen_rects[pg].unwrap(), zoom, s)] },
-        None => Drag::None,
-    }
+    page_at(screen_rects, s)
+        .and_then(|pg| screen_rects.get(pg).copied().flatten().map(|r| Drag::Draw { page: pg, pts: vec![s2d(r, zoom, s)] }))
+        .unwrap_or(Drag::None)
 }
 
 /// Ràng buộc khi giữ Shift: đường thẳng theo bội số 45°, hình chữ nhật / elip thành hình vuông / tròn.
@@ -387,7 +387,10 @@ pub fn finish_drag(drag: Drag, tab: &mut Tab, ed: &mut Editor, a: &mut ACtx, zoo
                 let (x, y) = g.to_page.apply(p.x, p.y);
                 [x, y]
             }).collect();
-            let tiny = pts.len() < 2 || pts.first().unwrap().distance(*pts.last().unwrap()) * zoom < 4.0;
+            let tiny = match (pts.first(), pts.last()) {
+                (Some(f), Some(l)) if pts.len() >= 2 => f.distance(*l) * zoom < 4.0,
+                _ => true,
+            };
             let mut spec = a.spec(kind);
             match kind {
                 AnnotKind::Pencil => {
@@ -458,7 +461,8 @@ pub fn finish_drag(drag: Drag, tab: &mut Tab, ed: &mut Editor, a: &mut ACtx, zoo
 /// Bấm với công cụ chú thích (không kéo).
 pub fn draw_click(kind: AnnotKind, tab: &mut Tab, ed: &mut Editor, a: &mut ACtx, screen_rects: &[Option<Rect>], zoom: f32, rot: u8, s: Pos2, double: bool, shift: bool) {
     let Some(pg) = page_at(screen_rects, s) else { return };
-    let d = s2d(screen_rects[pg].unwrap(), zoom, s);
+    let Some(pr) = screen_rects.get(pg).copied().flatten() else { return };
+    let d = s2d(pr, zoom, s);
     let Ok(g) = view_geom(ed, pg, rot) else { return };
     match kind {
         AnnotKind::Note => {
@@ -486,7 +490,7 @@ pub fn draw_click(kind: AnnotKind, tab: &mut Tab, ed: &mut Editor, a: &mut ACtx,
                 *a.poly = Some(Poly { tab_id: tab.id, page: pg, kind, pts: vec![] });
                 *a.status = tr("Bấm để thêm đỉnh; bấm đúp hoặc Enter để xong, Esc để huỷ.", "Click to add vertices; double-click or Enter to finish, Esc to cancel.").into();
             }
-            let p = a.poly.as_mut().unwrap();
+            let Some(p) = a.poly.as_mut() else { return };
             let d = if shift { p.pts.last().map(|l| constrain(kind, *l, d)).unwrap_or(d) } else { d };
             if !double {
                 p.pts.push(d);
@@ -984,7 +988,7 @@ impl App {
         if self.pending_style.is_none() || ctx.input(|i| i.pointer.any_down()) {
             return;
         }
-        let (page, index, spec) = self.pending_style.take().unwrap();
+        let Some((page, index, spec)) = self.pending_style.take() else { return };
         if let Some((tab, doc)) = cur!(self) {
             match doc.ed.update_annot(page, index, &spec) {
                 Ok(i) => reselect(tab, &doc.ed, page, i),

@@ -579,7 +579,7 @@ impl Editor {
         let raw = {
             let p = self.doc.pages().get(page as i32)?;
             let o = p.objects().get(bi)?;
-            o.as_image_object().unwrap().get_raw_image()?.to_rgba8()
+            o.as_image_object().ok_or_else(|| anyhow!("Đối tượng không còn là ảnh"))?.get_raw_image()?.to_rgba8()
         };
         if raw.width() != w || raw.height() != h {
             return Ok(None);
@@ -1053,7 +1053,7 @@ impl Editor {
         if as_jpeg {
             let m = {
                 let o = p.objects().get(index)?;
-                o.as_image_object().unwrap().matrix()?
+                o.as_image_object().ok_or_else(|| anyhow!("Đối tượng không còn là ảnh"))?.matrix()?
             };
             let mut obj = match img {
                 DynamicImage::ImageLuma8(l) => jpeg_luma_object(&self.doc, l, 90)?,
@@ -1064,7 +1064,7 @@ impl Editor {
             p.objects_mut().insert_object_at_index(index, PdfPageObject::Image(obj))?;
         } else {
             let mut o = p.objects().get(index)?;
-            o.as_image_object_mut().unwrap().set_image(img)?;
+            o.as_image_object_mut().ok_or_else(|| anyhow!("Đối tượng không còn là ảnh"))?.set_image(img)?;
         }
         p.regenerate_content()?;
         Ok(())
