@@ -45,6 +45,7 @@ mod panes;
 pub mod settings;
 mod sigtool;
 mod tab;
+mod tabbar;
 mod textool;
 mod thumbs;
 pub mod util;
@@ -58,6 +59,7 @@ use pdfedit::geom::{Affine, Region, R};
 use pdfium_render::prelude::Pdfium;
 use settings::{Fit, Layout, SessionDoc, Settings, SplitDir};
 use sigtool::SigTool;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 use tab::{view_geom, DocSlot, Tab};
@@ -128,6 +130,8 @@ pub struct App {
     pdfium: Option<&'static Pdfium>,
     error: Option<String>,
     pub docs: Vec<DocSlot>,
+    /// tài liệu của phiên trước chưa nạp: id (như `Tab::doc`) -> đường dẫn; nạp khi tab được mở tới
+    pending: HashMap<u64, PathBuf>,
     pub panes: Vec<Pane>,
     /// khung đang làm việc
     pub focus: usize,
@@ -177,6 +181,8 @@ pub struct App {
     seen_version: u64,
     session_sig: String,
     session_saved_at: Instant,
+    /// tab đang được kéo để đổi chỗ
+    tab_drag: Option<tabbar::TabDrag>,
     fullscreen: bool,
     /// trạng thái cửa sổ hiện tại (để lưu khi đóng)
     win_state: Option<settings::WinState>,
@@ -204,6 +210,7 @@ impl App {
             pdfium,
             error,
             docs: vec![],
+            pending: HashMap::new(),
             panes: vec![Pane::default()],
             focus: 0,
             next_id: 1,
@@ -238,6 +245,7 @@ impl App {
             seen_version: 0,
             session_sig: String::new(),
             session_saved_at: Instant::now(),
+            tab_drag: None,
             fullscreen: win0.map(|w| w.fullscreen).unwrap_or(false),
             win_state: win0,
             last_drop: None,
@@ -250,30 +258,9 @@ impl App {
             app.panes.push(Pane::default());
             app.last_split = d;
         }
-        // mở lại các file của lần trước, đúng khung
+        // dựng lại các tab của lần trước, đúng khung; tài liệu chỉ nạp khi tab được mở tới (load_pending)
         if app.settings.restore_session && app.pdfium.is_some() {
-            let docs = app.settings.session.clone();
-            for d in &docs {
-                let pane = (d.pane as usize).min(app.panes.len() - 1);
-                app.focus = pane;
-                if d.path.is_file() && app.open_tab(&d.path, true)
-                    && let Some((t, doc)) = cur!(app) {
-                        t.fit = d.fit;
-                        if d.zoom > 0.0 {
-                            t.zoom = d.zoom;
-                        }
-                        let n = doc.ed.page_count();
-                        t.goto(d.page, n);
-                    }
-            }
-            let (a0, a1) = (app.settings.active, app.settings.active_right);
-            if a0 < app.panes[0].tabs.len() {
-                app.panes[0].active = a0;
-            }
-            if app.panes.len() > 1 && a1 < app.panes[1].tabs.len() {
-                app.panes[1].active = a1;
-            }
-            app.focus = 0;
+            app.restore_session();
         }
         for f in files {
             app.open_path_any(&f);
@@ -342,7 +329,12 @@ impl App {
         let Some(pdfium) = self.pdfium else { return false };
         let canon = std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
         let same = |x: &PathBuf| std::fs::canonicalize(x).unwrap_or_else(|_| x.clone()) == canon;
-        let existing = self.docs.iter().find(|d| d.ed.path.as_ref().map(same).unwrap_or(false) || d.source_hint.as_ref().map(same).unwrap_or(false)).map(|d| d.id);
+        let existing = self
+            .docs
+            .iter()
+            .find(|d| d.ed.path.as_ref().map(same).unwrap_or(false) || d.source_hint.as_ref().map(same).unwrap_or(false))
+            .map(|d| d.id)
+            .or_else(|| self.pending.iter().find(|(_, x)| same(x)).map(|(id, _)| *id));
         if let Some(did) = existing {
             let pane = &mut self.panes[self.focus];
             if let Some(i) = pane.tabs.iter().position(|t| t.doc == did) {
@@ -400,7 +392,44 @@ impl App {
         }
     }
 
+    /// Ghi ô sửa chữ / ô nhập chú thích đang mở của tab thoả `pred(tab_id)`. Dùng khi tab bị ẩn hoặc sắp đóng:
+    /// ô chỉ vẽ ở tab đang mở nên nếu để nguyên thì chữ đang gõ bị mất hoặc bị ô mới ghi đè.
+    fn flush_edits(&mut self, pred: impl Fn(u64) -> bool) {
+        fn find<'a>(panes: &'a mut [Pane], docs: &'a mut [DocSlot], tid: u64) -> Option<(&'a mut Tab, &'a mut DocSlot)> {
+            let t = panes.iter_mut().flat_map(|p| p.tabs.iter_mut()).find(|t| t.id == tid)?;
+            let id = t.doc;
+            docs.iter_mut().find(|d| d.id == id).map(|d| (t, d))
+        }
+        if let Some(tid) = self.text_edit.as_ref().map(|s| s.tab_id).filter(|&i| pred(i))
+            && let Some(st) = self.text_edit.take()
+            && let Some((tab, doc)) = find(&mut self.panes, &mut self.docs, tid)
+            && st.page < doc.ed.page_count()
+            && let Some(m) = st.commit(&mut doc.ed, tab)
+        {
+            self.status = m;
+        }
+        if let Some(tid) = self.annot_edit.as_ref().map(|e| e.tab_id).filter(|&i| pred(i))
+            && let Some(e) = self.annot_edit.take()
+            && let Some((tab, doc)) = find(&mut self.panes, &mut self.docs, tid)
+        {
+            annotui::commit_edit(e, tab, &mut doc.ed, &mut self.status);
+        }
+    }
+
+    /// Ghi các ô đang mở của những tab không còn là tab đang mở của khung nào.
+    fn flush_hidden_edits(&mut self) {
+        if self.text_edit.is_none() && self.annot_edit.is_none() {
+            return;
+        }
+        let active: Vec<u64> = self.panes.iter().filter_map(|p| p.tabs.get(p.active).map(|t| t.id)).collect();
+        self.flush_edits(|id| !active.contains(&id));
+    }
+
     pub(super) fn request_close_tab(&mut self, pane: usize, i: usize) {
+        // ghi ô đang gõ trước để cờ "chưa lưu" của tài liệu đúng
+        if let Some(tid) = self.panes.get(pane).and_then(|p| p.tabs.get(i)).map(|t| t.id) {
+            self.flush_edits(|id| id == tid);
+        }
         let Some(t) = self.panes.get(pane).and_then(|p| p.tabs.get(i)) else { return };
         let doc = t.doc;
         let dirty = self.doc(doc).map(|d| d.ed.dirty).unwrap_or(false);
@@ -417,6 +446,9 @@ impl App {
         if i >= p.tabs.len() {
             return;
         }
+        let tid = p.tabs[i].id;
+        self.flush_edits(|id| id == tid);
+        let Some(p) = self.panes.get_mut(pane) else { return };
         let t = p.tabs.remove(i);
         if p.active >= p.tabs.len() {
             p.active = p.tabs.len().saturating_sub(1);
@@ -425,6 +457,7 @@ impl App {
         }
         if self.doc_views(t.doc) == 0 {
             self.docs.retain(|d| d.id != t.doc);
+            self.pending.remove(&t.doc);
         }
     }
 
@@ -489,23 +522,112 @@ impl App {
 
     // ------------------------------------------------------------------ phiên làm việc
 
-    fn session_docs(&self) -> Vec<SessionDoc> {
-        let mut out = vec![];
-        for (pi, p) in self.panes.iter().enumerate() {
-            for t in &p.tabs {
-                let Some(path) = self.doc(t.doc).and_then(|d| d.ed.path.clone()) else { continue };
-                if is_pdf(&path) {
-                    out.push(SessionDoc { path, page: t.page, zoom: t.zoom, fit: t.fit, pane: pi as u8 });
+    /// Đường dẫn PDF của tài liệu `id`, kể cả khi chưa nạp.
+    pub(super) fn doc_path(&self, id: u64) -> Option<&PathBuf> {
+        match self.doc(id) {
+            Some(d) => d.ed.path.as_ref(),
+            None => self.pending.get(&id),
+        }
+    }
+
+    /// Tên hiện trên tab của tài liệu `id`, kể cả khi chưa nạp.
+    pub(super) fn doc_title(&self, id: u64) -> String {
+        match self.doc(id) {
+            Some(d) => d.title(),
+            None => self.pending.get(&id).and_then(|p| p.file_name()).map(|s| s.to_string_lossy().to_string()).unwrap_or_default(),
+        }
+    }
+
+    /// Dựng các tab theo phiên đã lưu mà chưa nạp tài liệu nào.
+    fn restore_session(&mut self) {
+        let s = &self.settings;
+        let (docs, actives) = settings::plan_restore(&s.session, [s.active, s.active_right], self.panes.len(), |p| p.is_file());
+        for d in docs {
+            // cùng file ở hai khung: dùng chung một tài liệu
+            let known = self.pending.iter().find(|(_, p)| **p == d.path).map(|(id, _)| *id);
+            let doc = known.unwrap_or_else(|| self.new_id());
+            let mut t = Tab::new(self.new_id(), doc);
+            t.page = d.page;
+            t.fit = d.fit;
+            if d.zoom > 0.0 {
+                t.zoom = d.zoom;
+            }
+            self.pending.insert(doc, d.path);
+            if let Some(p) = self.panes.get_mut(d.pane as usize) {
+                p.tabs.push(t);
+            }
+        }
+        for (p, a) in self.panes.iter_mut().zip(actives) {
+            p.active = a;
+        }
+    }
+
+    /// Nạp tài liệu của tab đang mở ở khung `pane` nếu còn chờ. Không mở được thì báo lỗi, đóng tab đó và
+    /// ưu tiên về tab đã nạp gần nhất (để một ổ đĩa bị ngắt không kéo theo đóng hàng loạt tab).
+    /// Trả về false nếu tab đang mở lúc gọi không nạp được.
+    pub(super) fn load_pending(&mut self, pane: usize) -> bool {
+        let mut ok = true;
+        while let Some(id) = self.panes.get(pane).and_then(|p| p.tabs.get(p.active)).map(|t| t.doc) {
+            let Some(pdfium) = self.pdfium else { return false };
+            let Some(path) = self.pending.remove(&id) else { break };
+            match Editor::open(pdfium, &path) {
+                Ok(ed) => {
+                    let n = ed.page_count();
+                    self.docs.push(DocSlot::new(id, ed));
+                    for t in self.panes.iter_mut().flat_map(|p| p.tabs.iter_mut()).filter(|t| t.doc == id) {
+                        t.goto(t.page, n);
+                    }
+                    break;
+                }
+                Err(e) => {
+                    ok = false;
+                    let name = path.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+                    self.status = format!("{} {name}: {e:#}", tr("Không mở được", "Could not open"));
+                    self.drop_failed_doc(id);
                 }
             }
         }
-        out
+        ok
+    }
+
+    /// Bỏ mọi tab của tài liệu không nạp được.
+    fn drop_failed_doc(&mut self, id: u64) {
+        for p in &mut self.panes {
+            let was_active = p.tabs.get(p.active).is_some_and(|t| t.doc == id);
+            let before = p.tabs.iter().take(p.active).filter(|t| t.doc == id).count();
+            p.tabs.retain(|t| t.doc != id);
+            p.active = (p.active - before).min(p.tabs.len().saturating_sub(1));
+            if was_active {
+                let loaded = |t: &Tab| self.docs.iter().any(|d| d.id == t.doc);
+                let a = p.active;
+                if let Some(i) = (0..p.tabs.len()).filter(|&i| loaded(&p.tabs[i])).min_by_key(|&i| i.abs_diff(a)) {
+                    p.active = i;
+                }
+            }
+        }
+    }
+
+    /// Các tab cần nhớ và chỉ số tab đang mở của từng khung trong danh sách đã lọc (chỉ PDF có đường dẫn).
+    fn session_docs(&self) -> (Vec<SessionDoc>, [usize; 2]) {
+        let mut out = vec![];
+        let mut actives = [0; 2];
+        for (pi, p) in self.panes.iter().enumerate() {
+            let start = out.len();
+            for (ti, t) in p.tabs.iter().enumerate() {
+                if ti == p.active
+                    && let Some(a) = actives.get_mut(pi) {
+                        *a = out.len() - start;
+                    }
+                let Some(path) = self.doc_path(t.doc).filter(|p| is_pdf(p)).cloned() else { continue };
+                out.push(SessionDoc { path, page: t.page, zoom: t.zoom, fit: t.fit, pane: pi as u8 });
+            }
+        }
+        (out, actives)
     }
 
     fn save_session(&mut self, force: bool) {
-        let docs = self.session_docs();
+        let (docs, actives) = self.session_docs();
         let s = &self.settings;
-        let actives: Vec<usize> = self.panes.iter().map(|p| p.active).collect();
         let sig = format!(
             "{:?}|{:?}|{:?}",
             docs,
@@ -515,16 +637,7 @@ impl App {
         if !force && (sig == self.session_sig || self.session_saved_at.elapsed().as_secs() < 3) {
             return;
         }
-        // chỉ số tab đang mở của từng khung, tính trong danh sách đã lọc (chỉ file PDF có đường dẫn)
-        let active_idx = |pi: usize| -> usize {
-            let Some(p) = self.panes.get(pi) else { return 0 };
-            let Some(t) = p.tabs.get(p.active) else { return 0 };
-            let path = self.doc(t.doc).and_then(|d| d.ed.path.clone());
-            docs.iter().filter(|d| d.pane as usize == pi).position(|d| Some(&d.path) == path.as_ref()).unwrap_or(0)
-        };
-        let (a0, a1) = (active_idx(0), active_idx(1));
-        self.settings.active = a0;
-        self.settings.active_right = a1;
+        [self.settings.active, self.settings.active_right] = actives;
         self.settings.session = docs;
         self.settings.save();
         self.session_sig = sig;
@@ -926,6 +1039,11 @@ impl App {
             ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
         }
 
+        // tab đang mở của phiên trước có thể chưa nạp tài liệu
+        for i in 0..self.panes.len() {
+            self.load_pending(i);
+        }
+
         let title = match cur_ref!(self) {
             Some((_, d)) => format!("{} – PdfEdit", d.title()),
             None => "PdfEdit".into(),
@@ -1025,7 +1143,11 @@ impl App {
         }
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(if self.settings.night { Color32::from_gray(20) } else { Color32::from_gray(90) }))
-            .show(ui, |ui| self.panes_ui(ui, &ctx));
+            .show(ui, |ui| {
+                self.flush_hidden_edits();
+                self.panes_ui(ui, &ctx);
+            });
+        self.flush_hidden_edits();
         self.apply_sync();
 
         // vùng thả file trên trang: mở thành tab mới

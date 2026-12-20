@@ -5,7 +5,6 @@ use super::settings::{SplitDir, SyncMode};
 use super::{App, Pane};
 use eframe::egui::{self, Color32, CursorIcon, Rect, Sense, Stroke, StrokeKind, UiBuilder, Vec2};
 
-const TAB_BAR_H: f32 = 30.0;
 const SPLITTER: f32 = 6.0;
 
 impl App {
@@ -214,10 +213,14 @@ impl App {
     }
 
     fn pane_ui(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, pane: usize, r: Rect, split: bool) {
-        let bar = Rect::from_min_size(r.min, Vec2::new(r.width(), TAB_BAR_H));
+        let items = self.tab_items(pane);
+        let plan = self.plan_bar(ui, pane, &items, r.width() - 8.0);
+        let bar = Rect::from_min_size(r.min, Vec2::new(r.width(), plan.height));
         let view = Rect::from_min_max(egui::pos2(r.left(), bar.bottom()), r.max);
         ui.painter().rect_filled(bar, 0.0, ui.visuals().panel_fill);
-        ui.scope_builder(UiBuilder::new().max_rect(bar.shrink2(Vec2::new(4.0, 2.0))), |ui| self.tab_bar(ui, pane));
+        ui.scope_builder(UiBuilder::new().max_rect(bar.shrink2(Vec2::new(4.0, 0.0))), |ui| self.tab_bar(ui, pane, &items, &plan));
+        // vừa chuyển sang tab chưa nạp: nạp ngay để không nháy khung trống
+        self.load_pending(pane);
         ui.scope_builder(UiBuilder::new().max_rect(view), |ui| {
             ui.set_clip_rect(view);
             self.page_view(ui, ctx, pane);
@@ -225,81 +228,6 @@ impl App {
         self.panes[pane].view_rect = Some(view);
         if split && pane == self.focus {
             ui.painter().rect_stroke(r.shrink(1.0), 0.0, Stroke::new(2.0, Color32::from_rgb(40, 120, 230)), StrokeKind::Inside);
-        }
-    }
-
-    fn tab_bar(&mut self, ui: &mut egui::Ui, pane: usize) {
-        let mut close: Option<usize> = None;
-        let mut activate: Option<usize> = None;
-        let mut move_other: Option<usize> = None;
-        let mut open_other: Option<usize> = None;
-        let mut open_file = false;
-        let multi = self.panes.len() > 1;
-        egui::ScrollArea::horizontal().id_salt(("tabbar", pane)).show(ui, |ui| {
-            ui.horizontal(|ui| {
-                let p = &self.panes[pane];
-                for (i, t) in p.tabs.iter().enumerate() {
-                    let Some(doc) = self.docs.iter().find(|d| d.id == t.doc) else { continue };
-                    let active = i == p.active;
-                    let fill = if active { ui.visuals().selection.bg_fill.gamma_multiply(0.6) } else { ui.visuals().faint_bg_color };
-                    egui::Frame::new().fill(fill).corner_radius(4.0).inner_margin(egui::Margin::symmetric(8, 3)).show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            let resp = ui.add(egui::Label::new(egui::RichText::new(doc.title()).strong()).sense(Sense::click()));
-                            let resp = match doc.ed.path.as_ref() {
-                                Some(path) => resp.on_hover_text(path.display().to_string()),
-                                None => resp,
-                            };
-                            if resp.clicked() {
-                                activate = Some(i);
-                            }
-                            if resp.middle_clicked() {
-                                close = Some(i);
-                            }
-                            resp.context_menu(|ui| {
-                                if ui.button(tr("Đóng tab", "Close tab")).clicked() {
-                                    close = Some(i);
-                                    ui.close();
-                                }
-                                if multi && ui.button(tr("Chuyển sang khung kia", "Move to other pane")).clicked() {
-                                    move_other = Some(i);
-                                    ui.close();
-                                }
-                                if ui.button(tr("Mở ở khung kia", "Open in other pane")).clicked() {
-                                    open_other = Some(i);
-                                    ui.close();
-                                }
-                            });
-                            if ui.small_button("×").on_hover_text(tr("Đóng (Ctrl+W)", "Close (Ctrl+W)")).clicked() {
-                                close = Some(i);
-                            }
-                        });
-                    });
-                }
-                if ui.button("➕").on_hover_text(tr("Mở file vào khung này (Ctrl+O)", "Open a file in this pane (Ctrl+O)")).clicked() {
-                    open_file = true;
-                }
-            });
-        });
-        if let Some(i) = activate {
-            self.focus = pane;
-            self.panes[pane].active = i;
-        }
-        if let Some(i) = move_other {
-            self.focus = pane;
-            self.panes[pane].active = i;
-            self.move_tab_to_other();
-        }
-        if let Some(i) = open_other {
-            self.focus = pane;
-            self.panes[pane].active = i;
-            self.open_in_other();
-        }
-        if let Some(i) = close {
-            self.request_close_tab(pane, i);
-        }
-        if open_file {
-            self.focus = pane;
-            self.open_dialog();
         }
     }
 }
