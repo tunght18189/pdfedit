@@ -114,6 +114,8 @@ pub struct Tab {
     pub view_rot: u8,
     /// phiên bản tài liệu lần vẽ trước (để biết tab khác vừa sửa tài liệu này)
     pub seen_doc_version: u64,
+    /// trạng thái Find (Ctrl+F) của tab này
+    pub find: super::findbar::FindState,
 }
 
 impl Tab {
@@ -141,6 +143,7 @@ impl Tab {
             hover: None,
             view_rot: 0,
             seen_doc_version: 0,
+            find: Default::default(),
         }
     }
 
