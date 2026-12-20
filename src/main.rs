@@ -53,7 +53,8 @@ fn install_panic_hook() {
         let loc = info.location().map(|l| format!("{}:{}", l.file(), l.line())).unwrap_or_else(|| "?".into());
         // hook không được tự panic: mọi thứ bọc trong catch_unwind
         let _ = std::panic::catch_unwind(|| write_crash_log(&thread_name, &loc, &msg));
-        if thread.name() == Some("main") {
+        // panic trong một khung hình đã có catch_unwind ở App::ui: chỉ ghi log, không đóng app
+        if thread.name() == Some("main") && !ui::IN_FRAME.load(std::sync::atomic::Ordering::SeqCst) {
             let _ = std::panic::catch_unwind(|| {
                 let en = ui::settings::Settings::load().english;
                 let path = pdfedit::paths::crash_log_path();

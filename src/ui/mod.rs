@@ -871,8 +871,45 @@ impl App {
 
 // ============================================================================ khung chính
 
+/// true khi đang vẽ một khung hình trong `catch_unwind`: panic hook ghi crash.log nhưng KHÔNG đóng app.
+pub static IN_FRAME: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// số khung hình lỗi liên tiếp (về 0 khi một khung chạy trọn vẹn).
+static FRAME_ERRORS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+/// quá số khung lỗi liên tiếp này thì hiện hộp thoại và thoát (tránh lặp lỗi vô hạn).
+const MAX_FRAME_ERRORS: u32 = 3;
+
 impl eframe::App for App {
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+    /// Mỗi khung hình chạy trong `catch_unwind`: panic ở khung này không làm sập app. Panic hook đã ghi
+    /// crash.log; ở đây chỉ báo ngắn gọn trên thanh trạng thái. Rủi ro: trạng thái dở dang của khung
+    /// lỗi (ví dụ ô sửa chữ đang mở) có thể còn lại; lỗi lặp lại 3 lần liên tiếp thì hiện hộp thoại và thoát.
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        use std::sync::atomic::Ordering;
+        IN_FRAME.store(true, Ordering::SeqCst);
+        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.ui_frame(ui, frame)));
+        IN_FRAME.store(false, Ordering::SeqCst);
+        match r {
+            Ok(()) => FRAME_ERRORS.store(0, Ordering::Relaxed),
+            Err(_) => {
+                let n = FRAME_ERRORS.fetch_add(1, Ordering::Relaxed) + 1;
+                if n >= MAX_FRAME_ERRORS {
+                    let path = pdfedit::paths::crash_log_path();
+                    let text = format!(
+                        "{}\n{}",
+                        tr("PdfEdit gặp lỗi lặp lại và phải đóng.\nChi tiết đã được ghi vào:", "PdfEdit hit a repeating error and must close.\nDetails were saved to:"),
+                        path.display()
+                    );
+                    rfd::MessageDialog::new().set_title("PdfEdit").set_level(rfd::MessageLevel::Error).set_description(text).show();
+                    std::process::exit(1);
+                }
+                self.status = tr("Có lỗi khi vẽ giao diện (đã ghi vào crash.log). Hãy thử lại thao tác.", "A UI error occurred (saved to crash.log). Please try again.").into();
+                ui.ctx().request_repaint();
+            }
+        }
+    }
+}
+
+impl App {
+    fn ui_frame(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         util::text_clipboard(&ctx);
 
