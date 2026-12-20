@@ -97,6 +97,9 @@ pub struct AnnotStyle {
     pub text_color: [u8; 3],
     pub bold: bool,
     pub italic: bool,
+    /// hộp chữ kiểu Typewriter: không viền, không nền, không tự ngắt dòng (chỉ xuống dòng khi Enter),
+    /// khung vừa khít chữ (co giãn cả tăng lẫn giảm mỗi lần ghi)
+    pub typewriter: bool,
 }
 
 impl Default for AnnotStyle {
@@ -112,6 +115,7 @@ impl Default for AnnotStyle {
             text_color: [0, 0, 0],
             bold: false,
             italic: false,
+            typewriter: false,
         }
     }
 }
@@ -689,9 +693,12 @@ impl Editor {
         let token = self.load_font(&path, &spec.text)?;
         let alpha = (st.opacity.clamp(0.05, 1.0) * 255.0).round() as u8;
         let size = st.font_size.max(2.0);
-        let pad = 3.0 + st.width / 2.0;
+        // Typewriter: không viền / không nền, không tự ngắt dòng, khung vừa khít chữ
+        let tw = st.typewriter;
+        let border = if tw { 0.0 } else { st.width };
+        let pad = 3.0 + border / 2.0;
         // ngắt dòng theo chiều rộng hộp
-        let maxw = (b.w() - 2.0 * pad).max(size);
+        let maxw = if tw { f32::INFINITY } else { (b.w() - 2.0 * pad).max(size) };
         let measure = |doc: &PdfDocument, s: &str| -> f32 {
             PdfPageTextObject::new(doc, s, token, PdfPoints::new(size)).and_then(|o| o.width()).map(|w| w.value).unwrap_or(s.chars().count() as f32 * size * 0.5)
         };
@@ -712,18 +719,26 @@ impl Editor {
         let lh = size * 1.2;
         // hộp tự cao lên cho đủ chữ (giữ cạnh trên)
         let need_h = lines.len() as f32 * lh + 2.0 * pad;
-        let bx = if b.h() < need_h { R { y0: b.y1 - need_h, ..b } } else { b };
+        let bx = if tw {
+            // giữ góc trên-trái; rộng / cao đúng theo chữ (co cả khi sửa ngắn lại)
+            let w = lines.iter().map(|l| measure(&self.doc, l)).fold(0.0, f32::max).max(size);
+            R { x0: b.x0, y0: b.y1 - need_h, x1: b.x0 + w + 2.0 * pad, y1: b.y1 }
+        } else if b.h() < need_h {
+            R { y0: b.y1 - need_h, ..b }
+        } else {
+            b
+        };
         let mut spec2 = spec.clone();
         spec2.pts = vec![[bx.x0, bx.y0], [bx.x1, bx.y1]];
         let js = serde_json::to_string(&spec2)?;
         {
             let mut p = self.doc.pages().get(page as i32)?;
             let mut ann = p.annotations_mut().create_stamp_annotation()?;
-            let e = st.width / 2.0;
+            let e = border / 2.0;
             ann.set_bounds(PdfRect::new_from_values(bx.y0 - e, bx.x0 - e, bx.y1 + e, bx.x1 + e))?;
             let col = |c: [u8; 3]| PdfColor::new(c[0], c[1], c[2], alpha);
-            let stroke = (st.width > 0.05).then(|| col(st.stroke));
-            let fill = st.fill.map(col);
+            let stroke = (border > 0.05).then(|| col(st.stroke));
+            let fill = st.fill.filter(|_| !tw).map(col);
             if stroke.is_some() || fill.is_some() {
                 let rect = PdfPagePathObject::new_rect(&self.doc, PdfRect::new_from_values(bx.y0, bx.x0, bx.y1, bx.x1), stroke, stroke.map(|_| PdfPoints::new(st.width)), fill)?;
                 ann.objects_mut().add_path_object(rect)?;

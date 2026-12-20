@@ -104,13 +104,18 @@ pub struct AnnotEdit {
     pub buf: String,
     serial: u64,
     focus: bool,
+    /// kiểu Typewriter (hộp chữ không viền, không nền): Esc = ghi lại thay vì huỷ
+    typewriter: bool,
+    /// ô gõ giãn theo chữ (đo bằng egui, chỉ để hiển thị; khung thật do engine đo bằng font PDF)
+    auto_size: bool,
 }
 
 pub enum Target {
     /// hộp chữ mới, chưa tạo
     NewBox(AnnotSpec),
     /// sửa nội dung chú thích có sẵn
-    Existing { index: usize, rect: R, textbox: bool },
+    /// `style`: kiểu của hộp chữ PdfEdit (cỡ / màu chữ khi sửa), `None` với chú thích khác
+    Existing { index: usize, rect: R, textbox: bool, style: Option<AnnotStyle> },
 }
 
 /// Đường gấp khúc / đa giác đang vẽ (bấm từng đỉnh).
@@ -146,6 +151,75 @@ impl ACtx<'_> {
         let mut s = AnnotSpec::new(k, style_for(self.styles, k));
         s.author = self.author.to_string();
         s
+    }
+}
+
+/// Việc cần làm trước khi xử lý một cú bấm (không kéo) lên trang.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ClickPlan {
+    /// ghi nội dung ô gõ chú thích đang mở (bấm ra ngoài ô)
+    pub commit_edit: bool,
+    /// bỏ chọn đối tượng / chú thích cũ (hết viền xanh nét đứt)
+    pub clear_selection: bool,
+    /// cú bấm chỉ dùng để đóng ô gõ: không cho `draw_click` tạo hộp / ghi chú mới ngay sau đó
+    pub consume_click: bool,
+}
+
+/// Quy tắc bấm: bấm ra ngoài ô gõ thì ghi lại; công cụ Pan và công cụ chú thích bỏ chọn cũ trước khi
+/// tạo hộp mới. Công cụ Chọn tự hit-test (điểm kéo → chú thích `annot_at` → đối tượng `hit_test`,
+/// trên xuống), còn Sửa chữ tự ghi / mở ô riêng nên không bỏ chọn ở đây.
+pub fn plan_click(tool: Tool, clicked: bool, editing_here: bool) -> ClickPlan {
+    let commit_edit = clicked && editing_here;
+    ClickPlan { commit_edit, clear_selection: clicked && !matches!(tool, Tool::Select | Tool::EditText), consume_click: commit_edit && matches!(tool, Tool::Annot(_)) }
+}
+
+// ---------------------------------------------------------------------------- Typewriter
+// Typewriter = hộp chữ (TextBox) có cờ `AnnotStyle::typewriter`: không cần loại chú thích mới. Engine
+// (`create_textbox`) bỏ viền / nền, không tự ngắt dòng và đo khung vừa khít chữ bằng font PDF ở mọi
+// lần ghi (tạo mới, sửa chữ, di chuyển), nên khung co giãn cả tăng lẫn giảm.
+
+/// lề trong của hộp chữ (pt) khi không viền; trùng `pad` của `create_textbox` ở engine
+const TW_PAD: f32 = 3.0;
+/// chiều rộng tạm của hộp Typewriter mới (pt); engine đo lại khi ghi
+const TW_MIN_W: f32 = 40.0;
+
+/// Hộp chữ kiểu Typewriter?
+pub fn is_typewriter(style: &AnnotStyle) -> bool {
+    style.typewriter
+}
+
+/// Kiểu Typewriter dựa trên kiểu hộp chữ hiện có (giữ font, cỡ chữ, đậm / nghiêng; chữ đen).
+pub fn typewriter_style(base: &AnnotStyle) -> AnnotStyle {
+    AnnotStyle { width: 0.0, fill: None, text_color: [0, 0, 0], typewriter: true, ..base.clone() }
+}
+
+/// Hộp ban đầu khi bấm tại `p` (toạ độ trang): đường chân chữ đầu tiên nằm ngay tại điểm bấm.
+pub fn typewriter_box(p: [f32; 2], font_size: f32) -> [[f32; 2]; 2] {
+    let size = font_size.max(2.0);
+    let top = p[1] + TW_PAD + 0.9 * size;
+    let h = size * 1.2 + 2.0 * TW_PAD;
+    let x0 = p[0] - TW_PAD;
+    [[x0, top - h], [x0 + TW_MIN_W, top]]
+}
+
+/// Chiều rộng ô gõ (px màn hình) cho chữ đo được `measured_px`: chỉ chừa chỗ cho con trỏ (khung thật do
+/// engine đo khi ghi). Không vượt `avail_px` (mép trang), tối thiểu 30 px.
+fn typewriter_area_px(measured_px: f32, font_px: f32, avail_px: f32) -> f32 {
+    (measured_px + font_px * 0.5 + 4.0).clamp(30.0, avail_px.max(30.0))
+}
+
+/// Chiều rộng lớn nhất của các dòng (px màn hình), đo bằng egui.
+fn text_width_px(ctx: &egui::Context, text: &str, font: &egui::FontId) -> f32 {
+    let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("typewriter_measure")));
+    text.split('\n').map(|l| painter.layout_no_wrap(l.to_string(), font.clone(), Color32::BLACK).size().x).fold(0.0, f32::max)
+}
+
+/// Bấm một cái là sửa chữ ngay: chú thích có chữ (hộp chữ, ghi chú; chú thích nhập từ app khác thì theo
+/// loại PDF). Tô sáng / gạch chân / hình khối chỉ chọn (kéo, Delete xoá được); bấm đúp để sửa ghi chú.
+pub fn opens_edit_on_click(info: &AnnotInfo) -> bool {
+    match &info.spec {
+        Some(s) => s.kind.has_text(),
+        None => matches!(info.subtype.as_str(), "FreeText" | "Text"),
     }
 }
 
@@ -256,7 +330,7 @@ pub fn select_click(tab: &mut Tab, ed: &Editor, a: &mut ACtx, screen_rects: &[Op
     let (x, y) = g.to_page.apply(d.x, d.y);
     match ed.annot_at(pg, x, y, 4.0 / zoom) {
         Some(info) => {
-            if double {
+            if double || opens_edit_on_click(&info) {
                 open_existing(tab.id, a, pg, &info);
             }
             select(tab, pg, info);
@@ -288,7 +362,9 @@ pub fn select_at(tab: &mut Tab, ed: &Editor, pg: usize, d: Pos2, zoom: f32, rot:
 pub fn open_existing(tab_id: u64, a: &mut ACtx, page: usize, info: &AnnotInfo) {
     let textbox = info.spec.as_ref().map(|s| s.kind == AnnotKind::TextBox).unwrap_or(false);
     let buf = info.spec.as_ref().filter(|s| !s.text.is_empty()).map(|s| s.text.clone()).unwrap_or_else(|| info.contents.clone());
-    *a.edit = Some(AnnotEdit { tab_id, page, target: Target::Existing { index: info.index, rect: info.rect, textbox }, buf, serial: next_serial(), focus: true });
+    let style = info.spec.as_ref().filter(|s| s.kind == AnnotKind::TextBox).map(|s| s.style.clone());
+    let typewriter = style.as_ref().is_some_and(is_typewriter);
+    *a.edit = Some(AnnotEdit { tab_id, page, target: Target::Existing { index: info.index, rect: info.rect, textbox, style }, buf, serial: next_serial(), focus: true, typewriter, auto_size: typewriter });
 }
 
 /// Bắt đầu kéo với công cụ chú thích.
@@ -400,15 +476,25 @@ pub fn finish_drag(drag: Drag, tab: &mut Tab, ed: &mut Editor, a: &mut ACtx, zoo
                     spec.strokes = vec![pp];
                 }
                 AnnotKind::TextBox => {
-                    let (p0, p1) = if tiny {
+                    let typewriter = is_typewriter(&spec.style);
+                    // Typewriter: một cú bấm đặt con trỏ; khung luôn vừa khít chữ (engine đo khi ghi)
+                    let auto_size = typewriter;
+                    let (p0, p1) = if typewriter && tiny {
+                        let b = typewriter_box(pp[0], spec.style.font_size);
+                        (b[0], b[1])
+                    } else if tiny {
                         let p = pp[0];
                         ([p[0], p[1] - spec.style.font_size * 2.0], [p[0] + 200.0, p[1]])
                     } else {
                         (pp[0], pp[pp.len() - 1])
                     };
                     spec.pts = vec![[p0[0].min(p1[0]), p0[1].min(p1[1])], [p0[0].max(p1[0]), p0[1].max(p1[1])]];
-                    *a.edit = Some(AnnotEdit { tab_id: tab.id, page, target: Target::NewBox(spec), buf: String::new(), serial: next_serial(), focus: true });
-                    *a.status = tr("Gõ nội dung hộp chữ, Ctrl+Enter để xong, Esc để huỷ.", "Type the text, Ctrl+Enter to finish, Esc to cancel.").into();
+                    *a.edit = Some(AnnotEdit { tab_id: tab.id, page, target: Target::NewBox(spec), buf: String::new(), serial: next_serial(), focus: true, typewriter, auto_size });
+                    *a.status = if typewriter {
+                        tr("Máy chữ: gõ ngay, bấm ra ngoài hoặc Esc để xong.", "Typewriter: just type; click outside or press Esc to finish.").into()
+                    } else {
+                        tr("Gõ nội dung hộp chữ, Ctrl+Enter để xong, Esc để huỷ.", "Type the text, Ctrl+Enter to finish, Esc to cancel.").into()
+                    };
                     return;
                 }
                 AnnotKind::Highlight | AnnotKind::Underline | AnnotKind::StrikeOut => {
@@ -722,14 +808,29 @@ pub fn edit_ui(ctx: &egui::Context, ed: &Editor, e: &mut AnnotEdit, pr: Rect, zo
     let Ok(g) = view_geom(ed, e.page, rot) else { return Outcome::Cancel };
     let (rect, is_box, style) = match &e.target {
         Target::NewBox(s) => (s.bounds(), true, Some(s.style.clone())),
-        Target::Existing { rect, textbox, .. } => (*rect, *textbox, None),
+        Target::Existing { rect, textbox, style, .. } => (*rect, *textbox, style.clone()),
     };
     let b = rect.transform(&g.to_disp);
     let r = rect_s(pr, zoom, &b);
     let mut out = Outcome::None;
+    let tw = e.typewriter && is_box;
+    // sửa hộp Typewriter có sẵn: ô gõ nền trắng đặc phủ kín khung cũ (không lộ chữ cũ chồng lên chữ đang gõ)
+    let cover = tw && matches!(e.target, Target::Existing { .. });
+    // Typewriter: không viền, lề trùng lề chữ trong PDF (3 pt) để chữ không nhảy khi ghi
+    let (stroke, margin) = if tw { (Stroke::NONE, (TW_PAD * zoom).round().clamp(0.0, 12.0) as i8) } else { (Stroke::new(1.5, BLUE), 4) };
     let (pos, width, bg, font) = if is_box {
         let fs = style.as_ref().map(|s| s.font_size).unwrap_or(12.0);
-        (r.left_top(), r.width().max(120.0), Color32::WHITE, egui::FontId::proportional((fs * zoom).clamp(9.0, 60.0)))
+        let font = egui::FontId::proportional((fs * zoom).clamp(9.0, 60.0));
+        let width = if e.auto_size {
+            // ô giãn theo chữ đã gõ (chỉ hiển thị; engine đo khung thật khi ghi)
+            let avail = pr.right() - r.left() - 6.0;
+            let w = typewriter_area_px(text_width_px(ctx, &e.buf, &font), font.size, avail);
+            if cover { w.max(r.width() - 2.0 * margin as f32) } else { w }
+        } else {
+            r.width().max(120.0)
+        };
+        let bg = if tw && !cover { Color32::from_white_alpha(90) } else { Color32::WHITE };
+        (r.left_top(), width, bg, font)
     } else {
         (r.right_top() + Vec2::new(6.0, 0.0), 260.0, Color32::from_rgb(255, 250, 205), egui::FontId::proportional(14.0))
     };
@@ -737,17 +838,27 @@ pub fn edit_ui(ctx: &egui::Context, ed: &Editor, e: &mut AnnotEdit, pr: Rect, zo
         .fixed_pos(pos)
         .order(egui::Order::Foreground)
         .show(ctx, |ui| {
-            egui::Frame::new().fill(bg).stroke(Stroke::new(1.5, BLUE)).inner_margin(egui::Margin::same(4)).show(ui, |ui| {
+            egui::Frame::new().fill(bg).stroke(stroke).inner_margin(egui::Margin::same(margin)).show(ui, |ui| {
                 ui.set_width(width);
+                if cover {
+                    ui.set_min_height((r.height() - 2.0 * margin as f32).max(0.0));
+                }
                 if !is_box {
                     ui.label(egui::RichText::new(tr("Ghi chú", "Note")).small().color(Color32::from_gray(90)));
                 }
+                let rows = if e.auto_size {
+                    e.buf.split('\n').count().clamp(1, 40)
+                } else if is_box {
+                    ((r.height() / 18.0) as usize).clamp(1, 12)
+                } else {
+                    4
+                };
                 let te = egui::TextEdit::multiline(&mut e.buf)
                     .font(font)
                     .text_color(style.as_ref().map(|s| c32(s.text_color, 1.0)).unwrap_or(Color32::BLACK))
                     .frame(egui::Frame::NONE)
                     .desired_width(width)
-                    .desired_rows(if is_box { ((r.height() / 18.0) as usize).clamp(1, 12) } else { 4 })
+                    .desired_rows(rows)
                     .background_color(bg);
                 let resp = ui.add(te);
                 if e.focus {
@@ -755,18 +866,21 @@ pub fn edit_ui(ctx: &egui::Context, ed: &Editor, e: &mut AnnotEdit, pr: Rect, zo
                     e.focus = false;
                 }
                 if ctx.input(|i| i.key_pressed(Key::Escape)) {
-                    out = Outcome::Cancel;
+                    // Typewriter: Esc ghi lại (xoá hết chữ rồi Esc thì không tạo gì)
+                    out = if tw { Outcome::Commit } else { Outcome::Cancel };
                 } else if ctx.input(|i| i.key_pressed(Key::Enter) && i.modifiers.command) {
                     out = Outcome::Commit;
                 }
-                ui.horizontal(|ui| {
-                    if ui.small_button(tr("✔ Xong", "✔ Done")).on_hover_text("Ctrl+Enter").clicked() {
-                        out = Outcome::Commit;
-                    }
-                    if ui.small_button(tr("✖ Huỷ", "✖ Cancel")).on_hover_text("Esc").clicked() {
-                        out = Outcome::Cancel;
-                    }
-                });
+                if !tw {
+                    ui.horizontal(|ui| {
+                        if ui.small_button(tr("✔ Xong", "✔ Done")).on_hover_text("Ctrl+Enter").clicked() {
+                            out = Outcome::Commit;
+                        }
+                        if ui.small_button(tr("✖ Huỷ", "✖ Cancel")).on_hover_text("Esc").clicked() {
+                            out = Outcome::Cancel;
+                        }
+                    });
+                }
             });
         });
     out
@@ -781,6 +895,17 @@ pub fn commit_edit(e: AnnotEdit, tab: &mut Tab, ed: &mut Editor, status: &mut St
             }
             spec.text = e.buf.trim_end().to_string();
             ed.add_annot(e.page, &spec)
+        }
+        // Typewriter có sẵn bị xoá hết chữ: xoá luôn chú thích (Ctrl+Z hoàn tác được), không để hộp rỗng
+        Target::Existing { index, .. } if e.typewriter && e.buf.trim().is_empty() => {
+            match ed.delete_annot(e.page, index) {
+                Ok(()) => {
+                    tab.asel = None;
+                    *status = tr("Đã xoá chú thích trống.", "Empty comment deleted.").into();
+                }
+                Err(err) => *status = format!("{}: {err}", tr("Lỗi", "Error")),
+            }
+            return;
         }
         Target::Existing { index, .. } => ed.set_annot_text(e.page, index, e.buf.trim_end()),
     };
@@ -880,17 +1005,42 @@ fn style_controls(ui: &mut egui::Ui, kind: AnnotKind, st: &mut AnnotStyle) -> bo
 }
 
 impl App {
+    /// Đang dùng công cụ Hộp chữ với kiểu Typewriter (không viền, không nền)?
+    fn is_typewriter_tool(&self) -> bool {
+        self.tool == Tool::Annot(AnnotKind::TextBox) && is_typewriter(&style_for(&self.settings.annot_styles, AnnotKind::TextBox))
+    }
+
+    /// Bật / tắt Typewriter: đặt kiểu hộp chữ không viền rồi chọn công cụ Hộp chữ (tắt = về công cụ Chọn).
+    pub(super) fn toggle_typewriter(&mut self) {
+        if self.is_typewriter_tool() {
+            self.set_tool(Tool::Select);
+            return;
+        }
+        let base = style_for(&self.settings.annot_styles, AnnotKind::TextBox);
+        self.settings.annot_styles.insert(AnnotKind::TextBox, typewriter_style(&base));
+        self.set_tool(Tool::Annot(AnnotKind::TextBox));
+    }
+
     /// Thanh công cụ chú thích (hàng thứ hai): các công cụ và thuộc tính.
     pub(super) fn annot_bar(&mut self, ui: &mut egui::Ui) {
         ui.horizontal_wrapped(|ui| {
             ui.label(egui::RichText::new(tr("Chú thích:", "Comment:")).strong());
+            let tw_tool = self.is_typewriter_tool();
             for k in AnnotKind::ALL {
-                let on = self.tool == Tool::Annot(k);
+                // nút "Hộp chữ" chỉ sáng khi kiểu hiện tại KHÔNG phải Typewriter (nút Máy chữ sáng thay)
+                let on = self.tool == Tool::Annot(k) && !(k == AnnotKind::TextBox && tw_tool);
                 let label = kind_label(k);
                 let short = label.split(' ').next().unwrap_or(label);
                 if ui.add(egui::Button::selectable(on, short)).on_hover_text(label).clicked() {
+                    if k == AnnotKind::TextBox && tw_tool {
+                        // từ Máy chữ quay lại hộp chữ có viền
+                        self.settings.annot_styles.insert(k, k.default_style());
+                    }
                     self.set_tool(if on { Tool::Select } else { Tool::Annot(k) });
                 }
+            }
+            if ui.add(egui::Button::selectable(tw_tool, tr("⌨ Máy chữ", "⌨ Typewriter"))).on_hover_text(tr("Bấm vào trang rồi gõ ngay: chữ không viền, ô tự giãn theo chữ. Bấm ra ngoài hoặc Esc để xong.", "Click the page and type: borderless text, the box grows with it. Click outside or press Esc to finish.")).clicked() {
+                self.toggle_typewriter();
             }
             ui.separator();
             // chú thích đang chọn (của PdfEdit) hoặc kiểu mặc định của công cụ đang dùng
@@ -939,10 +1089,19 @@ impl App {
                 Some(i) => (&label[..i], label[i + 2..].trim_end_matches(')')),
                 None => (label, ""),
             };
-            if ui.add_enabled(has_doc, egui::Button::selectable(self.tool == Tool::Annot(k), text).shortcut_text(key)).clicked() {
+            let tw_tool = self.is_typewriter_tool();
+            let on = self.tool == Tool::Annot(k) && !(k == AnnotKind::TextBox && tw_tool);
+            if ui.add_enabled(has_doc, egui::Button::selectable(on, text).shortcut_text(key)).clicked() {
+                if k == AnnotKind::TextBox && tw_tool {
+                    self.settings.annot_styles.insert(k, k.default_style());
+                }
                 self.set_tool(Tool::Annot(k));
                 ui.close();
             }
+        }
+        if ui.add_enabled(has_doc, egui::Button::selectable(self.is_typewriter_tool(), tr("⌨ Máy chữ", "⌨ Typewriter"))).clicked() {
+            self.toggle_typewriter();
+            ui.close();
         }
         ui.separator();
         let has_asel = cur_ref!(self).map(|(t, _)| t.asel.is_some()).unwrap_or(false);
@@ -1076,5 +1235,112 @@ impl App {
             tab.goto(pg, n);
             select(tab, pg, info);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn click_outside_commits_open_edit() {
+        let p = plan_click(Tool::Annot(AnnotKind::TextBox), true, true);
+        assert!(p.commit_edit);
+        // không bấm thì không làm gì
+        assert_eq!(plan_click(Tool::Annot(AnnotKind::TextBox), false, true), ClickPlan { commit_edit: false, clear_selection: false, consume_click: false });
+        // không có ô đang gõ thì không có gì để ghi
+        assert!(!plan_click(Tool::Pan, true, false).commit_edit);
+    }
+
+    #[test]
+    fn click_closing_edit_is_consumed_only_by_annot_tools() {
+        // công cụ chú thích: cú bấm đóng ô gõ không được tạo hộp mới
+        assert!(plan_click(Tool::Annot(AnnotKind::TextBox), true, true).consume_click);
+        // không có ô đang mở thì bấm vẫn tạo bình thường
+        assert!(!plan_click(Tool::Annot(AnnotKind::TextBox), true, false).consume_click);
+        // công cụ Chọn / Pan: vẫn chọn chú thích khác bằng cú bấm đó
+        assert!(!plan_click(Tool::Select, true, true).consume_click);
+        assert!(!plan_click(Tool::Pan, true, true).consume_click);
+    }
+
+    #[test]
+    fn click_edits_text_annots_immediately() {
+        let info = |subtype: &str, kind: Option<AnnotKind>| AnnotInfo {
+            index: 0,
+            subtype: subtype.into(),
+            rect: R { x0: 0.0, y0: 0.0, x1: 10.0, y1: 10.0 },
+            contents: String::new(),
+            author: String::new(),
+            date: String::new(),
+            spec: kind.map(|k| AnnotSpec { kind: k, ..Default::default() }),
+        };
+        assert!(opens_edit_on_click(&info("FreeText", Some(AnnotKind::TextBox))));
+        assert!(opens_edit_on_click(&info("Text", Some(AnnotKind::Note))));
+        // chú thích từ app khác (không có spec): theo loại PDF
+        assert!(opens_edit_on_click(&info("FreeText", None)));
+        assert!(opens_edit_on_click(&info("Text", None)));
+        // tô sáng / hình khối: chỉ chọn
+        assert!(!opens_edit_on_click(&info("Highlight", Some(AnnotKind::Highlight))));
+        assert!(!opens_edit_on_click(&info("Square", Some(AnnotKind::Rect))));
+        assert!(!opens_edit_on_click(&info("Highlight", None)));
+    }
+
+    #[test]
+    fn typewriter_is_flagged_borderless_textbox() {
+        let boxed = AnnotKind::TextBox.default_style();
+        assert!(!is_typewriter(&boxed));
+        let tw = typewriter_style(&boxed);
+        assert!(is_typewriter(&tw));
+        assert_eq!((tw.width, tw.fill, tw.text_color, tw.typewriter), (0.0, None, [0, 0, 0], true));
+        // giữ font và cỡ chữ của người dùng
+        assert_eq!((tw.font.as_str(), tw.font_size), (boxed.font.as_str(), boxed.font_size));
+        // hộp chữ không viền, không nền nhưng không có cờ: vẫn là hộp chữ thường (giữ cách ngắt dòng cũ)
+        assert!(!is_typewriter(&AnnotStyle { width: 0.0, fill: None, ..boxed }));
+    }
+
+    #[test]
+    fn typewriter_flag_defaults_off_for_old_files() {
+        // kiểu lưu từ bản cũ (không có khoá "typewriter") đọc ra là hộp chữ thường
+        let st: AnnotStyle = serde_json::from_str(r#"{"width":0.0,"fill":null}"#).unwrap_or_default();
+        assert!(!st.typewriter);
+        let back: AnnotStyle = serde_json::to_string(&typewriter_style(&st)).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
+        assert!(back.typewriter);
+    }
+
+    #[test]
+    fn typewriter_box_puts_baseline_at_click() {
+        let b = typewriter_box([100.0, 200.0], 12.0);
+        let (x0, y0, x1, y1) = (b[0][0], b[0][1], b[1][0], b[1][1]);
+        assert!(x1 > x0 && y1 > y0);
+        // lề trái 3 pt; đường chân chữ đầu = y1 - pad - 0.9 * size = điểm bấm
+        assert!((x0 - 97.0).abs() < 1e-4);
+        assert!((y1 - TW_PAD - 0.9 * 12.0 - 200.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn typewriter_width_grows_with_text_and_stays_on_page() {
+        let small = typewriter_area_px(10.0, 12.0, 500.0);
+        let big = typewriter_area_px(200.0, 12.0, 500.0);
+        assert!(big > small);
+        // chỉ dư chỗ cho con trỏ, không thừa theo tỉ lệ (dòng dài không bị thừa nhiều)
+        assert!(big > 200.0 && big - 200.0 <= 12.0 * 0.5 + 4.0 + 1e-4);
+        // không vượt mép trang, nhưng tối thiểu 30 px
+        assert_eq!(typewriter_area_px(900.0, 12.0, 300.0), 300.0);
+        assert_eq!(typewriter_area_px(0.0, 1.0, 5.0), 30.0);
+    }
+
+    #[test]
+    fn pan_and_annot_tools_clear_selection_on_click() {
+        assert!(plan_click(Tool::Pan, true, false).clear_selection);
+        assert!(plan_click(Tool::Annot(AnnotKind::Highlight), true, false).clear_selection);
+        assert!(plan_click(Tool::Annot(AnnotKind::TextBox), true, true).clear_selection);
+    }
+
+    #[test]
+    fn select_and_edit_text_do_their_own_hit_test() {
+        assert!(!plan_click(Tool::Select, true, false).clear_selection);
+        assert!(!plan_click(Tool::EditText, true, false).clear_selection);
+        // Chọn vẫn ghi ô gõ khi bấm ra ngoài
+        assert!(plan_click(Tool::Select, true, true).commit_edit);
     }
 }
