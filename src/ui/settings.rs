@@ -1,7 +1,7 @@
 //! Cài đặt và phiên làm việc (các file đang mở), lưu ở <thư mục dữ liệu>/settings.json.
 
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum Layout {
@@ -60,6 +60,38 @@ pub struct SessionDoc {
     pub pane: u8,
 }
 
+/// Tính các tab cần khôi phục: bỏ file không còn (`exists` = false), khung vượt quá số khung thì dồn về
+/// khung cuối. Trả về danh sách còn lại và chỉ số tab đang mở của từng khung, đã tính lại theo danh sách
+/// đó (file đang mở bị thiếu thì chọn tab kế tiếp, không có thì tab cuối).
+pub fn plan_restore(
+    docs: &[SessionDoc],
+    actives: [usize; 2],
+    panes: usize,
+    exists: impl Fn(&Path) -> bool,
+) -> (Vec<SessionDoc>, [usize; 2]) {
+    let mut kept: Vec<SessionDoc> = vec![];
+    let mut seen = [0usize; 2];
+    let mut new_active = [0usize; 2];
+    for d in docs {
+        let pi = (d.pane as usize).min(1);
+        let idx = seen[pi];
+        seen[pi] += 1;
+        if !exists(&d.path) {
+            continue;
+        }
+        if idx < actives[pi] {
+            new_active[pi] += 1;
+        }
+        let pane = d.pane.min(panes.saturating_sub(1).min(1) as u8);
+        kept.push(SessionDoc { pane, ..d.clone() });
+    }
+    for (pi, a) in new_active.iter_mut().enumerate() {
+        let n = kept.iter().filter(|d| d.pane as usize == pi).count();
+        *a = (*a).min(n.saturating_sub(1));
+    }
+    (kept, new_active)
+}
+
 fn half() -> f32 {
     0.5
 }
@@ -109,6 +141,9 @@ pub struct Settings {
     pub thumb_size: f32,
     #[serde(default = "yes")]
     pub restore_session: bool,
+    /// thanh tab nhiều dòng (tắt: một dòng, thu ngắn tên các tab phụ)
+    #[serde(default = "yes")]
+    pub tabs_multiline: bool,
     #[serde(default = "yes")]
     pub single_instance: bool,
     #[serde(default)]
@@ -140,7 +175,8 @@ pub struct Settings {
     pub window: Option<WinState>,
     /// kiểu mặc định của từng công cụ chú thích
     #[serde(default)]
-    pub annot_styles: std::collections::BTreeMap<pdfedit::engine::AnnotKind, pdfedit::engine::AnnotStyle>,
+    pub annot_styles:
+        std::collections::BTreeMap<pdfedit::engine::AnnotKind, pdfedit::engine::AnnotStyle>,
     /// tên tác giả ghi vào chú thích
     #[serde(default = "default_author")]
     pub author: String,
@@ -155,7 +191,9 @@ pub struct Settings {
 }
 
 fn default_author() -> String {
-    std::env::var("USERNAME").or_else(|_| std::env::var("USER")).unwrap_or_default()
+    std::env::var("USERNAME")
+        .or_else(|_| std::env::var("USER"))
+        .unwrap_or_default()
 }
 
 impl Default for Settings {
@@ -194,5 +232,121 @@ impl Settings {
         self.recent.retain(|x| x != &p);
         self.recent.insert(0, p);
         self.recent.truncate(15);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sd(path: &str, page: usize, pane: u8) -> SessionDoc {
+        SessionDoc {
+            path: path.into(),
+            page,
+            zoom: 1.5,
+            fit: Fit::None,
+            pane,
+        }
+    }
+
+    fn names(docs: &[SessionDoc]) -> Vec<String> {
+        docs.iter().map(|d| d.path.display().to_string()).collect()
+    }
+
+    #[test]
+    fn restore_keeps_everything_when_files_exist() {
+        let docs = [sd("a", 1, 0), sd("b", 2, 0), sd("c", 3, 1), sd("d", 4, 1)];
+        let (kept, act) = plan_restore(&docs, [1, 1], 2, |_| true);
+        assert_eq!(names(&kept), ["a", "b", "c", "d"]);
+        assert_eq!(act, [1, 1]);
+        assert_eq!(
+            (kept[1].page, kept[1].zoom, kept[1].fit),
+            (2, 1.5, Fit::None)
+        );
+    }
+
+    #[test]
+    fn restore_missing_file_shifts_active() {
+        // đang mở "c"; "a" bị xoá -> vẫn phải là "c"
+        let docs = [
+            sd("a", 0, 0),
+            sd("b", 0, 0),
+            sd("c", 0, 0),
+            sd("x", 0, 1),
+            sd("y", 0, 1),
+        ];
+        let (kept, act) = plan_restore(&docs, [2, 1], 2, |p| {
+            p != Path::new("a") && p != Path::new("x")
+        });
+        assert_eq!(names(&kept), ["b", "c", "y"]);
+        assert_eq!(act, [1, 0]);
+    }
+
+    #[test]
+    fn restore_missing_active_file() {
+        let docs = [sd("a", 0, 0), sd("b", 0, 0), sd("c", 0, 0)];
+        // file đang mở bị thiếu: sang tab kế tiếp
+        let (kept, act) = plan_restore(&docs, [1, 0], 1, |p| p != Path::new("b"));
+        assert_eq!(kept[act[0]].path, Path::new("c"));
+        // là tab cuối: về tab cuối còn lại
+        let (kept, act) = plan_restore(&docs, [2, 0], 1, |p| p != Path::new("c"));
+        assert_eq!(kept[act[0]].path, Path::new("b"));
+    }
+
+    #[test]
+    fn restore_nothing_left_or_bad_index() {
+        let docs = [sd("a", 0, 0)];
+        let (kept, act) = plan_restore(&docs, [0, 0], 1, |_| false);
+        assert!(kept.is_empty());
+        assert_eq!(act, [0, 0]);
+        assert_eq!(plan_restore(&docs, [99, 99], 1, |_| true).1, [0, 0]);
+        assert_eq!(plan_restore(&[], [3, 3], 1, |_| true).1, [0, 0]);
+    }
+
+    #[test]
+    fn restore_clamps_pane() {
+        let docs = [sd("a", 0, 0), sd("b", 0, 1)];
+        let (kept, act) = plan_restore(&docs, [0, 0], 1, |_| true);
+        assert!(kept.iter().all(|d| d.pane == 0));
+        assert_eq!(act, [0, 0]);
+    }
+
+    #[test]
+    fn session_roundtrip() {
+        let s = Settings {
+            session: vec![sd("a.pdf", 7, 0), sd("b.pdf", 2, 1)],
+            active_right: 0,
+            ..Default::default()
+        };
+        let json = serde_json::to_string(&s).expect("ghi json");
+        let back: Settings = serde_json::from_str(&json).expect("đọc json");
+        assert_eq!(names(&back.session), ["a.pdf", "b.pdf"]);
+        assert_eq!(
+            (
+                back.session[0].page,
+                back.session[0].zoom,
+                back.session[1].pane
+            ),
+            (7, 1.5, 1)
+        );
+    }
+
+    #[test]
+    fn tabs_multiline_defaults_on() {
+        assert!(Settings::default().tabs_multiline);
+        let s: Settings = serde_json::from_str(r#"{"tabs_multiline":false}"#).expect("đọc json");
+        assert!(!s.tabs_multiline);
+    }
+
+    #[test]
+    fn old_settings_json_still_loads() {
+        // bản cũ: SessionDoc chưa có "pane", thiếu nhiều mục, có mục lạ
+        let json = r#"{"english":true,"session":[{"path":"cu.pdf","page":4,"zoom":2.0,"fit":"Width"}],"active":0,"muc_la":1}"#;
+        let s: Settings = serde_json::from_str(json).expect("settings.json cũ phải đọc được");
+        assert!(s.english && s.restore_session);
+        assert_eq!(
+            (s.session[0].page, s.session[0].pane, s.active_right),
+            (4, 0, 0)
+        );
     }
 }

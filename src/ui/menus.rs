@@ -517,6 +517,7 @@ impl App {
         }
         ui.separator();
         ui.checkbox(&mut self.settings.restore_session, tr("Mở lại các file khi khởi động", "Reopen files on startup"));
+        ui.checkbox(&mut self.settings.tabs_multiline, tr("Thanh tab nhiều dòng (tắt: thu ngắn tên tab phụ)", "Multi-row tab bar (off: shorten other tab names)"));
     }
 
     /// Các mục Split View (dùng chung cho menu View và menu Window).
@@ -569,7 +570,7 @@ impl App {
         let mut go: Option<(usize, usize)> = None;
         for (pi, p) in self.panes.iter().enumerate() {
             for (ti, t) in p.tabs.iter().enumerate() {
-                let name = self.doc(t.doc).map(|d| d.title()).unwrap_or_default();
+                let name = self.doc_title(t.doc);
                 let label = if self.panes.len() > 1 { format!("[{}] {}", pi + 1, name) } else { name };
                 if ui.selectable_label(pi == self.focus && ti == p.active, label).clicked() {
                     go = Some((pi, ti));
