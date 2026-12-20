@@ -36,6 +36,7 @@ mod aiui;
 mod annotui;
 pub mod assoc;
 mod ctxmenu;
+mod findbar;
 pub mod i18n;
 pub mod instance;
 mod menus;
@@ -194,6 +195,8 @@ pub struct App {
     last_split: SplitDir,
     /// trạng thái khung nguồn lần đồng bộ trước: (tab id, trang, zoom, cuộn)
     sync_last: Option<(u64, usize, f32, Vec2)>,
+    /// tab đang làm việc ở khung hình trước (để huỷ tìm kiếm của tab cũ khi chuyển tab)
+    find_last_tab: Option<u64>,
 }
 
 impl App {
@@ -253,6 +256,7 @@ impl App {
             props: None,
             last_split: SplitDir::Vertical,
             sync_last: None,
+            find_last_tab: None,
         };
         if let Some(d) = app.settings.split {
             app.panes.push(Pane::default());
@@ -1138,6 +1142,7 @@ impl App {
         }
         self.handle_dropped_files(&ctx);
         self.handle_shortcuts(&ctx);
+        self.find_tick(&ctx);
 
         egui::Panel::top("menu").show(ui, |ui| {
             egui::MenuBar::new().ui(ui, |ui| self.menu_bar(ui, &ctx));
@@ -1173,6 +1178,7 @@ impl App {
         } else {
             self.thumb_panel_rect = None;
         }
+        self.find_results_panel(ui);
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(if self.settings.night { Color32::from_gray(20) } else { Color32::from_gray(90) }))
             .show(ui, |ui| {
@@ -1181,6 +1187,7 @@ impl App {
             });
         self.flush_hidden_edits();
         self.apply_sync();
+        self.find_bar(&ctx);
 
         // vùng thả file trên trang: mở thành tab mới
         if self.files_hovering

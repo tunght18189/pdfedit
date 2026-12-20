@@ -5,6 +5,7 @@ use super::settings::Fit;
 use super::tab::{apply, compute_layout, d2s, fit_zoom, render_view, rot_affine, s2d, view_geom, view_sizes, Drag, PageTex, Selected, Tab, MARGIN};
 use super::util::{downscale, to_color_image, to_color_image_night};
 use super::annotui::{self, ACtx};
+use super::findbar;
 use super::{App, FillMode, Tool};
 use eframe::egui::{self, Color32, CursorIcon, Key, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, Vec2};
 use pdfedit::engine::{Editor, ObjInfo, PageGeom};
@@ -248,6 +249,7 @@ impl App {
             }
         }
 
+        findbar::apply_jump(tab, ed, &sizes, layout, cover, view);
         let (rects, mut size) = compute_layout(&sizes, tab.zoom, layout, tab.page, cover);
         // cuộn liên tục: chừa chỗ trống dưới trang cuối để trang nào cũng cuộn lên đầu khung được
         if layout.is_continuous()
@@ -393,6 +395,7 @@ impl App {
                 } else if let Some((_, _, t)) = doc_thumbs.get(&i).filter(|_| rot == 0) {
                     painter.image(t.id(), r, uv, Color32::WHITE);
                 }
+                findbar::paint_hits(&painter, &tab.find, ed, i, r, tab.zoom, rot);
                 if i == tab.page && layout.is_continuous() && visible.len() > 1 {
                     painter.rect_stroke(r, 0.0, Stroke::new(1.0, Color32::from_rgb(90, 140, 220)), StrokeKind::Outside);
                 }

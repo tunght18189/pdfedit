@@ -17,6 +17,10 @@ fn check(ui: &mut egui::Ui, on: bool, text: &str, key: &str) -> bool {
 
 impl App {
     pub(super) fn handle_shortcuts(&mut self, ctx: &egui::Context) {
+        // Find (Ctrl+F, F3, Shift+F3) dùng được cả khi ô nhập đang có con trỏ
+        if self.find_shortcuts(ctx) {
+            return;
+        }
         if ctx.egui_wants_keyboard_input() {
             return;
         }
@@ -341,6 +345,16 @@ impl App {
                     }
                 }
             });
+            ui.separator();
+            if item(ui, has_doc, tr("🔍 Tìm…", "🔍 Find…"), "Ctrl+F") {
+                self.find_open();
+            }
+            if item(ui, has_doc, tr("Tìm tiếp", "Find next"), "F3") {
+                self.find_move(true);
+            }
+            if item(ui, has_doc, tr("Tìm trước", "Find previous"), "Shift+F3") {
+                self.find_move(false);
+            }
             ui.separator();
             if item(ui, has_sel, tr("Xoay đối tượng 90° ⟳", "Rotate object 90° ⟳"), "Ctrl+Shift+R") {
                 self.rotate_selected(ctx, -90.0);
