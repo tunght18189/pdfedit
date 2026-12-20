@@ -15,3 +15,6 @@ Chuyển lại model mạnh (`/model`) rồi soi `git diff` của riêng việc 
 
 ## Thứ tự gộp và ranh giới (3 WO đầu)
 WO-1 (`docs/WO-1-crash-diag.md`) → WO-3 → WO-2. Chỉ WO-1 sửa `Cargo.toml`/`main.rs`; WO-2 và WO-3 không thêm thư viện. Cả hai cùng sửa `src/ui/mod.rs` nên phải rebase lên `main` trước khi gộp.
+
+## Thứ tự gộp WO-4, WO-5, WO-6
+WO-4 (Find/Search) → WO-5 (Ribbon) → WO-6 (Ký số). WO-4 thêm mục menu và phím tắt nên phải gộp trước khi WO-5 gom lệnh vào Registry. Chỉ WO-6 được thêm thư viện vào `Cargo.toml` (sau khi người dùng duyệt `docs/sign-plan.md`). Lõi ký số (`src/sign/`) có thể bắt đầu song song với WO-5 vì không đụng giao diện; phần nối menu làm sau khi WO-5 gộp.
