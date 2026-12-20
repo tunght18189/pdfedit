@@ -12,9 +12,11 @@ use std::path::{Path, PathBuf};
 
 mod annot;
 mod ocr;
+mod search;
 mod textedit;
 pub use annot::{pretty_date, AnnotInfo, AnnotKind, AnnotSpec, AnnotStyle, NOTE_SIZE};
 pub use ocr::OCR_FONT;
+pub use search::{find_matches, normalize, normalize_query, rects_for_range, search_text, PageText, SearchHit, SearchJob, SearchOpts};
 pub use textedit::{TextAlign, TextEditInfo, TextGroup, TextOptions, TextPara, TextRun};
 
 pub type Doc = PdfDocument<'static>;
@@ -150,6 +152,8 @@ pub struct Editor {
     annots_cache: std::cell::RefCell<std::collections::HashMap<usize, (u64, Vec<AnnotInfo>)>>,
     /// đoạn văn của trang, nhớ đệm theo phiên bản trang
     paras_cache: std::cell::RefCell<std::collections::HashMap<usize, (u64, Vec<TextPara>)>>,
+    /// chữ + hộp ký tự của trang cho tìm kiếm, nhớ đệm theo phiên bản trang
+    search_cache: search::SearchCache,
 }
 
 
@@ -215,6 +219,7 @@ impl Editor {
             runs_cache: Default::default(),
             annots_cache: Default::default(),
             paras_cache: Default::default(),
+            search_cache: Default::default(),
         }
     }
 
@@ -243,6 +248,7 @@ impl Editor {
         self.runs_cache.borrow_mut().clear();
         self.annots_cache.borrow_mut().clear();
         self.paras_cache.borrow_mut().clear();
+        self.search_cache.borrow_mut().clear();
         self.dirty = true;
     }
 
