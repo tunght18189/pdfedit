@@ -30,14 +30,13 @@ impl App {
         let Ok(g) = view_geom(&doc.ed, pg, tab.view_rot) else { return };
         let (px, py) = g.to_page.apply(d.x, d.y);
         // bấm phải bên trong đối tượng đang chọn: giữ nguyên
-        if let Some(s) = &tab.sel {
-            if s.page == pg {
+        if let Some(s) = &tab.sel
+            && s.page == pg {
                 let (u, v) = s.frame.invert().apply(px, py);
                 if (0.0..=1.0).contains(&u) && (0.0..=1.0).contains(&v) {
                     return;
                 }
             }
-        }
         if super::annotui::select_at(tab, &doc.ed, pg, d, tab.zoom, tab.view_rot) {
             tab.sel = None;
             if !matches!(self.tool, Tool::Select | Tool::Pan) {
@@ -212,11 +211,10 @@ impl App {
             }
             ui.menu_button(tr("Thao tác trang", "Page operations"), |ui| {
                 if let Some(a) = super::pageops::menu_items(ui, true, self.page_clip.is_some()) {
-                    if let Some((t, _)) = cur!(self) {
-                        if !t.thumb_sel.contains(&page) {
+                    if let Some((t, _)) = cur!(self)
+                        && !t.thumb_sel.contains(&page) {
                             t.thumb_sel = [page].into();
                         }
-                    }
                     self.page_action(a);
                     ui.close();
                 }
@@ -252,11 +250,10 @@ impl App {
 
     fn paste_at_ctx(&mut self, ctx: &egui::Context) {
         // dán tại điểm vừa bấm phải
-        if let Some(p) = self.ctx_point {
-            if let Some((t, _)) = cur!(self) {
+        if let Some(p) = self.ctx_point
+            && let Some((t, _)) = cur!(self) {
                 t.hover = Some(p);
             }
-        }
         self.paste(ctx, false);
     }
 
@@ -391,8 +388,8 @@ impl App {
             });
         if apply {
             let (page, index, cx, cy, w, h, angle) = (p.page, p.index, p.cx / MM, p.cy / MM, p.w / MM, p.h / MM, p.angle);
-            if let Some((tab, doc)) = cur!(self) {
-                if let (Ok(g), Some(s)) = (doc.ed.geom(page), tab.sel.as_ref().filter(|s| s.page == page && s.index == index)) {
+            if let Some((tab, doc)) = cur!(self)
+                && let (Ok(g), Some(s)) = (doc.ed.geom(page), tab.sel.as_ref().filter(|s| s.page == page && s.index == index)) {
                     let md = s.frame.then(&g.to_disp);
                     // khung mới trong toạ độ hiển thị: ô đơn vị (v hướng lên) -> xoay theo chiều kim đồng hồ
                     let (sn, cs) = angle.to_radians().sin_cos();
@@ -406,7 +403,6 @@ impl App {
                         Err(e) => self.status = format!("{}: {e}", tr("Lỗi", "Error")),
                     }
                 }
-            }
         }
         if close {
             self.props = None;

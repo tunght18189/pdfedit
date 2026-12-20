@@ -256,8 +256,8 @@ impl App {
             for d in &docs {
                 let pane = (d.pane as usize).min(app.panes.len() - 1);
                 app.focus = pane;
-                if d.path.is_file() && app.open_tab(&d.path, true) {
-                    if let Some((t, doc)) = cur!(app) {
+                if d.path.is_file() && app.open_tab(&d.path, true)
+                    && let Some((t, doc)) = cur!(app) {
                         t.fit = d.fit;
                         if d.zoom > 0.0 {
                             t.zoom = d.zoom;
@@ -265,7 +265,6 @@ impl App {
                         let n = doc.ed.page_count();
                         t.goto(d.page, n);
                     }
-                }
             }
             let (a0, a1) = (app.settings.active, app.settings.active_right);
             if a0 < app.panes[0].tabs.len() {
@@ -831,14 +830,13 @@ impl App {
     pub(super) fn set_tool(&mut self, t: Tool) {
         self.tool = t;
         self.poly = None;
-        if t.is_region() || t == Tool::EditText || matches!(t, Tool::Annot(_)) {
-            if let Some((tab, _)) = cur!(self) {
+        if (t.is_region() || t == Tool::EditText || matches!(t, Tool::Annot(_)))
+            && let Some((tab, _)) = cur!(self) {
                 tab.sel = None;
                 if t.is_region() || t == Tool::EditText {
                     tab.asel = None;
                 }
             }
-        }
     }
 
     fn toggle_fullscreen(&mut self, ctx: &egui::Context) {
@@ -1031,8 +1029,8 @@ impl App {
         self.apply_sync();
 
         // vùng thả file trên trang: mở thành tab mới
-        if self.files_hovering {
-            if let Some(p) = self.os_pointer {
+        if self.files_hovering
+            && let Some(p) = self.os_pointer {
                 for pane in &self.panes {
                     if let Some(v) = pane.view_rect.filter(|v| v.contains(p)) {
                         let pa = ctx.layer_painter(egui::LayerId::debug());
@@ -1041,7 +1039,6 @@ impl App {
                     }
                 }
             }
-        }
 
         self.signature_window(&ctx);
         self.goto_dialog(&ctx);
@@ -1091,11 +1088,10 @@ impl App {
             self.last_drop = cur_tab.map(|id| (Instant::now(), at + added, id));
         } else {
             // thả vào khung nào thì mở ở khung đó
-            if let Some(p) = p {
-                if let Some(i) = self.panes.iter().position(|pane| pane.view_rect.map(|v| v.contains(p)).unwrap_or(false)) {
+            if let Some(p) = p
+                && let Some(i) = self.panes.iter().position(|pane| pane.view_rect.map(|v| v.contains(p)).unwrap_or(false)) {
                     self.focus = i;
                 }
-            }
             for f in dropped {
                 self.open_path_any(&f);
             }

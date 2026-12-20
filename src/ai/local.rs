@@ -206,11 +206,10 @@ fn find_llama_asset(gpu: bool) -> Result<(String, String)> {
         }
         for a in rel.get("assets").and_then(|a| a.as_array()).into_iter().flatten() {
             let name = a.get("name").and_then(|n| n.as_str()).unwrap_or("");
-            if name.starts_with("llama-") && name.ends_with(suffix) {
-                if let Some(u) = a.get("browser_download_url").and_then(|u| u.as_str()) {
+            if name.starts_with("llama-") && name.ends_with(suffix)
+                && let Some(u) = a.get("browser_download_url").and_then(|u| u.as_str()) {
                     return Ok((name.to_string(), u.to_string()));
                 }
-            }
         }
     }
     bail!("Không tìm thấy file *{suffix} trong các bản phát hành llama.cpp")
@@ -496,11 +495,10 @@ fn start_with(exe: &Path, model: &Path, mmproj: Option<&Path>, gpu: bool, cfg: &
         if let Ok(Some(st)) = child.try_wait() {
             bail!("llama-server dừng khi khởi động ({st}).\n{}", log_tail());
         }
-        if let Ok(r) = a.get(&format!("http://127.0.0.1:{port}/health")).call() {
-            if r.status().as_u16() == 200 {
+        if let Ok(r) = a.get(&format!("http://127.0.0.1:{port}/health")).call()
+            && r.status().as_u16() == 200 {
                 break;
             }
-        }
         if t0.elapsed() > Duration::from_secs(240) {
             let _ = child.kill();
             bail!("llama-server khởi động quá lâu.\n{}", log_tail());

@@ -101,11 +101,10 @@ mod imp {
     /// Bản portable bị chuyển chỗ: cập nhật đường dẫn trong liên kết đã đăng ký.
     pub fn refresh_if_moved() {
         let Some((exe, _)) = exe() else { return };
-        if let Some(cmd) = query(&format!(r"HKCU\Software\Classes\{PROGID}\shell\open\command"), None) {
-            if !cmd.to_lowercase().contains(&exe.to_lowercase()) {
+        if let Some(cmd) = query(&format!(r"HKCU\Software\Classes\{PROGID}\shell\open\command"), None)
+            && !cmd.to_lowercase().contains(&exe.to_lowercase()) {
                 register();
             }
-        }
     }
 
     pub fn open_default_apps() {

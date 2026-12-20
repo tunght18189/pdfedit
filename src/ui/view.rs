@@ -205,12 +205,11 @@ impl App {
         }
 
         // --- zoom tự động theo chế độ vừa trang / vừa chiều rộng
-        if let Some(z) = fit_zoom(&sizes, layout, tab.page, view.size(), tab.fit, cover) {
-            if (z - tab.zoom).abs() > 1e-3 {
+        if let Some(z) = fit_zoom(&sizes, layout, tab.page, view.size(), tab.fit, cover)
+            && (z - tab.zoom).abs() > 1e-3 {
                 tab.zoom = z;
                 tab.last_zoom_change = Instant::now();
             }
-        }
 
         // --- Ctrl + lăn chuột: zoom quanh con trỏ
         let hover_screen = ctx.input(|i| i.pointer.hover_pos()).filter(|p| view.contains(*p));
@@ -219,8 +218,8 @@ impl App {
         let center_off = |size: Vec2| {
             Vec2::new(((view.width() - size.x) / 2.0).max(0.0), ((view.height() - size.y) / 2.0).max(0.0))
         };
-        if let Some(hp) = hover_screen {
-            if (zd - 1.0).abs() > 1e-4 {
+        if let Some(hp) = hover_screen
+            && (zd - 1.0).abs() > 1e-4 {
                 let origin = view.min + center_off(size0) - tab.scroll;
                 let d = hp - origin;
                 let z0 = tab.zoom;
@@ -233,7 +232,6 @@ impl App {
                 tab.scroll = (tab.scroll + d1 - d) + (center_off(size0) - center_off(size1));
                 tab.scroll_set = true;
             }
-        }
         let _ = rects0;
 
         // --- đến trang được yêu cầu
@@ -252,11 +250,10 @@ impl App {
 
         let (rects, mut size) = compute_layout(&sizes, tab.zoom, layout, tab.page, cover);
         // cuộn liên tục: chừa chỗ trống dưới trang cuối để trang nào cũng cuộn lên đầu khung được
-        if layout.is_continuous() {
-            if let Some(last) = rects.iter().rev().flatten().next() {
+        if layout.is_continuous()
+            && let Some(last) = rects.iter().rev().flatten().next() {
                 size.y += (view.height() - last.height() - 2.0 * MARGIN).max(0.0);
             }
-        }
         let max_scroll = (size - view.size()).max(Vec2::ZERO);
 
         // --- lật trang bằng lăn chuột ở chế độ không cuộn liên tục
@@ -371,12 +368,11 @@ impl App {
                 } else if need {
                     ctx.request_repaint();
                 }
-                if let Some(t) = tab.tex.get_mut(&i) {
-                    if t.night != night {
+                if let Some(t) = tab.tex.get_mut(&i)
+                    && t.night != night {
                         t.tex = ctx.load_texture(format!("p{}_{}", tab.id, i), to_color_image_night(&t.img, night), egui::TextureOptions::LINEAR);
                         t.night = night;
                     }
-                }
             }
             if !settled {
                 ctx.request_repaint_after(std::time::Duration::from_millis(160));
@@ -434,11 +430,10 @@ impl App {
             if resp.secondary_clicked() {
                 placing = None;
             }
-            if resp.clicked() {
-                if let (Some((pg, d)), Some((img, _))) = (hover, placing.take()) {
+            if resp.clicked()
+                && let (Some((pg, d)), Some((img, _))) = (hover, placing.take()) {
                     self.place_image_at(ctx, img, pg, d);
                 }
-            }
             if placing.is_some() {
                 self.placing = placing;
             }
@@ -448,11 +443,10 @@ impl App {
         // ====================================================== sửa chữ: đổi công cụ / trang bị xoá -> ghi ô đang mở
         if self.text_edit.as_ref().map(|st| st.tab_id == tab.id && (tool_now != Tool::EditText || st.page >= n)).unwrap_or(false) {
             let Some(st) = self.text_edit.take() else { return };
-            if st.page < n {
-                if let Some(m) = st.commit(ed, tab) {
+            if st.page < n
+                && let Some(m) = st.commit(ed, tab) {
                     self.status = m;
                 }
-            }
         }
 
         // ====================================================== chuột
@@ -600,8 +594,8 @@ impl App {
             }
             annotui::dragged(tab, &screen_rects, zoom, cur_s, annot_kind, shift);
             // tự cuộn khi kéo sát mép
-            if let Some(p) = cur_s {
-                if !matches!(tab.drag, Drag::Pan | Drag::None) {
+            if let Some(p) = cur_s
+                && !matches!(tab.drag, Drag::Pan | Drag::None) {
                     let mut d = Vec2::ZERO;
                     if p.y > view.bottom() - 20.0 { d.y = 12.0 } else if p.y < view.top() + 20.0 { d.y = -12.0 }
                     if p.x > view.right() - 20.0 { d.x = 12.0 } else if p.x < view.left() + 20.0 { d.x = -12.0 }
@@ -611,7 +605,6 @@ impl App {
                         ctx.request_repaint();
                     }
                 }
-            }
         }
 
         let mut region_op: Option<(usize, Region)> = None;
@@ -699,8 +692,8 @@ impl App {
                         self.status = m;
                     }
                 }
-                if let Some((pg, d)) = tab.hover {
-                    if let Ok(g) = view_geom(ed, pg, rot) {
+                if let Some((pg, d)) = tab.hover
+                    && let Ok(g) = view_geom(ed, pg, rot) {
                         let (px, py) = g.to_page.apply(d.x, d.y);
                         let st = super::textool::TextEditState::start(ed, tab.id, pg, px, py, self.text_fit, !alt);
                         self.status = match &st.group {
@@ -710,43 +703,39 @@ impl App {
                         .into();
                         self.text_edit = Some(st);
                     }
-                }
             } else if !mine {
                 super::textool::set_alt(alt);
-                if let (Some((pg, d)), false) = (tab.hover, tab.drag.is_object()) {
-                    if let Some(r) = screen_rects.get(pg).copied().flatten() {
+                if let (Some((pg, d)), false) = (tab.hover, tab.drag.is_object())
+                    && let Some(r) = screen_rects.get(pg).copied().flatten() {
                         super::textool::hover_highlight(&painter, ed, rot, pg, d, r, zoom);
                     }
-                }
             }
         }
         let mut open_ocr = false;
         let mut ai_task = None;
-        if let Some(st) = self.text_edit.as_mut().filter(|s| s.tab_id == tab.id) {
-            match screen_rects.get(st.page).copied().flatten().filter(|r| r.intersects(view)) {
-                Some(r) => match {
-                    st.ai_on = self.settings.ai.provider != pdfedit::ai::Provider::Off;
-                    st.ui(ctx, ed, rot, r, zoom)
-                } {
-                    super::textool::Outcome::Commit => {
-                        self.text_fit = st.fit;
-                        let Some(st) = self.text_edit.take() else { return };
-                        if let Some(m) = st.commit(ed, tab) {
-                            self.status = m;
-                        }
+        if let Some(st) = self.text_edit.as_mut().filter(|s| s.tab_id == tab.id)
+            && let Some(r) = screen_rects.get(st.page).copied().flatten().filter(|r| r.intersects(view))
+        {
+            st.ai_on = self.settings.ai.provider != pdfedit::ai::Provider::Off;
+            let outcome = st.ui(ctx, ed, rot, r, zoom);
+            match outcome {
+                super::textool::Outcome::Commit => {
+                    self.text_fit = st.fit;
+                    let Some(st) = self.text_edit.take() else { return };
+                    if let Some(m) = st.commit(ed, tab) {
+                        self.status = m;
                     }
-                    super::textool::Outcome::Cancel => {
-                        self.text_edit = None;
-                        self.status = tr("Đã huỷ sửa chữ.", "Text edit cancelled.").into();
-                    }
-                    super::textool::Outcome::Ocr => {
-                        self.text_edit = None;
-                        open_ocr = true;
-                    }
-                    super::textool::Outcome::Ai(t) => ai_task = Some(t),
-                    super::textool::Outcome::None => {}
-                },
-                None => {}
+                }
+                super::textool::Outcome::Cancel => {
+                    self.text_edit = None;
+                    self.status = tr("Đã huỷ sửa chữ.", "Text edit cancelled.").into();
+                }
+                super::textool::Outcome::Ocr => {
+                    self.text_edit = None;
+                    open_ocr = true;
+                }
+                super::textool::Outcome::Ai(t) => ai_task = Some(t),
+                super::textool::Outcome::None => {}
             }
         }
 
@@ -762,8 +751,8 @@ impl App {
             let a = ACtx { edit: &mut self.annot_edit, poly: &mut self.poly, styles: &self.settings.annot_styles, author: &self.settings.author, status: &mut self.status };
             annotui::paint(ctx, &painter, tab, ed, &a, &screen_rects, zoom, rot, annot_kind, hover_screen, shift);
         }
-        if let Some(e) = self.annot_edit.as_mut().filter(|e| e.tab_id == tab.id) {
-            if let Some(pr) = screen_rects.get(e.page).copied().flatten().filter(|r| r.intersects(view)) {
+        if let Some(e) = self.annot_edit.as_mut().filter(|e| e.tab_id == tab.id)
+            && let Some(pr) = screen_rects.get(e.page).copied().flatten().filter(|r| r.intersects(view)) {
                 match annotui::edit_ui(ctx, ed, e, pr, zoom, rot) {
                     annotui::Outcome::Commit => {
                         let Some(e) = self.annot_edit.take() else { return };
@@ -773,7 +762,6 @@ impl App {
                     annotui::Outcome::None => {}
                 }
             }
-        }
 
         // ====================================================== vẽ lớp phủ
         match &tab.drag {
@@ -856,19 +844,17 @@ impl App {
                 }
             }
         }
-        if rulers {
-            if let Some(pr) = screen_rects.get(tab.page).copied().flatten() {
+        if rulers
+            && let Some(pr) = screen_rects.get(tab.page).copied().flatten() {
                 draw_rulers(&painter, view, pr, mm, hover_screen);
             }
-        }
-        if crosshair {
-            if let Some(h) = hover_screen {
+        if crosshair
+            && let Some(h) = hover_screen {
                 let st = Stroke::new(1.0, Color32::from_rgb(230, 60, 60));
                 painter.line_segment([egui::pos2(view.left(), h.y), egui::pos2(view.right(), h.y)], st);
                 painter.line_segment([egui::pos2(h.x, view.top()), egui::pos2(h.x, view.bottom())], st);
                 ctx.set_cursor_icon(CursorIcon::None);
             }
-        }
 
         if let Some((page, region)) = region_op {
             self.do_region(page, region);

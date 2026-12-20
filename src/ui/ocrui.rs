@@ -222,11 +222,10 @@ impl App {
         if open_ai {
             self.ai.settings_open = true;
         }
-        if cancel {
-            if let Some(j) = &self.ocr.job {
+        if cancel
+            && let Some(j) = &self.ocr.job {
                 j.cancel.store(true, Ordering::Relaxed);
             }
-        }
         if start {
             let pages = match self.ocr.scope {
                 Scope::Current => vec![cur_page],
@@ -262,8 +261,8 @@ impl App {
                 }
                 let mut r = ocr::recognize(&engine, &img, &lang);
                 let mut note: AiNote = (0, None);
-                if let (Some(cfg), Ok(res)) = (&ai_cfg, r.as_mut()) {
-                    if !res.lines.is_empty() {
+                if let (Some(cfg), Ok(res)) = (&ai_cfg, r.as_mut())
+                    && !res.lines.is_empty() {
                         if let Some(e) = &ai_dead {
                             note.1 = Some(e.clone());
                         } else {
@@ -287,7 +286,6 @@ impl App {
                             }
                         }
                     }
-                }
                 if wtx.send((page, r, note)).is_err() {
                     break;
                 }
@@ -346,11 +344,10 @@ impl App {
                 continue;
             }
             job.ai_fixed += note.0;
-            if let Some(e) = note.1 {
-                if !job.ai_errors.contains(&e) {
+            if let Some(e) = note.1
+                && !job.ai_errors.contains(&e) {
                     job.ai_errors.push(e);
                 }
-            }
             match r.and_then(|res| doc.ed.apply_ocr(page, &res, job.replace)) {
                 Ok(n) => job.lines += n,
                 Err(e) => job.errors.push(format!("{} {}: {e}", tr("trang", "page"), page + 1)),

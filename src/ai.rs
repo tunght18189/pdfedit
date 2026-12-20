@@ -276,8 +276,8 @@ pub fn chat(ep: &Endpoint, msgs: &[Msg], opt: &ChatOpts, on_delta: &mut dyn FnMu
         let line = line.trim();
         let Some(data) = line.strip_prefix("data:") else {
             // trả về JSON thường (không stream)
-            if line.starts_with('{') {
-                if let Ok(v) = serde_json::from_str::<Value>(line) {
+            if line.starts_with('{')
+                && let Ok(v) = serde_json::from_str::<Value>(line) {
                     if let Some(t) = v.pointer("/choices/0/message/content").and_then(|c| c.as_str()) {
                         let t = filter.push(t);
                         full.push_str(&t);
@@ -286,7 +286,6 @@ pub fn chat(ep: &Endpoint, msgs: &[Msg], opt: &ChatOpts, on_delta: &mut dyn FnMu
                         return Err(server_error(500, line));
                     }
                 }
-            }
             continue;
         };
         let data = data.trim();

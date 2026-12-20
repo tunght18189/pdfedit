@@ -71,7 +71,7 @@ pub fn send_to_running(files: &[PathBuf]) -> bool {
         msg.push_str(&abs.to_string_lossy());
         msg.push('\n');
     }
-    msg.push_str("\n");
+    msg.push('\n');
     if s.write_all(msg.as_bytes()).is_err() {
         return false;
     }
@@ -84,12 +84,11 @@ pub fn send_to_running(files: &[PathBuf]) -> bool {
     if status == OK {
         return true;
     }
-    if let Some(pid) = pid.filter(|&p| p != std::process::id()) {
-        if status == CLOSING {
+    if let Some(pid) = pid.filter(|&p| p != std::process::id())
+        && status == CLOSING {
             kill_process(pid);
             wait_port_free(3000);
         }
-    }
     false
 }
 

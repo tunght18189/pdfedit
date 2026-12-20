@@ -27,7 +27,7 @@ impl Editor {
     pub fn page_text(&self, page: usize) -> String {
         let Ok(p) = self.doc.pages().get(page as i32) else { return String::new() };
         let Ok(t) = p.text() else { return String::new() };
-        t.all().replace('\r', "").replace('\u{2}', "")
+        t.all().replace(['\r', '\u{2}'], "")
     }
 
     /// Trang có lớp chữ OCR (chữ ẩn) chưa.

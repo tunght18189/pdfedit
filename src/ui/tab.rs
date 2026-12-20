@@ -287,7 +287,7 @@ pub fn rot_affine(rot: u8, w: f32, h: f32) -> Affine {
 /// Hình học trang theo khung xem (đã tính "xoay khi xem").
 pub fn view_geom(ed: &Editor, page: usize, rot: u8) -> anyhow::Result<PageGeom> {
     let g = ed.geom(page)?;
-    if rot % 4 == 0 {
+    if rot.is_multiple_of(4) {
         return Ok(g);
     }
     let r = rot_affine(rot, g.disp_w, g.disp_h);

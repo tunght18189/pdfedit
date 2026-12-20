@@ -221,9 +221,7 @@ impl TextEditState {
                         }
                         if ctx.input(|i| i.key_pressed(Key::Escape)) {
                             out = Outcome::Cancel;
-                        } else if multi && ctx.input(|i| i.key_pressed(Key::Enter) && i.modifiers.command) {
-                            out = Outcome::Commit;
-                        } else if !multi && resp.lost_focus() && ctx.input(|i| i.key_pressed(Key::Enter)) {
+                        } else if (multi && ctx.input(|i| i.key_pressed(Key::Enter) && i.modifiers.command)) || (!multi && resp.lost_focus() && ctx.input(|i| i.key_pressed(Key::Enter))) {
                             out = Outcome::Commit;
                         }
                     });

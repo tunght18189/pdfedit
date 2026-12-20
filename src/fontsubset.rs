@@ -124,7 +124,7 @@ pub fn subset(data: &[u8], chars: &BTreeSet<char>) -> Option<Vec<u8>> {
                 }
             }
         }
-        while nglyf.len() % 4 != 0 {
+        while !nglyf.len().is_multiple_of(4) {
             nglyf.push(0);
         }
     }

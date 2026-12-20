@@ -387,8 +387,8 @@ impl App {
                 self.status = tr("Đã bỏ liên kết file PDF với PdfEdit.", "PDF file association removed.").into();
                 ui.close();
             }
-            if ui.add_enabled(has_doc, egui::Button::new(tr("🖼 Chèn ảnh vào trang...", "🖼 Insert image on page..."))).clicked() {
-                if let Some(p) = rfd::FileDialog::new().add_filter(tr("Ảnh", "Images"), &OPEN_EXT[1..]).pick_file() {
+            if ui.add_enabled(has_doc, egui::Button::new(tr("🖼 Chèn ảnh vào trang...", "🖼 Insert image on page..."))).clicked()
+                && let Some(p) = rfd::FileDialog::new().add_filter(tr("Ảnh", "Images"), &OPEN_EXT[1..]).pick_file() {
                     match image::open(&p) {
                         Ok(img) => {
                             self.placing = Some((img.to_rgba8(), None));
@@ -397,7 +397,6 @@ impl App {
                         Err(e) => self.status = format!("{}: {e}", tr("Lỗi", "Error")),
                     }
                 }
-            }
         });
         ui.menu_button("✨ AI", |ui| self.ai_menu(ui));
         ui.menu_button(tr("Cửa sổ", "Window"), |ui| self.window_menu(ui));
@@ -631,11 +630,10 @@ impl App {
                 };
             }
         }
-        if cfg!(windows) && install::is_installed() && ui.button(tr("Gỡ cài đặt...", "Uninstall...")).clicked() {
-            if let Some(exe) = install::installed_exe() {
+        if cfg!(windows) && install::is_installed() && ui.button(tr("Gỡ cài đặt...", "Uninstall...")).clicked()
+            && let Some(exe) = install::installed_exe() {
                 let _ = std::process::Command::new(exe).arg("--uninstall").spawn();
             }
-        }
         ui.separator();
         ui.checkbox(&mut self.settings.single_instance, tr("Mở file vào tab của cửa sổ đang chạy", "Open files in tabs of the running window"));
         ui.separator();
