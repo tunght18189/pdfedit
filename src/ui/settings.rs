@@ -92,6 +92,20 @@ pub fn plan_restore(
     (kept, new_active)
 }
 
+/// Số file tối đa nhớ trang / zoom sau khi đã đóng tab.
+pub const MAX_FILE_VIEWS: usize = 200;
+
+/// Ghi nhớ trạng thái xem của một file: file mới nhất đứng đầu, mỗi đường dẫn một mục, giữ tối đa `cap` mục.
+pub fn remember_view(list: &mut Vec<SessionDoc>, v: SessionDoc, cap: usize) {
+    list.retain(|x| x.path != v.path);
+    list.insert(0, v);
+    list.truncate(cap);
+}
+
+pub fn find_view<'a>(list: &'a [SessionDoc], path: &Path) -> Option<&'a SessionDoc> {
+    list.iter().find(|x| x.path == path)
+}
+
 fn half() -> f32 {
     0.5
 }
@@ -148,6 +162,9 @@ pub struct Settings {
     pub single_instance: bool,
     #[serde(default)]
     pub session: Vec<SessionDoc>,
+    /// trang / zoom của các file đã đóng tab (mới nhất trước), để mở lại đúng chỗ
+    #[serde(default)]
+    pub file_views: Vec<SessionDoc>,
     #[serde(default)]
     pub active: usize,
     /// tab đang mở ở khung thứ hai
@@ -336,6 +353,26 @@ mod tests {
         assert!(Settings::default().tabs_multiline);
         let s: Settings = serde_json::from_str(r#"{"tabs_multiline":false}"#).expect("đọc json");
         assert!(!s.tabs_multiline);
+    }
+
+    #[test]
+    fn remember_view_dedupes_and_caps() {
+        let mut l = vec![];
+        remember_view(&mut l, sd("a", 1, 0), 3);
+        remember_view(&mut l, sd("b", 2, 0), 3);
+        remember_view(&mut l, sd("a", 9, 0), 3);
+        assert_eq!(names(&l), ["a", "b"]);
+        assert_eq!(find_view(&l, Path::new("a")).map(|v| v.page), Some(9));
+        remember_view(&mut l, sd("c", 0, 0), 3);
+        remember_view(&mut l, sd("d", 0, 0), 3);
+        assert_eq!(names(&l), ["d", "c", "a"]);
+        assert!(find_view(&l, Path::new("b")).is_none());
+    }
+
+    #[test]
+    fn file_views_missing_in_old_json() {
+        let s: Settings = serde_json::from_str("{}").expect("đọc json");
+        assert!(s.file_views.is_empty());
     }
 
     #[test]
