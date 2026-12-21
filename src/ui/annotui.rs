@@ -1008,7 +1008,7 @@ fn style_controls(ui: &mut egui::Ui, kind: AnnotKind, st: &mut AnnotStyle) -> bo
 
 impl App {
     /// Đang dùng công cụ Hộp chữ với kiểu Typewriter (không viền, không nền)?
-    fn is_typewriter_tool(&self) -> bool {
+    pub(super) fn is_typewriter_tool(&self) -> bool {
         self.tool == Tool::Annot(AnnotKind::TextBox) && is_typewriter(&style_for(&self.settings.annot_styles, AnnotKind::TextBox))
     }
 
@@ -1023,61 +1023,85 @@ impl App {
         self.set_tool(Tool::Annot(AnnotKind::TextBox));
     }
 
-    /// Thanh công cụ chú thích (hàng thứ hai): các công cụ và thuộc tính.
-    pub(super) fn annot_bar(&mut self, ui: &mut egui::Ui) {
+    /// Nút công cụ chú thích (icon vector), dùng chung Ribbon và thanh Comment:
+    /// trạng thái sáng và hành vi bấm lấy từ Registry (`comment_tool_on`, `click_comment_tool`).
+    fn annot_tool_buttons(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        let has_doc = self.has_doc();
+        let ids = AnnotKind::ALL.iter().map(|k| super::commands::annot_cmd(*k)).chain(["comment.typewriter"]);
+        for id in ids {
+            let Some(icon) = super::icons::for_command(id) else { continue };
+            let on = super::commands::comment_tool_on(self, id).unwrap_or(false);
+            let mut tip = super::commands::find(id).map(|c| match c.keys.first() {
+                Some(k) => format!("{} ({})", c.label(), k.text()),
+                None => c.label().to_string(),
+            }).unwrap_or_default();
+            if id == "comment.typewriter" {
+                tip.push_str(tr(
+                    "\nBấm vào trang rồi gõ ngay: chữ không viền, ô tự giãn theo chữ. Bấm ra ngoài hoặc Esc để xong.",
+                    "\nClick the page and type: borderless text, the box grows with it. Click outside or press Esc to finish.",
+                ));
+            }
+            if super::icons::icon_button(ui, icon, on, has_doc, 18.0).on_hover_text(tip).clicked() {
+                self.click_comment_tool(ctx, id);
+            }
+        }
+    }
+
+    /// Thuộc tính của chú thích đang chọn, hoặc kiểu mặc định của công cụ đang dùng.
+    fn annot_style_section(&mut self, ui: &mut egui::Ui) {
+        // chú thích đang chọn (của PdfEdit) hoặc kiểu mặc định của công cụ đang dùng
+        let sel = cur_ref!(self).and_then(|(t, _)| t.asel.as_ref().map(|s| (s.page, s.index, s.info.spec.clone(), s.info.subtype.clone())));
+        match (sel, self.tool) {
+            (Some((page, index, Some(spec), _)), tool) => {
+                let mut st = spec.style.clone();
+                ui.label(egui::RichText::new(kind_name(spec.kind)).italics());
+                if style_controls(ui, spec.kind, &mut st) {
+                    let mut ns = spec.clone();
+                    ns.style = st.clone();
+                    self.pending_style = Some((page, index, ns));
+                    // vẽ tiếp bằng cùng công cụ: dùng kiểu mới làm mặc định
+                    if tool == Tool::Annot(spec.kind) {
+                        self.settings.annot_styles.insert(spec.kind, st);
+                    }
+                }
+            }
+            (Some((_, _, None, subtype)), _) => {
+                ui.label(egui::RichText::new(format!("{subtype}: {}", tr("chú thích từ phần mềm khác – kéo để di chuyển, Del để xoá, bấm đúp để sửa nội dung", "comment from another app – drag to move, Del to delete, double-click to edit its text"))).weak());
+            }
+            (None, Tool::Annot(k)) => {
+                let mut st = style_for(&self.settings.annot_styles, k);
+                if style_controls(ui, k, &mut st) {
+                    self.settings.annot_styles.insert(k, st);
+                }
+                if k.is_vertex() {
+                    ui.separator();
+                    ui.label(egui::RichText::new(tr("bấm từng đỉnh, bấm đúp / Enter để xong", "click vertices, double-click / Enter to finish")).weak());
+                }
+            }
+            _ => {
+                ui.label(egui::RichText::new(tr("Chọn công cụ, hoặc bấm vào chú thích để đổi màu / nét.", "Pick a tool, or click a comment to change its colour / width.")).weak());
+            }
+        }
+    }
+
+    /// Thanh công cụ chú thích ngang (Menu cổ điển): các công cụ và thuộc tính.
+    pub(super) fn annot_bar(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         ui.horizontal_wrapped(|ui| {
             ui.label(egui::RichText::new(tr("Chú thích:", "Comment:")).strong());
-            let tw_tool = self.is_typewriter_tool();
-            for k in AnnotKind::ALL {
-                // nút "Hộp chữ" chỉ sáng khi kiểu hiện tại KHÔNG phải Typewriter (nút Máy chữ sáng thay)
-                let on = self.tool == Tool::Annot(k) && !(k == AnnotKind::TextBox && tw_tool);
-                let label = kind_label(k);
-                let short = label.split(' ').next().unwrap_or(label);
-                if ui.add(egui::Button::selectable(on, short)).on_hover_text(label).clicked() {
-                    if k == AnnotKind::TextBox && tw_tool {
-                        // từ Máy chữ quay lại hộp chữ có viền
-                        self.settings.annot_styles.insert(k, k.default_style());
-                    }
-                    self.set_tool(if on { Tool::Select } else { Tool::Annot(k) });
-                }
-            }
-            if ui.add(egui::Button::selectable(tw_tool, tr("⌨ Máy chữ", "⌨ Typewriter"))).on_hover_text(tr("Bấm vào trang rồi gõ ngay: chữ không viền, ô tự giãn theo chữ. Bấm ra ngoài hoặc Esc để xong.", "Click the page and type: borderless text, the box grows with it. Click outside or press Esc to finish.")).clicked() {
-                self.toggle_typewriter();
-            }
+            self.annot_tool_buttons(ui, ctx);
             ui.separator();
-            // chú thích đang chọn (của PdfEdit) hoặc kiểu mặc định của công cụ đang dùng
-            let sel = cur_ref!(self).and_then(|(t, _)| t.asel.as_ref().map(|s| (s.page, s.index, s.info.spec.clone(), s.info.subtype.clone())));
-            match (sel, self.tool) {
-                (Some((page, index, Some(spec), _)), tool) => {
-                    let mut st = spec.style.clone();
-                    ui.label(egui::RichText::new(kind_name(spec.kind)).italics());
-                    if style_controls(ui, spec.kind, &mut st) {
-                        let mut ns = spec.clone();
-                        ns.style = st.clone();
-                        self.pending_style = Some((page, index, ns));
-                        // vẽ tiếp bằng cùng công cụ: dùng kiểu mới làm mặc định
-                        if tool == Tool::Annot(spec.kind) {
-                            self.settings.annot_styles.insert(spec.kind, st);
-                        }
-                    }
-                }
-                (Some((_, _, None, subtype)), _) => {
-                    ui.label(egui::RichText::new(format!("{subtype}: {}", tr("chú thích từ phần mềm khác – kéo để di chuyển, Del để xoá, bấm đúp để sửa nội dung", "comment from another app – drag to move, Del to delete, double-click to edit its text"))).weak());
-                }
-                (None, Tool::Annot(k)) => {
-                    let mut st = style_for(&self.settings.annot_styles, k);
-                    if style_controls(ui, k, &mut st) {
-                        self.settings.annot_styles.insert(k, st);
-                    }
-                    if k.is_vertex() {
-                        ui.separator();
-                        ui.label(egui::RichText::new(tr("bấm từng đỉnh, bấm đúp / Enter để xong", "click vertices, double-click / Enter to finish")).weak());
-                    }
-                }
-                _ => {
-                    ui.label(egui::RichText::new(tr("Chọn công cụ, hoặc bấm vào chú thích để đổi màu / nét.", "Pick a tool, or click a comment to change its colour / width.")).weak());
-                }
-            }
+            self.annot_style_section(ui);
+        });
+    }
+
+    /// Thanh chú thích dọc bên phải (chế độ Ribbon, kiểu Bluebeam Revu).
+    pub(super) fn annot_side(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        egui::ScrollArea::vertical().id_salt("annot_side").show(ui, |ui| {
+            ui.strong(tr("Chú thích", "Comment"));
+            ui.horizontal_wrapped(|ui| self.annot_tool_buttons(ui, ctx));
+            ui.separator();
+            ui.strong(tr("Thuộc tính", "Properties"));
+            ui.horizontal_wrapped(|ui| self.annot_style_section(ui));
         });
     }
 

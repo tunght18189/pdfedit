@@ -257,7 +257,7 @@ impl App {
         self.paste(ctx, false);
     }
 
-    fn reorder_selected(&mut self, ctx: &egui::Context, o: ZOrder) {
+    pub(super) fn reorder_selected(&mut self, ctx: &egui::Context, o: ZOrder) {
         let Some((tab, doc)) = cur!(self) else { return };
         let Some((pg, idx)) = tab.sel.as_ref().map(|s| (s.page, s.index)) else { return };
         match doc.ed.reorder_object(pg, idx, o) {
@@ -266,7 +266,7 @@ impl App {
         }
     }
 
-    fn flip_selected(&mut self, ctx: &egui::Context, horizontal: bool) {
+    pub(super) fn flip_selected(&mut self, ctx: &egui::Context, horizontal: bool) {
         let Some((tab, doc)) = cur!(self) else { return };
         let Some((pg, idx)) = tab.sel.as_ref().map(|s| (s.page, s.index)) else { return };
         match doc.ed.flip_object(pg, idx, horizontal) {
@@ -285,7 +285,7 @@ impl App {
         }
     }
 
-    fn flatten_page(&mut self, page: usize) {
+    pub(super) fn flatten_page(&mut self, page: usize) {
         let Some((tab, doc)) = cur!(self) else { return };
         tab.sel = None;
         let r = doc.ed.flatten_page(page);
@@ -341,7 +341,7 @@ impl App {
         }
     }
 
-    fn open_props(&mut self) {
+    pub(super) fn open_props(&mut self) {
         let Some((tab, doc)) = cur_ref!(self) else { return };
         let Some(s) = &tab.sel else { return };
         let Ok(g) = doc.ed.geom(s.page) else { return };

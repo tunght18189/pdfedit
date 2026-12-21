@@ -1,6 +1,6 @@
-# WO-5 Giai đoạn A: kiểm kê lệnh và sơ đồ Ribbon (CHỜ DUYỆT)
+# WO-5: kiểm kê lệnh và sơ đồ Ribbon
 
-Trạng thái: Giai đoạn A xong, DỪNG để người dùng duyệt/sửa mục 3. Chưa làm Giai đoạn B.
+Trạng thái: Giai đoạn A đã duyệt (mục 3 đã trả lời); Giai đoạn B đã làm, xem mục 4. Mục 1.2 là bảng lúc kiểm kê; nhóm AI và Đối tượng đã được nối vào Registry ở B.
 
 Nguồn lệnh thật: `src/ui/commands.rs` (`COMMANDS`). Bảng dưới là bản đọc được của Registry cộng với các lệnh chưa vào Registry.
 
@@ -207,3 +207,15 @@ Hiện CHƯA có lệnh nào (chữ ký số là WO-6). Đề xuất: không v�
 4. Có chấp nhận khớp phím CHẶT (xem mục 1.3) không?
 
 Việc kiểm tay (cần chạy app): mở từng menu, so từng lệnh ở 1.1; chưa có số liệu nào về DPI cao hay Ribbon vì B chưa làm.
+
+## 4. Giai đoạn B: những gì đã làm
+
+- **Quyết định đã duyệt:** giữ 6 tab Home, Comment, Edit, Pages, View, AI; không vẽ tab Protect (để WO-6); khớp phím chặt.
+- **Bố cục nhóm** (`src/ui/ribbon.rs`): lệnh chính là nút dọc lớn (icon 26px, nhãn ngắn 1–2 từ ở dưới); lệnh phụ xếp cột tối đa 3 hàng (icon 15px + nhãn rất ngắn). Tooltip có nhãn đầy đủ của Registry và phím tắt. Mỗi nhóm rộng đúng bằng nội dung; cửa sổ hẹp thì nút nhỏ chỉ còn icon, hẹp hơn nữa thì cuộn ngang.
+- **Icon** (`src/ui/icons.rs`): vẽ vector bằng `egui::Painter` (hình nền + huy hiệu nhỏ), không dùng font hay ảnh; mọi lệnh trong Registry đều có icon. Ký hiệu còn lại trong menu cổ điển dùng Segoe UI Symbol làm font dự phòng.
+- **Ghim / thu gọn:** nút "▲ Thu gọn" / "● Ghim" hoặc bấm đúp tên tab. Khi thu gọn: bấm tên tab để xổ tạm; bấm lại tên tab, bấm ra ngoài hoặc chạy xong một lệnh thì ẩn.
+- **Góc phải:** Tuỳ chọn (liên kết file PDF, mở lại file khi khởi động, thanh tab nhiều dòng, tác giả, công tắc giao diện, Thoát), Cửa sổ, Trợ giúp, ngôn ngữ.
+- **Thanh công cụ cũ** tự ẩn ở chế độ Ribbon; nút "Thanh công cụ" trên tab View xám khi đang ở Ribbon. "Nền khi xoá" chuyển lên tab Edit, nhóm Nội dung PDF.
+- **Thanh Comment:** ở chế độ Ribbon là panel dọc bên phải (công cụ + thuộc tính màu/nét/font/độ mờ), bật/tắt bằng nút "Thanh vẽ" trên tab Comment; ở Menu cổ điển vẫn là thanh ngang. Trạng thái sáng và hành vi bấm của công cụ chú thích (gồm Máy chữ / Hộp chữ) dùng chung một chỗ trong `commands.rs` cho cả Ribbon và thanh Comment.
+- **Tuỳ chọn giao diện** (`settings.rs`, `#[serde(default)]`): `ribbon` (mặc định bật), `ribbon_pinned`, `ribbon_tab`. Đổi ở menu Tuỳ chọn (Ribbon) hoặc menu Trợ giúp (Menu cổ điển).
+- **Lỗi đã biết, ngoài phạm vi WO-5:** trên trang có `/Rotate`, chữ Typewriter/Hộp chữ bị xoay 90° sau khi gõ xong; nguyên nhân ở `create_textbox` (`src/engine/annot.rs`), sẽ sửa riêng.

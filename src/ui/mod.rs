@@ -38,11 +38,13 @@ mod commands;
 pub mod assoc;
 mod ctxmenu;
 mod findbar;
+mod icons;
 pub mod i18n;
 pub mod instance;
 mod menus;
 mod ocrui;
 mod pageops;
+mod ribbon;
 mod panes;
 pub mod settings;
 mod sigtool;
@@ -205,6 +207,7 @@ impl App {
         let settings = Settings::load();
         let win0 = settings.window;
         i18n::set_english(settings.english);
+        icons::install_symbol_fallback(ctx);
         let (pdfium, error) = match init_pdfium() {
             Ok(p) => (Some(p), None),
             Err(e) => (None, Some(e.to_string())),
@@ -1146,13 +1149,22 @@ impl App {
         self.find_tick(&ctx);
 
         egui::Panel::top("menu").show(ui, |ui| {
-            egui::MenuBar::new().ui(ui, |ui| self.menu_bar(ui, &ctx));
+            if self.settings.ribbon {
+                self.ribbon_ui(ui, &ctx);
+            } else {
+                egui::MenuBar::new().ui(ui, |ui| self.menu_bar(ui, &ctx));
+            }
         });
-        if self.settings.show_toolbar && !self.fullscreen {
+        if self.settings.show_toolbar && !self.settings.ribbon && !self.fullscreen {
             egui::Panel::top("toolbar").show(ui, |ui| self.toolbar(ui, &ctx));
         }
         if self.settings.show_annot_bar && !self.fullscreen {
-            egui::Panel::top("annotbar").show(ui, |ui| self.annot_bar(ui));
+            if self.settings.ribbon {
+                // chế độ Ribbon: thanh chú thích dọc bên phải, không tốn chiều cao
+                egui::Panel::right("annotside").resizable(true).default_size(230.0).show(ui, |ui| self.annot_side(ui, &ctx));
+            } else {
+                egui::Panel::top("annotbar").show(ui, |ui| self.annot_bar(ui, &ctx));
+            }
         }
         self.apply_pending_style(&ctx);
         egui::Panel::bottom("status").show(ui, |ui| self.status_bar(ui));

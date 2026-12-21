@@ -202,6 +202,15 @@ pub struct Settings {
     pub side_comments: bool,
     #[serde(default = "yes")]
     pub show_annot_bar: bool,
+    /// giao diện: true = Ribbon, false = menu cổ điển
+    #[serde(default = "yes")]
+    pub ribbon: bool,
+    /// Ribbon luôn mở (ghim); tắt thì chỉ mở khi bấm tên tab
+    #[serde(default = "yes")]
+    pub ribbon_pinned: bool,
+    /// chỉ số tab Ribbon đang chọn
+    #[serde(default)]
+    pub ribbon_tab: usize,
     /// nguồn AI và tuỳ chọn
     #[serde(default)]
     pub ai: pdfedit::ai::AiConfig,

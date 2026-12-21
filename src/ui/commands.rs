@@ -7,9 +7,10 @@
 use super::i18n::tr;
 use super::pageops::PageAction as P;
 use super::settings::{Fit, Layout, SplitDir, SyncMode};
-use super::{App, Tool, OPEN_EXT, Z100};
+use super::{App, OPEN_EXT, Tool, Z100};
 use eframe::egui::{self, Key};
-use pdfedit::engine::AnnotKind;
+use pdfedit::ai::tasks::DocTask;
+use pdfedit::engine::{AnnotKind, ZOrder};
 
 /// Phạm vi áp dụng của một phím tắt (để cùng một phím có thể làm việc khác nhau theo ngữ cảnh).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -176,6 +177,11 @@ fn has_any_sel(a: &App) -> bool {
         .map(|(t, _)| t.sel.is_some() || t.asel.is_some())
         .unwrap_or(false)
 }
+fn can_flatten_obj(a: &App) -> bool {
+    cur_ref!(a)
+        .and_then(|(t, d)| t.sel.as_ref().map(|s| d.ed.can_flatten(s.page, s.index)))
+        .unwrap_or(false)
+}
 fn has_annot_sel(a: &App) -> bool {
     cur_ref!(a).map(|(t, _)| t.asel.is_some()).unwrap_or(false)
 }
@@ -202,6 +208,21 @@ fn assoc_registered(_: &App) -> bool {
 }
 
 // ------------------------------------------------------------------ hàm chạy (chỉ nối)
+
+fn classic_menu(a: &App) -> bool {
+    !a.settings.ribbon
+}
+
+/// Công cụ Hộp chữ có viền. Nếu đang ở Máy chữ (Hộp chữ kiểu không viền) thì trả kiểu về mặc định,
+/// giống nút Hộp chữ của thanh Comment (`annotui.rs`).
+fn select_textbox(a: &mut App) {
+    if a.is_typewriter_tool() {
+        a.settings
+            .annot_styles
+            .insert(AnnotKind::TextBox, AnnotKind::TextBox.default_style());
+    }
+    a.set_tool(Tool::Annot(AnnotKind::TextBox));
+}
 
 fn close_current_tab(a: &mut App) {
     let p = a.focus;
@@ -302,8 +323,8 @@ pub static COMMANDS: &[Command] = &[
     c!("tab.next", "Tab kế tiếp", "Next tab", "", [ctrl(Key::Tab)], has_doc, |a, _| step_tab(a, false)),
     c!("tab.prev", "Tab trước", "Previous tab", "", [ctrl_sh(Key::Tab)], has_doc, |a, _| step_tab(a, true)),
     // ---- Sửa
-    c!("edit.undo", "Hoàn tác", "Undo", "↶", [ctrl(Key::Z)], can_undo, |a, _| a.undo()),
-    c!("edit.redo", "Làm lại", "Redo", "↷", [ctrl(Key::Y), ctrl_sh(Key::Z)], can_redo, |a, _| a.redo()),
+    c!("edit.undo", "Hoàn tác", "Undo", "←", [ctrl(Key::Z)], can_undo, |a, _| a.undo()),
+    c!("edit.redo", "Làm lại", "Redo", "→", [ctrl(Key::Y), ctrl_sh(Key::Z)], can_redo, |a, _| a.redo()),
     c!("edit.cut", "Cắt", "Cut", "", [ctrl(Key::X)], has_obj_sel, |a, _| {
         if a.copy_selected() {
             a.delete_selected();
@@ -316,36 +337,36 @@ pub static COMMANDS: &[Command] = &[
     c!("edit.paste_in_place", "Dán đúng chỗ", "Paste in Place", "", [ctrl_sh(Key::V)], has_doc, |a, ctx| a.paste(ctx, true)),
     c!("edit.delete", "Xoá", "Delete", "", [k_any(Key::Delete)], has_any_sel, |a, _| a.delete_selected()),
     c!("edit.cancel", "Huỷ thao tác / bỏ chọn", "Cancel / deselect", "", [k(Key::Escape)], always, |a, ctx| cancel_all(a, ctx)),
-    c!("obj.rotate_cw", "Xoay đối tượng 90° ⟳", "Rotate object 90° ⟳", "⟳", [ctrl_sh(Key::R).at(Scope::ObjSel)], has_obj_sel, |a, ctx| a.rotate_selected(ctx, -90.0)),
-    c!("obj.rotate_ccw", "Xoay đối tượng 90° ⟲", "Rotate object 90° ⟲", "⟲", [], has_obj_sel, |a, ctx| a.rotate_selected(ctx, 90.0)),
+    c!("obj.rotate_cw", "Xoay đối tượng sang phải 90°", "Rotate object right 90°", "+90°", [ctrl_sh(Key::R).at(Scope::ObjSel)], has_obj_sel, |a, ctx| a.rotate_selected(ctx, -90.0)),
+    c!("obj.rotate_ccw", "Xoay đối tượng sang trái 90°", "Rotate object left 90°", "−90°", [], has_obj_sel, |a, ctx| a.rotate_selected(ctx, 90.0)),
     // ---- Công cụ chọn / sửa nội dung
-    c!("tool.pan", "Pan", "Pan", "✋", [sh(Key::V)], has_doc, |a, _| a.set_tool(Tool::Pan)),
-    c!("tool.select", "Chọn", "Select", "⬉", [k(Key::V)], has_doc, |a, _| a.set_tool(Tool::Select)),
-    c!("tool.edit_text", "Sửa chữ", "Edit Text", "𝐓", [k(Key::T)], has_doc, |a, _| a.set_tool(Tool::EditText)),
-    c!("tool.snapshot", "Snapshot Content", "Snapshot Content", "📷", [k(Key::G)], has_doc, |a, _| a.set_tool(Tool::Snapshot)),
-    c!("tool.cut_content", "Cut Content", "Cut Content", "✂", [sh(Key::X)], has_doc, |a, _| a.set_tool(Tool::Cut)),
-    c!("tool.erase", "Erase Content", "Erase Content", "⌫", [sh(Key::E)], has_doc, |a, _| a.set_tool(Tool::Erase)),
-    c!("tool.lasso", "Lasso", "Lasso", "◌", [sh(Key::O)], has_doc, |a, _| a.lasso = !a.lasso),
+    c!("tool.pan", "Pan", "Pan", "◄►", [sh(Key::V)], has_doc, |a, _| a.set_tool(Tool::Pan)),
+    c!("tool.select", "Chọn", "Select", "►", [k(Key::V)], has_doc, |a, _| a.set_tool(Tool::Select)),
+    c!("tool.edit_text", "Sửa chữ", "Edit Text", "T", [k(Key::T)], has_doc, |a, _| a.set_tool(Tool::EditText)),
+    c!("tool.snapshot", "Snapshot Content", "Snapshot Content", "▫", [k(Key::G)], has_doc, |a, _| a.set_tool(Tool::Snapshot)),
+    c!("tool.cut_content", "Cut Content", "Cut Content", "×", [sh(Key::X)], has_doc, |a, _| a.set_tool(Tool::Cut)),
+    c!("tool.erase", "Erase Content", "Erase Content", "−", [sh(Key::E)], has_doc, |a, _| a.set_tool(Tool::Erase)),
+    c!("tool.lasso", "Lasso", "Lasso", "○", [sh(Key::O)], has_doc, |a, _| a.lasso = !a.lasso),
     // ---- Tìm kiếm (Ctrl+F, F3, Shift+F3 do findbar.rs xử lý vì dùng được cả khi đang gõ)
-    c!("find.open", "Tìm…", "Find…", "🔍", [ctrl(Key::F).at(Scope::Special)], has_doc, |a, _| a.find_open()),
+    c!("find.open", "Tìm…", "Find…", "", [ctrl(Key::F).at(Scope::Special)], has_doc, |a, _| a.find_open()),
     c!("find.next", "Tìm tiếp", "Find next", "", [k(Key::F3).at(Scope::Special)], has_doc, |a, _| a.find_move(true)),
     c!("find.prev", "Tìm trước", "Find previous", "", [sh(Key::F3).at(Scope::Special)], has_doc, |a, _| a.find_move(false)),
     // ---- Chú thích
-    c!("comment.note", "Ghi chú", "Sticky Note", "🗨", [k(Key::N)], has_doc, |a, _| a.set_tool(Tool::Annot(AnnotKind::Note))),
-    c!("comment.textbox", "Hộp chữ", "Text Box", "🗛", [k(Key::X)], has_doc, |a, _| a.set_tool(Tool::Annot(AnnotKind::TextBox))),
-    c!("comment.highlight", "Tô sáng", "Highlight", "🖍", [k(Key::H)], has_doc, |a, _| a.set_tool(Tool::Annot(AnnotKind::Highlight))),
-    c!("comment.underline", "Gạch chân", "Underline", "U̲", [k(Key::U)], has_doc, |a, _| a.set_tool(Tool::Annot(AnnotKind::Underline))),
-    c!("comment.strikeout", "Gạch ngang", "Strikeout", "S̶", [k(Key::K)], has_doc, |a, _| a.set_tool(Tool::Annot(AnnotKind::StrikeOut))),
-    c!("comment.pencil", "Bút chì", "Pencil", "✏", [k(Key::P)], has_doc, |a, _| a.set_tool(Tool::Annot(AnnotKind::Pencil))),
-    c!("comment.rect", "Chữ nhật", "Rectangle", "⬜", [k(Key::R)], has_doc, |a, _| a.set_tool(Tool::Annot(AnnotKind::Rect))),
-    c!("comment.ellipse", "Elip", "Oval", "⭕", [k(Key::E)], has_doc, |a, _| a.set_tool(Tool::Annot(AnnotKind::Ellipse))),
-    c!("comment.line", "Đường thẳng", "Line", "╱", [k(Key::L)], has_doc, |a, _| a.set_tool(Tool::Annot(AnnotKind::Line))),
-    c!("comment.arrow", "Mũi tên", "Arrow", "➚", [k(Key::A)], has_doc, |a, _| a.set_tool(Tool::Annot(AnnotKind::Arrow))),
-    c!("comment.polyline", "Đường gấp khúc", "Polyline", "〰", [k(Key::Y)], has_doc, |a, _| a.set_tool(Tool::Annot(AnnotKind::Polyline))),
-    c!("comment.polygon", "Đa giác", "Polygon", "⬟", [k(Key::O)], has_doc, |a, _| a.set_tool(Tool::Annot(AnnotKind::Polygon))),
-    c!("comment.typewriter", "Máy chữ", "Typewriter", "⌨", [], has_doc, |a, _| a.toggle_typewriter()),
-    c!("comment.edit_text", "Sửa nội dung chú thích…", "Edit comment text…", "✎", [], has_annot_sel, |a, _| a.edit_selected_annot_text()),
-    c!("comment.delete", "Xoá chú thích", "Delete comment", "✖", [], has_annot_sel, |a, _| { a.delete_selected_annot(); }),
+    c!("comment.note", "Ghi chú", "Sticky Note", "¶", [k(Key::N)], has_doc, |a, _| a.set_tool(Tool::Annot(AnnotKind::Note))),
+    c!("comment.textbox", "Hộp chữ", "Text Box", "[T]", [k(Key::X)], has_doc, |a, _| select_textbox(a)),
+    c!("comment.highlight", "Tô sáng", "Highlight", "▬", [k(Key::H)], has_doc, |a, _| a.set_tool(Tool::Annot(AnnotKind::Highlight))),
+    c!("comment.underline", "Gạch chân", "Underline", "U", [k(Key::U)], has_doc, |a, _| a.set_tool(Tool::Annot(AnnotKind::Underline))),
+    c!("comment.strikeout", "Gạch ngang", "Strikeout", "S", [k(Key::K)], has_doc, |a, _| a.set_tool(Tool::Annot(AnnotKind::StrikeOut))),
+    c!("comment.pencil", "Bút chì", "Pencil", "~", [k(Key::P)], has_doc, |a, _| a.set_tool(Tool::Annot(AnnotKind::Pencil))),
+    c!("comment.rect", "Chữ nhật", "Rectangle", "■", [k(Key::R)], has_doc, |a, _| a.set_tool(Tool::Annot(AnnotKind::Rect))),
+    c!("comment.ellipse", "Elip", "Oval", "●", [k(Key::E)], has_doc, |a, _| a.set_tool(Tool::Annot(AnnotKind::Ellipse))),
+    c!("comment.line", "Đường thẳng", "Line", "/", [k(Key::L)], has_doc, |a, _| a.set_tool(Tool::Annot(AnnotKind::Line))),
+    c!("comment.arrow", "Mũi tên", "Arrow", "→", [k(Key::A)], has_doc, |a, _| a.set_tool(Tool::Annot(AnnotKind::Arrow))),
+    c!("comment.polyline", "Đường gấp khúc", "Polyline", "↗", [k(Key::Y)], has_doc, |a, _| a.set_tool(Tool::Annot(AnnotKind::Polyline))),
+    c!("comment.polygon", "Đa giác", "Polygon", "♦", [k(Key::O)], has_doc, |a, _| a.set_tool(Tool::Annot(AnnotKind::Polygon))),
+    c!("comment.typewriter", "Máy chữ", "Typewriter", "Aa", [], has_doc, |a, _| a.toggle_typewriter()),
+    c!("comment.edit_text", "Sửa nội dung chú thích…", "Edit comment text…", "…", [], has_annot_sel, |a, _| a.edit_selected_annot_text()),
+    c!("comment.delete", "Xoá chú thích", "Delete comment", "×", [], has_annot_sel, |a, _| { a.delete_selected_annot(); }),
     c!("comment.flatten_page", "Gộp chú thích của trang hiện tại vào trang", "Flatten comments on the current page", "", [], has_doc, |a, _| {
         if let Some(pg) = cur_ref!(a).map(|(t, _)| t.page) {
             a.flatten_page_annots(pg);
@@ -360,88 +381,120 @@ pub static COMMANDS: &[Command] = &[
     }),
     c!("comment.toolbar", "Thanh chú thích", "Comment toolbar", "", [], always, |a, _| a.settings.show_annot_bar = !a.settings.show_annot_bar),
     // ---- Xem: thu phóng, bố cục
-    c!("view.fit_page", "Vừa trang", "Fit Page", "⛶", [ctrl(Key::Num9)], has_doc, |a, _| a.set_fit(Fit::Page)),
+    c!("view.fit_page", "Vừa trang", "Fit Page", "□", [ctrl(Key::Num9)], has_doc, |a, _| a.set_fit(Fit::Page)),
     c!("view.fit_width", "Vừa chiều rộng", "Fit Width", "↔", [ctrl(Key::Num0)], has_doc, |a, _| a.set_fit(Fit::Width)),
-    c!("view.actual_size", "Kích thước thật (100%)", "Actual Size", "", [ctrl(Key::Num8)], has_doc, |a, _| a.set_zoom(Z100)),
-    c!("view.zoom_in", "Phóng to", "Zoom in", "🔍+", [ctrl(Key::Plus), ctrl(Key::Equals)], has_doc, |a, _| a.zoom_step(true)),
-    c!("view.zoom_out", "Thu nhỏ", "Zoom out", "🔍−", [ctrl(Key::Minus)], has_doc, |a, _| a.zoom_step(false)),
-    c!("layout.single", "Một trang", "Single Page", "▭", [ctrl(Key::Num4)], has_doc, |a, _| a.set_layout(Layout::Single)),
-    c!("layout.continuous", "Cuộn liên tục", "Continuous Pages", "☰", [ctrl(Key::Num5)], has_doc, |a, _| a.set_layout(Layout::Continuous)),
-    c!("layout.facing", "Hai trang", "Side-by-Side", "▭▭", [ctrl(Key::Num6)], has_doc, |a, _| a.set_layout(Layout::Facing)),
-    c!("layout.facing_continuous", "Hai trang cuộn liên tục", "Continuous Side-by-Side", "☷", [ctrl(Key::Num7)], has_doc, |a, _| a.set_layout(Layout::FacingContinuous)),
+    c!("view.actual_size", "Kích thước thật (100%)", "Actual Size", "1:1", [ctrl(Key::Num8)], has_doc, |a, _| a.set_zoom(Z100)),
+    c!("view.zoom_in", "Phóng to", "Zoom in", "+", [ctrl(Key::Plus), ctrl(Key::Equals)], has_doc, |a, _| a.zoom_step(true)),
+    c!("view.zoom_out", "Thu nhỏ", "Zoom out", "−", [ctrl(Key::Minus)], has_doc, |a, _| a.zoom_step(false)),
+    c!("layout.single", "Một trang", "Single Page", "▪", [ctrl(Key::Num4)], has_doc, |a, _| a.set_layout(Layout::Single)),
+    c!("layout.continuous", "Cuộn liên tục", "Continuous Pages", "≡", [ctrl(Key::Num5)], has_doc, |a, _| a.set_layout(Layout::Continuous)),
+    c!("layout.facing", "Hai trang", "Side-by-Side", "▪▪", [ctrl(Key::Num6)], has_doc, |a, _| a.set_layout(Layout::Facing)),
+    c!("layout.facing_continuous", "Hai trang cuộn liên tục", "Continuous Side-by-Side", "≡≡", [ctrl(Key::Num7)], has_doc, |a, _| a.set_layout(Layout::FacingContinuous)),
     c!("layout.cover_page", "Trang bìa riêng khi xem hai trang", "Show Cover Page in Side-by-Side", "", [], always, |a, _| {
         a.settings.cover_page = !a.settings.cover_page;
         a.set_layout(a.settings.layout);
     }),
-    c!("view.rotate_cw", "Xoay khi xem theo chiều kim đồng hồ", "Rotate View Clockwise", "⟳", [ctrl_sh(Key::Plus), ctrl_sh(Key::Equals)], has_doc, |a, _| a.rotate_view(true)),
-    c!("view.rotate_ccw", "Xoay khi xem ngược chiều kim đồng hồ", "Rotate View Counterclockwise", "⟲", [ctrl_sh(Key::Minus)], has_doc, |a, _| a.rotate_view(false)),
+    c!("view.rotate_cw", "Xoay khi xem theo chiều kim đồng hồ", "Rotate View Clockwise", "+90°", [ctrl_sh(Key::Plus), ctrl_sh(Key::Equals)], has_doc, |a, _| a.rotate_view(true)),
+    c!("view.rotate_ccw", "Xoay khi xem ngược chiều kim đồng hồ", "Rotate View Counterclockwise", "−90°", [ctrl_sh(Key::Minus)], has_doc, |a, _| a.rotate_view(false)),
     // ---- Xem: hiển thị
-    c!("view.rulers", "Thước kẻ", "Rulers", "📏", [ctrl(Key::R)], always, |a, _| a.settings.rulers = !a.settings.rulers),
-    c!("view.crosshair", "Đường chữ thập toàn màn hình", "Full-Screen Crosshair", "✚", [], always, |a, _| a.settings.crosshair = !a.settings.crosshair),
-    c!("view.grid", "Hiện lưới", "Show Grid", "▦", [sh(Key::F9)], always, |a, _| a.settings.grid = !a.settings.grid),
+    c!("view.rulers", "Thước kẻ", "Rulers", "▬", [ctrl(Key::R)], always, |a, _| a.settings.rulers = !a.settings.rulers),
+    c!("view.crosshair", "Đường chữ thập toàn màn hình", "Full-Screen Crosshair", "+", [], always, |a, _| a.settings.crosshair = !a.settings.crosshair),
+    c!("view.grid", "Hiện lưới", "Show Grid", "#", [sh(Key::F9)], always, |a, _| a.settings.grid = !a.settings.grid),
     c!("view.thumbs", "Bảng trang (thumbnails)", "Page thumbnails", "", [k(Key::F4)], always, |a, _| a.settings.show_thumbs = !a.settings.show_thumbs),
-    c!("view.toolbar", "Thanh công cụ", "Toolbar", "", [], always, |a, _| a.settings.show_toolbar = !a.settings.show_toolbar),
-    c!("view.night", "Chế độ đọc ban đêm", "Night reading mode", "🌙", [], always, |a, _| a.settings.night = !a.settings.night),
+    c!("view.toolbar", "Thanh công cụ (chỉ ở Menu cổ điển)", "Toolbar (classic menu only)", "", [], classic_menu, |a, _| a.settings.show_toolbar = !a.settings.show_toolbar),
+    c!("view.night", "Chế độ đọc ban đêm", "Night reading mode", "●", [], always, |a, _| a.settings.night = !a.settings.night),
     c!("view.sharp_text", "Làm nét chữ (ClearType)", "Sharp text (ClearType)", "", [], always, |a, _| a.settings.sharp_text = !a.settings.sharp_text),
-    c!("view.fullscreen", "Toàn màn hình", "Full screen", "⛶", [k(Key::F11)], always, |a, ctx| a.toggle_fullscreen(ctx)),
+    c!("view.fullscreen", "Toàn màn hình", "Full screen", "[ ]", [k(Key::F11)], always, |a, ctx| a.toggle_fullscreen(ctx)),
     // ---- Xem: di chuyển
-    c!("nav.first", "Trang đầu", "First page", "⏮", [k_any(Key::Home)], has_doc, |a, _| a.goto_abs(0)),
-    c!("nav.prev", "Trang trước", "Previous page", "◀", [k_any(Key::PageUp), k_any(Key::ArrowLeft).at(Scope::Paged)], has_doc, |a, _| a.goto_rel(-1)),
-    c!("nav.next", "Trang sau", "Next page", "▶", [k_any(Key::PageDown), k_any(Key::ArrowRight).at(Scope::Paged)], has_doc, |a, _| a.goto_rel(1)),
-    c!("nav.last", "Trang cuối", "Last page", "⏭", [k_any(Key::End)], has_doc, |a, _| a.goto_abs(usize::MAX)),
+    c!("nav.first", "Trang đầu", "First page", "«", [k_any(Key::Home)], has_doc, |a, _| a.goto_abs(0)),
+    c!("nav.prev", "Trang trước", "Previous page", "‹", [k_any(Key::PageUp), k_any(Key::ArrowLeft).at(Scope::Paged)], has_doc, |a, _| a.goto_rel(-1)),
+    c!("nav.next", "Trang sau", "Next page", "›", [k_any(Key::PageDown), k_any(Key::ArrowRight).at(Scope::Paged)], has_doc, |a, _| a.goto_rel(1)),
+    c!("nav.last", "Trang cuối", "Last page", "»", [k_any(Key::End)], has_doc, |a, _| a.goto_abs(usize::MAX)),
     c!("nav.goto", "Đến trang...", "Go to page...", "", [ctrl(Key::G)], has_doc, |a, _| open_goto(a)),
     // ---- Chia màn hình / cửa sổ
-    c!("split.vertical", "Chia dọc (trái – phải)", "Split Vertical", "◫", [ctrl(Key::Num2)], always, |a, _| a.split(SplitDir::Vertical)),
-    c!("split.horizontal", "Chia ngang (trên – dưới)", "Split Horizontal", "⊟", [ctrl(Key::H)], always, |a, _| a.split(SplitDir::Horizontal)),
+    c!("split.vertical", "Chia dọc (trái – phải)", "Split Vertical", "||", [ctrl(Key::Num2)], always, |a, _| a.split(SplitDir::Vertical)),
+    c!("split.horizontal", "Chia ngang (trên – dưới)", "Split Horizontal", "=", [ctrl(Key::H)], always, |a, _| a.split(SplitDir::Horizontal)),
     c!("split.toggle", "Bật / tắt chia màn hình", "Toggle Split", "", [ctrl(Key::I)], always, |a, _| a.toggle_split()),
     c!("split.switch", "Chuyển khung", "Switch", "", [ctrl(Key::Num1)], is_split, |a, _| a.switch_pane()),
     c!("split.balance", "Chia đều", "Balance", "", [sh(Key::F12)], is_split, |a, _| a.balance()),
-    c!("split.unsplit", "Bỏ chia", "Unsplit", "▢", [ctrl_sh(Key::Num2)], is_split, |a, _| a.unsplit()),
+    c!("split.unsplit", "Bỏ chia", "Unsplit", "□", [ctrl_sh(Key::Num2)], is_split, |a, _| a.unsplit()),
     c!("split.sync_document", "Đồng bộ tài liệu (trang, zoom, cuộn)", "Synchronize Document", "", [], is_split, |a, _| toggle_sync(a, SyncMode::Document)),
     c!("split.sync_page", "Đồng bộ trang", "Synchronize Page", "", [], is_split, |a, _| toggle_sync(a, SyncMode::Page)),
     c!("window.move_tab", "Chuyển tab sang khung kia", "Move tab to other pane", "", [], doc_and_split, |a, _| a.move_tab_to_other()),
     c!("window.open_in_other", "Mở tab này ở khung kia", "Open this tab in other pane", "", [], has_doc, |a, _| a.open_in_other()),
     // ---- Trang (phím tắt kiểu Bluebeam Revu)
-    c!("page.cut", "Cắt trang", "Cut Pages", "✂", [ctrl(Key::X).at(Scope::Thumbs)], has_doc, |a, _| a.page_action(P::Cut)),
-    c!("page.copy", "Chép trang", "Copy Pages", "⎘", [ctrl(Key::C).at(Scope::Thumbs)], has_doc, |a, _| a.page_action(P::Copy)),
-    c!("page.paste_before", "Dán trang trước trang chọn", "Paste Pages Before", "", [], doc_and_page_clip, |a, _| a.page_action(P::PasteBefore)),
-    c!("page.paste_after", "Dán trang sau trang chọn", "Paste Pages After", "📋", [ctrl(Key::V).at(Scope::Thumbs)], doc_and_page_clip, |a, _| a.page_action(P::PasteAfter)),
-    c!("page.insert_blank", "Chèn trang trắng...", "Insert Blank Page...", "📄", [ctrl_sh(Key::N)], has_doc, |a, _| a.page_action(P::InsertBlank)),
-    c!("page.insert_pages", "Chèn trang từ file...", "Insert Pages...", "📥", [ctrl_sh(Key::I)], has_doc, |a, _| a.page_action(P::InsertPages)),
-    c!("page.extract", "Tách trang...", "Extract Pages...", "📤", [ctrl_sh(Key::X)], has_doc, |a, _| a.page_action(P::Extract)),
-    c!("page.replace", "Thay trang...", "Replace Pages...", "🔁", [ctrl_sh(Key::Y)], has_doc, |a, _| a.page_action(P::Replace)),
-    c!("page.delete", "Xoá trang", "Delete Pages", "🗑", [ctrl_sh(Key::D), k_any(Key::Delete).at(Scope::Thumbs)], has_doc, |a, _| a.page_action(P::Delete)),
-    c!("page.duplicate", "Nhân đôi trang", "Duplicate Pages", "⧉", [], has_doc, |a, _| a.page_action(P::Duplicate)),
-    c!("page.rotate_cw", "Xoay trang 90° theo chiều kim đồng hồ", "Rotate Pages 90° clockwise", "⟳", [ctrl_sh(Key::R).at(Scope::NoObjSel)], has_doc, |a, _| a.page_action(P::RotateCw)),
-    c!("page.rotate_ccw", "Xoay trang 90° ngược chiều kim đồng hồ", "Rotate Pages 90° counterclockwise", "⟲", [], has_doc, |a, _| a.page_action(P::RotateCcw)),
-    c!("page.rotate_180", "Xoay trang 180°", "Rotate Pages 180°", "↻", [], has_doc, |a, _| a.page_action(P::Rotate180)),
-    c!("page.export_images", "Xuất trang thành ảnh...", "Export Pages as Images...", "🖼", [], has_doc, |a, _| a.page_action(P::Export)),
-    c!("page.flatten", "Gộp đối tượng vào trang (Flatten)", "Flatten Pages", "", [ctrl_sh(Key::M)], has_doc, |a, _| a.page_action(P::Flatten)),
+    c!("page.cut", "Cắt trang", "Cut Pages", "×", [ctrl(Key::X).at(Scope::Thumbs)], has_doc, |a, _| a.page_action(P::Cut)),
+    c!("page.copy", "Chép trang", "Copy Pages", "©", [ctrl(Key::C).at(Scope::Thumbs)], has_doc, |a, _| a.page_action(P::Copy)),
+    c!("page.paste_before", "Dán trang trước trang chọn", "Paste Pages Before", "↑", [], doc_and_page_clip, |a, _| a.page_action(P::PasteBefore)),
+    c!("page.paste_after", "Dán trang sau trang chọn", "Paste Pages After", "↓", [ctrl(Key::V).at(Scope::Thumbs)], doc_and_page_clip, |a, _| a.page_action(P::PasteAfter)),
+    c!("page.insert_blank", "Chèn trang trắng...", "Insert Blank Page...", "+", [ctrl_sh(Key::N)], has_doc, |a, _| a.page_action(P::InsertBlank)),
+    c!("page.insert_pages", "Chèn trang từ file...", "Insert Pages...", "+↓", [ctrl_sh(Key::I)], has_doc, |a, _| a.page_action(P::InsertPages)),
+    c!("page.extract", "Tách trang...", "Extract Pages...", "↗", [ctrl_sh(Key::X)], has_doc, |a, _| a.page_action(P::Extract)),
+    c!("page.replace", "Thay trang...", "Replace Pages...", "=", [ctrl_sh(Key::Y)], has_doc, |a, _| a.page_action(P::Replace)),
+    c!("page.delete", "Xoá trang", "Delete Pages", "×", [ctrl_sh(Key::D), k_any(Key::Delete).at(Scope::Thumbs)], has_doc, |a, _| a.page_action(P::Delete)),
+    c!("page.duplicate", "Nhân đôi trang", "Duplicate Pages", "×2", [], has_doc, |a, _| a.page_action(P::Duplicate)),
+    c!("page.rotate_cw", "Xoay trang 90° theo chiều kim đồng hồ", "Rotate Pages 90° clockwise", "+90°", [ctrl_sh(Key::R).at(Scope::NoObjSel)], has_doc, |a, _| a.page_action(P::RotateCw)),
+    c!("page.rotate_ccw", "Xoay trang 90° ngược chiều kim đồng hồ", "Rotate Pages 90° counterclockwise", "−90°", [], has_doc, |a, _| a.page_action(P::RotateCcw)),
+    c!("page.rotate_180", "Xoay trang 180°", "Rotate Pages 180°", "180°", [], has_doc, |a, _| a.page_action(P::Rotate180)),
+    c!("page.export_images", "Xuất trang thành ảnh...", "Export Pages as Images...", "▫→", [], has_doc, |a, _| a.page_action(P::Export)),
+    c!("page.flatten", "Gộp đối tượng vào trang (Flatten)", "Flatten Pages", "↓", [ctrl_sh(Key::M)], has_doc, |a, _| a.page_action(P::Flatten)),
     // Ctrl+A trên thumbnails do thumbs.rs xử lý (chỉ khi con trỏ ở bảng)
-    c!("page.select_all", "Chọn mọi trang", "Select All Pages", "", [ctrl(Key::A).at(Scope::Special)], has_doc, |a, _| a.page_action(P::SelectAll)),
+    c!("page.select_all", "Chọn mọi trang", "Select All Pages", "▪▪", [ctrl(Key::A).at(Scope::Special)], has_doc, |a, _| a.page_action(P::SelectAll)),
     // ---- Công cụ
-    c!("tools.ocr", "Nhận dạng chữ (OCR)...", "Text recognition (OCR)...", "🔍", [], has_doc, |a, _| a.open_ocr(false)),
-    c!("tools.signature", "Chữ ký / con dấu xoá nền...", "Signature / stamp background removal...", "✍", [], always, |a, _| a.sig.open = true),
-    c!("tools.default_app", "Đặt PdfEdit làm trình mở PDF mặc định...", "Make PdfEdit the default PDF app...", "📌", [], windows_only, |a, _| register_default_app(a)),
+    c!("tools.ocr", "Nhận dạng chữ (OCR)...", "Text recognition (OCR)...", "Aa", [], has_doc, |a, _| a.open_ocr(false)),
+    c!("tools.signature", "Chữ ký / con dấu xoá nền...", "Signature / stamp background removal...", "~", [], always, |a, _| a.sig.open = true),
+    c!("tools.default_app", "Đặt PdfEdit làm trình mở PDF mặc định...", "Make PdfEdit the default PDF app...", "", [], windows_only, |a, _| register_default_app(a)),
     c!("tools.remove_assoc", "Bỏ liên kết file PDF", "Remove PDF file association", "", [], assoc_registered, |a, _| {
         super::assoc::unregister();
         a.status = tr("Đã bỏ liên kết file PDF với PdfEdit.", "PDF file association removed.").into();
     }),
-    c!("tools.insert_image", "Chèn ảnh vào trang...", "Insert image on page...", "🖼", [], has_doc, |a, _| insert_image(a)),
-    // ---- AI (trợ lý, tóm tắt, dịch nằm trong aiui.rs với trạng thái riêng; nối ở giai đoạn B)
-    c!("ai.ocr_fix", "OCR + AI sửa dấu tiếng Việt...", "OCR + AI accent correction...", "🔍", [], has_doc, |a, _| {
+    c!("tools.insert_image", "Chèn ảnh vào trang...", "Insert image on page...", "▪", [], has_doc, |a, _| insert_image(a)),
+    // ---- Đối tượng đang chọn (menu chuột phải); xoay 90° ở nhóm Sửa phía trên
+    c!("obj.rotate_180", "Xoay đối tượng 180°", "Rotate object 180°", "180°", [], has_obj_sel, |a, ctx| a.rotate_selected(ctx, 180.0)),
+    c!("obj.flip_h", "Lật ngang", "Flip horizontal", "↔", [], has_obj_sel, |a, ctx| a.flip_selected(ctx, true)),
+    c!("obj.flip_v", "Lật dọc", "Flip vertical", "↑↓", [], has_obj_sel, |a, ctx| a.flip_selected(ctx, false)),
+    c!("obj.order_front", "Đưa lên trên cùng", "Bring to front", "▲▲", [], has_obj_sel, |a, ctx| a.reorder_selected(ctx, ZOrder::Front)),
+    c!("obj.order_forward", "Đưa lên một lớp", "Bring forward", "▲", [], has_obj_sel, |a, ctx| a.reorder_selected(ctx, ZOrder::Forward)),
+    c!("obj.order_backward", "Đưa xuống một lớp", "Send backward", "▼", [], has_obj_sel, |a, ctx| a.reorder_selected(ctx, ZOrder::Backward)),
+    c!("obj.order_back", "Đưa xuống dưới cùng", "Send to back", "▼▼", [], has_obj_sel, |a, ctx| a.reorder_selected(ctx, ZOrder::Back)),
+    c!("obj.flatten", "Flatten – gộp vào trang", "Flatten into page", "↓", [], can_flatten_obj, |a, _| a.flatten_selected()),
+    c!("obj.flatten_page_objects", "Gộp mọi đối tượng trên trang này", "Flatten all objects on this page", "↓↓", [], has_doc, |a, _| {
+        if let Some(pg) = cur_ref!(a).map(|(t, _)| t.page) {
+            a.flatten_page(pg);
+        }
+    }),
+    c!("obj.properties", "Thuộc tính...", "Properties...", "…", [], has_obj_sel, |a, _| a.open_props()),
+    // ---- AI
+    c!("ai.assistant", "Trợ lý AI (hỏi, tóm tắt, dịch)...", "AI assistant (ask, summarise, translate)...", "AI", [], always, |a, _| a.ai_open_assistant()),
+    c!("ai.summary", "Tóm tắt cả tài liệu", "Summarise document", "∑", [], has_doc, |a, _| a.ai_run_doc_task(DocTask::Summary, true)),
+    c!("ai.keypoints", "Liệt kê ý chính, số liệu", "Key points & figures", "•", [], has_doc, |a, _| a.ai_run_doc_task(DocTask::KeyPoints, true)),
+    c!("ai.translate_vi", "Dịch trang này sang tiếng Việt", "Translate this page to Vietnamese", "VI", [], has_doc, |a, _| a.ai_run_doc_task(DocTask::TranslateVi, false)),
+    c!("ai.translate_en", "Dịch trang này sang tiếng Anh", "Translate this page to English", "EN", [], has_doc, |a, _| a.ai_run_doc_task(DocTask::TranslateEn, false)),
+    c!("ai.ocr_fix", "OCR + AI sửa dấu tiếng Việt...", "OCR + AI accent correction...", "Aa", [], has_doc, |a, _| {
         a.ocr.ai_fix = true;
         a.open_ocr(false);
     }),
-    c!("ai.settings", "Cài đặt AI...", "AI settings...", "⚙", [], always, |a, _| a.ai.settings_open = true),
+    c!("ai.settings", "Cài đặt AI...", "AI settings...", "…", [], always, |a, _| a.ai.settings_open = true),
 ];
+
+/// Trạng thái sáng của nút công cụ chú thích, dùng chung cho Ribbon và thanh Comment.
+/// `None` nếu `id` không phải công cụ chú thích.
+///
+/// Máy chữ là Hộp chữ với kiểu không viền: khi đó chỉ nút Máy chữ sáng, nút Hộp chữ tắt.
+pub(super) fn comment_tool_on(a: &App, id: &str) -> Option<bool> {
+    let tw = a.is_typewriter_tool();
+    if id == "comment.typewriter" {
+        return Some(tw);
+    }
+    let k = AnnotKind::ALL.into_iter().find(|k| annot_cmd(*k) == id)?;
+    Some(a.tool == Tool::Annot(k) && !(k == AnnotKind::TextBox && tw))
+}
 
 pub fn find(id: &str) -> Option<&'static Command> {
     COMMANDS.iter().find(|c| c.id == id)
 }
 
 /// Lệnh chọn công cụ chú thích ứng với một loại chú thích.
-#[allow(dead_code)] // dùng ở giai đoạn B (Ribbon)
 pub fn annot_cmd(k: AnnotKind) -> &'static str {
     match k {
         AnnotKind::Note => "comment.note",
@@ -460,6 +513,16 @@ pub fn annot_cmd(k: AnnotKind) -> &'static str {
 }
 
 impl App {
+    /// Bấm nút công cụ chú thích (Ribbon hoặc thanh Comment): bấm lại nút đang sáng thì về công cụ
+    /// Chọn; Máy chữ tự bật/tắt trong `toggle_typewriter`.
+    pub(super) fn click_comment_tool(&mut self, ctx: &egui::Context, id: &str) {
+        if id != "comment.typewriter" && comment_tool_on(self, id) == Some(true) {
+            self.set_tool(Tool::Select);
+        } else {
+            self.run_cmd(ctx, id);
+        }
+    }
+
     /// Chạy lệnh theo `id`. Trả về false nếu `id` không tồn tại hoặc lệnh đang bị tắt.
     pub(super) fn run_cmd(&mut self, ctx: &egui::Context, id: &str) -> bool {
         match find(id) {
@@ -590,6 +653,44 @@ impl App {
 mod tests {
     use super::*;
     use std::collections::HashSet;
+
+    /// Mọi icon phải có glyph trong font thật của app (Segoe UI + font mặc định egui), tránh hiện ô vuông.
+    #[test]
+    fn icons_have_glyphs() {
+        if !std::path::Path::new("C:\\Windows\\Fonts\\segoeui.ttf").exists() {
+            return; // chỉ kiểm được trên máy có Segoe UI
+        }
+        let ctx = egui::Context::default();
+        crate::setup_fonts(&ctx);
+        for _ in 0..3 {
+            let mut out = ctx.run_ui(egui::RawInput::default(), |_| {});
+            out.textures_delta.clear();
+        }
+        let font = egui::FontId::proportional(14.0);
+        let mut missing = vec![];
+        for c in COMMANDS {
+            for text in [c.vi, c.en] {
+                if !ctx.fonts_mut(|f| f.has_glyphs(&font, text)) {
+                    missing.push(format!("{} nhãn {:?}", c.id, text));
+                }
+            }
+        }
+        let mut missing = vec![];
+        let cand = "←→↑↓↔↕↺↻⇄⇔⇕▲▼◀▶►◄■□▪▫▬▭▮○●◎◇◆★☆♦♥✓✗✕×±+−≡☰⌂⊞⊟⊠⌫⌦✂⎘⏮⏭⧉⟳⟲↶↷⌕⚙⛶⤢⬉↖↗↘↙⇱✎✐✏╱╲∿~⌖⊕⊖⊗⊘¶§†‡¤※❏❐❑❒✉☐☑☒⚑⚐♪⌘⌥⎙…⋯⋮◧◨◩◪◫⬒⬓⬔⬕▤▥▦▧▨▩◐◑◒◓☾☼☀ΩΔπ∑√∞⌈⌉⇤⇥⇧⇩↵⏎⌧❮❯‹›«»⟨⟩◂▸▴▾⊿◥◤▏▕┃━┏┓╋╳⨯✱✲⁂❖◈⬡⬢";
+        let ok: String = cand
+            .chars()
+            .filter(|c| ctx.fonts_mut(|f| f.has_glyph(&font, *c)))
+            .collect();
+        eprintln!("probe OK: {ok}");
+        for c in COMMANDS {
+            for ch in c.icon.chars() {
+                if !ctx.fonts_mut(|f| f.has_glyph(&font, ch)) {
+                    missing.push(format!("{} {:?} U+{:04X}", c.id, ch, ch as u32));
+                }
+            }
+        }
+        assert!(missing.is_empty(), "icon thiếu glyph: {missing:#?}");
+    }
 
     #[test]
     fn ids_are_unique_and_labelled() {

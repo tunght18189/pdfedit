@@ -5,6 +5,14 @@ use super::settings::{Fit, Layout, SplitDir, SyncMode};
 use super::{App, FillMode, Tool, Z100, ZOOM_PRESETS};
 use eframe::egui::{self, Key, Vec2};
 
+/// Nút icon vector nhỏ ở thanh trạng thái (icon theo lệnh trong Registry).
+fn status_icon(ui: &mut egui::Ui, id: &str, on: bool) -> egui::Response {
+    match super::icons::for_command(id) {
+        Some(ic) => super::icons::icon_button(ui, ic, on, true, 14.0),
+        None => ui.small_button(id),
+    }
+}
+
 impl App {
     pub(super) fn handle_shortcuts(&mut self, ctx: &egui::Context) {
         // Find (Ctrl+F, F3, Shift+F3) dùng được cả khi ô nhập đang có con trỏ
@@ -25,35 +33,7 @@ impl App {
             self.cmd_item(ui, ctx, "file.new");
             self.cmd_item(ui, ctx, "file.open");
             ui.menu_button(tr("Mở gần đây", "Open recent"), |ui| {
-                let recent = self.settings.recent.clone();
-                if recent.is_empty() {
-                    ui.label(tr("(trống)", "(empty)"));
-                }
-                for p in recent {
-                    let name = p
-                        .file_name()
-                        .map(|s| s.to_string_lossy().to_string())
-                        .unwrap_or_default();
-                    if ui
-                        .button(name)
-                        .on_hover_text(p.display().to_string())
-                        .clicked()
-                    {
-                        if p.is_file() {
-                            self.open_tab(&p, true);
-                        } else {
-                            self.settings.recent.retain(|x| x != &p);
-                            self.status =
-                                tr("File không còn tồn tại.", "File no longer exists.").into();
-                        }
-                    }
-                }
-                if !self.settings.recent.is_empty() {
-                    ui.separator();
-                    if ui.button(tr("Xoá danh sách", "Clear list")).clicked() {
-                        self.settings.recent.clear();
-                    }
-                }
+                self.recent_menu(ui)
             });
             ui.separator();
             self.cmd_item(ui, ctx, "file.save");
@@ -125,25 +105,62 @@ impl App {
 
         // chọn ngôn ngữ luôn hiện ở góc phải
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            let label = if self.settings.english {
-                "🌐 English"
-            } else {
-                "🌐 Tiếng Việt"
-            };
-            ui.menu_button(label, |ui| {
-                if ui
-                    .selectable_label(!self.settings.english, "Tiếng Việt")
-                    .clicked()
-                {
-                    self.set_language(false);
+            self.lang_menu(ui)
+        });
+    }
+
+    /// Nội dung menu "Mở gần đây" (dùng chung cho menu cổ điển và Ribbon).
+    pub(super) fn recent_menu(&mut self, ui: &mut egui::Ui) {
+        let recent = self.settings.recent.clone();
+        if recent.is_empty() {
+            ui.label(tr("(trống)", "(empty)"));
+        }
+        for p in recent {
+            let name = p
+                .file_name()
+                .map(|s| s.to_string_lossy().to_string())
+                .unwrap_or_default();
+            if ui
+                .button(name)
+                .on_hover_text(p.display().to_string())
+                .clicked()
+            {
+                if p.is_file() {
+                    self.open_tab(&p, true);
+                } else {
+                    self.settings.recent.retain(|x| x != &p);
+                    self.status = tr("File không còn tồn tại.", "File no longer exists.").into();
                 }
-                if ui
-                    .selectable_label(self.settings.english, "English")
-                    .clicked()
-                {
-                    self.set_language(true);
-                }
-            });
+            }
+        }
+        if !self.settings.recent.is_empty() {
+            ui.separator();
+            if ui.button(tr("Xoá danh sách", "Clear list")).clicked() {
+                self.settings.recent.clear();
+            }
+        }
+    }
+
+    /// Nút chọn ngôn ngữ (góc phải).
+    pub(super) fn lang_menu(&mut self, ui: &mut egui::Ui) {
+        let label = if self.settings.english {
+            "🌐 English"
+        } else {
+            "🌐 Tiếng Việt"
+        };
+        ui.menu_button(label, |ui| {
+            if ui
+                .selectable_label(!self.settings.english, "Tiếng Việt")
+                .clicked()
+            {
+                self.set_language(false);
+            }
+            if ui
+                .selectable_label(self.settings.english, "English")
+                .clicked()
+            {
+                self.set_language(true);
+            }
         });
     }
 
@@ -240,7 +257,7 @@ impl App {
         self.cmd_check(ui, ctx, "split.sync_page", s == SyncMode::Page);
     }
 
-    fn window_menu(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+    pub(super) fn window_menu(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         ui.set_min_width(290.0);
         self.split_menu_items(ui, ctx);
         ui.separator();
@@ -300,7 +317,7 @@ impl App {
         ui.separator();
         if !ap.portable {
             if ui
-                .button(tr("🧳 Bật chế độ portable", "🧳 Enable portable mode"))
+                .button(tr("Bật chế độ portable", "Enable portable mode"))
                 .on_hover_text(tr("Tạo thư mục PdfEdit-data cạnh file exe. Lần chạy sau mọi dữ liệu sẽ nằm ở đó.", "Creates a PdfEdit-data folder next to the exe. From the next start all data is kept there."))
                 .clicked()
             {
@@ -354,6 +371,13 @@ impl App {
             let _ = std::process::Command::new(exe).arg("--uninstall").spawn();
         }
         ui.separator();
+        ui.checkbox(
+            &mut self.settings.ribbon,
+            tr(
+                "Giao diện Ribbon (tắt: menu cổ điển)",
+                "Ribbon interface (off: classic menu)",
+            ),
+        );
         ui.checkbox(
             &mut self.settings.single_instance,
             tr(
@@ -437,15 +461,13 @@ impl App {
             if let Some((tab, doc)) = cur!(self) {
                 let n = doc.ed.page_count();
                 let step = if layout.is_facing() { 2 } else { 1 };
-                if ui
-                    .small_button("⏮")
+                if status_icon(ui, "nav.first", false)
                     .on_hover_text(tr("Trang đầu (Home)", "First page (Home)"))
                     .clicked()
                 {
                     tab.goto(0, n);
                 }
-                if ui
-                    .small_button("◀")
+                if status_icon(ui, "nav.prev", false)
                     .on_hover_text(tr("Trang trước (PgUp)", "Previous page (PgUp)"))
                     .clicked()
                 {
@@ -459,15 +481,13 @@ impl App {
                     tab.goto(p - 1, n);
                 }
                 ui.label(format!("/ {n}"));
-                if ui
-                    .small_button("▶")
+                if status_icon(ui, "nav.next", false)
                     .on_hover_text(tr("Trang sau (PgDn)", "Next page (PgDn)"))
                     .clicked()
                 {
                     tab.goto(tab.page + step, n);
                 }
-                if ui
-                    .small_button("⏭")
+                if status_icon(ui, "nav.last", false)
                     .on_hover_text(tr("Trang cuối (End)", "Last page (End)"))
                     .clicked()
                 {
@@ -504,15 +524,13 @@ impl App {
                             }
                         }
                     });
-                if ui
-                    .small_button("−")
+                if status_icon(ui, "view.zoom_out", false)
                     .on_hover_text(tr("Thu nhỏ (Ctrl+−)", "Zoom out (Ctrl+−)"))
                     .clicked()
                 {
                     step_zoom = Some(false);
                 }
-                if ui
-                    .small_button("+")
+                if status_icon(ui, "view.zoom_in", false)
                     .on_hover_text(tr("Phóng to (Ctrl+=)", "Zoom in (Ctrl+=)"))
                     .clicked()
                 {
@@ -520,8 +538,7 @@ impl App {
                 }
                 // chỉnh nhanh: kích thước thật, vừa chiều rộng, vừa trang
                 let actual = tab.fit == Fit::None && (pct - 100.0).abs() < 0.5;
-                if ui
-                    .selectable_label(actual, "1:1")
+                if status_icon(ui, "view.actual_size", actual)
                     .on_hover_text(tr(
                         "Kích thước thật – 100% (Ctrl+8)",
                         "Actual size – 100% (Ctrl+8)",
@@ -530,8 +547,7 @@ impl App {
                 {
                     new_zoom = Some(Z100);
                 }
-                if ui
-                    .selectable_label(tab.fit == Fit::Width, "↔")
+                if status_icon(ui, "view.fit_width", tab.fit == Fit::Width)
                     .on_hover_text(tr(
                         "Vừa chiều rộng: trang rộng bằng cửa sổ (Ctrl+0)",
                         "Fit width: page width matches the window (Ctrl+0)",
@@ -540,8 +556,7 @@ impl App {
                 {
                     new_fit = Some(Fit::Width);
                 }
-                if ui
-                    .selectable_label(tab.fit == Fit::Page, "⛶")
+                if status_icon(ui, "view.fit_page", tab.fit == Fit::Page)
                     .on_hover_text(tr(
                         "Vừa trang: thấy trọn cả trang (Ctrl+9)",
                         "Fit page: show the whole page (Ctrl+9)",
@@ -554,31 +569,30 @@ impl App {
                 for (l, icon, vi, en) in [
                     (
                         Layout::Single,
-                        "▭",
+                        "layout.single",
                         "Một trang (Ctrl+4)",
                         "Single page (Ctrl+4)",
                     ),
                     (
                         Layout::Continuous,
-                        "☰",
+                        "layout.continuous",
                         "Cuộn liên tục (Ctrl+5)",
                         "Continuous (Ctrl+5)",
                     ),
                     (
                         Layout::Facing,
-                        "▭▭",
+                        "layout.facing",
                         "Hai trang (Ctrl+6)",
                         "Side-by-side (Ctrl+6)",
                     ),
                     (
                         Layout::FacingContinuous,
-                        "☷",
+                        "layout.facing_continuous",
                         "Hai trang cuộn liên tục (Ctrl+7)",
                         "Continuous side-by-side (Ctrl+7)",
                     ),
                 ] {
-                    if ui
-                        .selectable_label(layout == l, icon)
+                    if status_icon(ui, icon, layout == l)
                         .on_hover_text(tr(vi, en))
                         .clicked()
                     {
@@ -591,25 +605,24 @@ impl App {
             for (v, icon, vi, en) in [
                 (
                     None,
-                    "▢",
+                    "split.unsplit",
                     "Một khung (Ctrl+Shift+2)",
                     "Unsplit (Ctrl+Shift+2)",
                 ),
                 (
                     Some(SplitDir::Vertical),
-                    "◫",
+                    "split.vertical",
                     "Chia dọc (Ctrl+2)",
                     "Split vertical (Ctrl+2)",
                 ),
                 (
                     Some(SplitDir::Horizontal),
-                    "⊟",
+                    "split.horizontal",
                     "Chia ngang (Ctrl+H)",
                     "Split horizontal (Ctrl+H)",
                 ),
             ] {
-                if ui
-                    .selectable_label(split == v, icon)
+                if status_icon(ui, icon, split == v)
                     .on_hover_text(tr(vi, en))
                     .clicked()
                 {
