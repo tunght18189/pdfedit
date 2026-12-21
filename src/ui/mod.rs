@@ -47,6 +47,7 @@ mod pageops;
 mod ribbon;
 mod panes;
 pub mod settings;
+mod protectui;
 mod signui;
 mod sigtool;
 mod tab;
@@ -61,6 +62,7 @@ use i18n::tr;
 use image::RgbaImage;
 use pdfedit::engine::{init_pdfium, ClipItem, Editor, PageGeom};
 use pdfedit::geom::{Affine, Region, R};
+use pdfedit::protect;
 use pdfium_render::prelude::Pdfium;
 use settings::{Fit, Layout, SessionDoc, Settings, SplitDir};
 use sigtool::SigTool;
@@ -153,6 +155,8 @@ pub struct App {
     pub sig: SigTool,
     /// hộp thoại ký số PDF (chứng thư .pfx/.p12) và xác minh chữ ký
     pub sign: signui::SignUi,
+    /// hộp thoại nhập mật khẩu khi mở PDF có mật khẩu (WO-7a)
+    pub protect: protectui::ProtectUi,
     /// ô sửa chữ đang mở (công cụ Sửa chữ)
     pub text_edit: Option<textool::TextEditState>,
     /// "Giữ khung" khi sửa chữ
@@ -234,6 +238,7 @@ impl App {
             placing: None,
             sig: SigTool::default(),
             sign: Default::default(),
+            protect: Default::default(),
             text_edit: None,
             text_fit: true,
             annot_edit: None,
@@ -357,34 +362,45 @@ impl App {
             return true;
         }
         let r = if is_pdf(p) { Editor::open(pdfium, p) } else { Editor::open_image(pdfium, p) };
+        // PDF có mật khẩu: hỏi mật khẩu (hộp thoại), mở tiếp sau khi nhập đúng
+        if let Err(e) = &r
+            && protect::password_required(e).is_some()
+        {
+            self.protect.ask_open(p.to_path_buf());
+            self.status = format!("{} {}", tr("PDF có mật khẩu:", "Password-protected PDF:"), p.display());
+            return false;
+        }
         match self.report(r) {
-            Some(ed) => {
-                let id = self.new_id();
-                let mut d = DocSlot::new(id, ed);
-                if !is_pdf(p) {
-                    d.source_hint = Some(canon.clone());
-                }
-                self.docs.push(d);
-                self.add_view(self.focus, id);
-                if is_pdf(p) {
-                    self.settings.add_recent(&canon);
-                    // mở lại đúng trang / zoom của lần đóng gần nhất
-                    if let Some(v) = settings::find_view(&self.settings.file_views, &canon).cloned()
-                        && let Some((t, doc)) = cur!(self)
-                    {
-                        t.fit = v.fit;
-                        if v.zoom > 0.0 {
-                            t.zoom = v.zoom;
-                        }
-                        let n = doc.ed.page_count();
-                        t.goto(v.page, n);
-                    }
-                }
-                self.status = format!("{} {}", tr("Đã mở", "Opened"), p.display());
-                true
-            }
+            Some(ed) => self.attach_opened(p, canon, ed),
             None => false,
         }
+    }
+
+    /// Gắn tài liệu vừa mở được vào một tab mới ở khung đang chọn (dùng cả sau khi nhập mật khẩu).
+    pub(super) fn attach_opened(&mut self, p: &Path, canon: PathBuf, ed: Editor) -> bool {
+        let id = self.new_id();
+        let mut d = DocSlot::new(id, ed);
+        if !is_pdf(p) {
+            d.source_hint = Some(canon.clone());
+        }
+        self.docs.push(d);
+        self.add_view(self.focus, id);
+        if is_pdf(p) {
+            self.settings.add_recent(&canon);
+            // mở lại đúng trang / zoom của lần đóng gần nhất
+            if let Some(v) = settings::find_view(&self.settings.file_views, &canon).cloned()
+                && let Some((t, doc)) = cur!(self)
+            {
+                t.fit = v.fit;
+                if v.zoom > 0.0 {
+                    t.zoom = v.zoom;
+                }
+                let n = doc.ed.page_count();
+                t.goto(v.page, n);
+            }
+        }
+        self.status = format!("{} {}", tr("Đã mở", "Opened"), p.display());
+        true
     }
 
     fn open_path_any(&mut self, p: &Path) {
@@ -621,7 +637,13 @@ impl App {
                 Err(e) => {
                     ok = false;
                     let name = path.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
-                    self.status = format!("{} {name}: {e:#}", tr("Không mở được", "Could not open"));
+                    if protect::password_required(&e).is_some() {
+                        // khôi phục phiên gặp file có mật khẩu (không lưu mật khẩu): hỏi lại, mở sau như tab mới
+                        self.protect.ask_open(path.clone());
+                        self.status = format!("{} {name}", tr("PDF có mật khẩu:", "Password-protected PDF:"));
+                    } else {
+                        self.status = format!("{} {name}: {e:#}", tr("Không mở được", "Could not open"));
+                    }
                     self.drop_failed_doc(id);
                 }
             }
@@ -1227,6 +1249,7 @@ impl App {
 
         self.signature_window(&ctx);
         self.sign_window(&ctx);
+        self.protect_window(&ctx);
         self.goto_dialog(&ctx);
         self.props_dialog(&ctx);
         self.ocr_window(&ctx);

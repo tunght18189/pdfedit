@@ -135,6 +135,8 @@ pub struct Editor {
     pub doc: Doc,
     pub path: Option<PathBuf>,
     pub dirty: bool,
+    /// file gốc có mã hoá (mở bằng mật khẩu hoặc chỉ bị hạn chế quyền); PDFium giữ mã hoá khi lưu
+    pub encrypted: bool,
     undo: Vec<Undo>,
     redo: Vec<Undo>,
     /// tăng mỗi khi trang thay đổi -> giao diện biết để render lại
@@ -185,12 +187,20 @@ impl Editor {
         Ok(Self::from_doc(pdfium, doc, None))
     }
 
+    /// Mở PDF không mật khẩu. File cần mật khẩu trả về lỗi `protect::PasswordRequired`
+    /// (nhận biết bằng `protect::password_required`).
     pub fn open(pdfium: &'static Pdfium, path: &Path) -> Result<Self> {
+        Self::open_with_password(pdfium, path, None)
+    }
+
+    /// Mở PDF, kèm mật khẩu nếu có. Thiếu/sai mật khẩu -> lỗi `protect::PasswordRequired`.
+    pub fn open_with_password(pdfium: &'static Pdfium, path: &Path, password: Option<&str>) -> Result<Self> {
         let bytes = std::fs::read(path).with_context(|| format!("Không đọc được {}", path.display()))?;
-        let doc = pdfium
-            .load_pdf_from_byte_vec(bytes, None)
-            .map_err(|e| anyhow!("Không mở được PDF: {e}"))?;
-        Ok(Self::from_doc(pdfium, doc, Some(path.to_path_buf())))
+        let encrypted = crate::protect::looks_encrypted(&bytes);
+        let doc = crate::protect::load(pdfium, bytes, password)?;
+        let mut ed = Self::from_doc(pdfium, doc, Some(path.to_path_buf()));
+        ed.encrypted = encrypted;
+        Ok(ed)
     }
 
     /// Tạo tài liệu mới từ một file ảnh (mỗi ảnh = 1 trang).
@@ -209,6 +219,7 @@ impl Editor {
             doc,
             path,
             dirty: false,
+            encrypted: false,
             undo: vec![],
             redo: vec![],
             page_versions: vec![1; n],
@@ -1228,7 +1239,7 @@ impl Editor {
         if ext != "pdf" {
             return Ok(1);
         }
-        let d = self.pdfium.load_pdf_from_byte_vec(std::fs::read(path)?, None).map_err(|e| anyhow!("Không mở được {}: {e}", path.display()))?;
+        let d = crate::protect::load_other(self.pdfium, std::fs::read(path)?, path)?;
         Ok(d.pages().len() as usize)
     }
 
@@ -1260,7 +1271,7 @@ impl Editor {
         let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
         let tmp_doc;
         let src: &PdfDocument = if ext == "pdf" {
-            tmp_doc = self.pdfium.load_pdf_from_byte_vec(std::fs::read(path)?, None).map_err(|e| anyhow!("Không mở được {}: {e}", path.display()))?;
+            tmp_doc = crate::protect::load_other(self.pdfium, std::fs::read(path)?, path)?;
             &tmp_doc
         } else {
             // ảnh: tạo PDF một trang
@@ -1357,10 +1368,7 @@ impl Editor {
         let at = at.min(self.page_count());
         if ext == "pdf" {
             let bytes = std::fs::read(path)?;
-            let src = self
-                .pdfium
-                .load_pdf_from_byte_vec(bytes, None)
-                .map_err(|e| anyhow!("Không mở được {}: {e}", path.display()))?;
+            let src = crate::protect::load_other(self.pdfium, bytes, path)?;
             let n = src.pages().len();
             if n == 0 {
                 return Ok(0);
