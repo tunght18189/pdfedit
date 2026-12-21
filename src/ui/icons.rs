@@ -218,6 +218,8 @@ pub fn for_command(id: &str) -> Option<Icon> {
         "page.select_all" => (SelectAll, n),
         "tools.ocr" => (Text("OCR"), n),
         "tools.signature" => (Signature, n),
+        "protect.sign" => (Signature, B::Star),
+        "protect.verify" => (Doc, B::Star),
         "tools.default_app" => (Pin, n),
         "tools.remove_assoc" => (Link, B::X),
         "tools.insert_image" => (Picture, B::Plus),

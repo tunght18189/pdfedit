@@ -47,6 +47,7 @@ mod pageops;
 mod ribbon;
 mod panes;
 pub mod settings;
+mod signui;
 mod sigtool;
 mod tab;
 mod tabbar;
@@ -150,6 +151,8 @@ pub struct App {
     pub clip: Option<ClipItem>,
     pub placing: Option<(RgbaImage, Option<TextureHandle>)>,
     pub sig: SigTool,
+    /// hộp thoại ký số PDF (chứng thư .pfx/.p12) và xác minh chữ ký
+    pub sign: signui::SignUi,
     /// ô sửa chữ đang mở (công cụ Sửa chữ)
     pub text_edit: Option<textool::TextEditState>,
     /// "Giữ khung" khi sửa chữ
@@ -230,6 +233,7 @@ impl App {
             clip: None,
             placing: None,
             sig: SigTool::default(),
+            sign: Default::default(),
             text_edit: None,
             text_fit: true,
             annot_edit: None,
@@ -516,6 +520,13 @@ impl App {
         } else {
             None
         };
+        // không ghi đè lên file đã có chữ ký số (sẽ làm hỏng chữ ký)
+        if let Some(target) = path.as_deref().or(ed.path.as_deref())
+            && let Some(msg) = signui::signed_file_block_msg(target)
+        {
+            self.status = msg.into();
+            return false;
+        }
         let r = ed.save(path.as_deref());
         if self.report(r).is_some() {
             // đã lưu xong; nếu thiếu tài liệu/đường dẫn (không xảy ra bình thường) thì coi như lưu được, bỏ qua phần ghi nhớ
@@ -1215,6 +1226,7 @@ impl App {
             }
 
         self.signature_window(&ctx);
+        self.sign_window(&ctx);
         self.goto_dialog(&ctx);
         self.props_dialog(&ctx);
         self.ocr_window(&ctx);

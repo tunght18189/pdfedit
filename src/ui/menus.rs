@@ -99,6 +99,10 @@ impl App {
             self.cmd_item(ui, ctx, "tools.remove_assoc");
             self.cmd_item(ui, ctx, "tools.insert_image");
         });
+        ui.menu_button(tr("Bảo vệ", "Protect"), |ui| {
+            self.cmd_item(ui, ctx, "protect.sign");
+            self.cmd_item(ui, ctx, "protect.verify");
+        });
         ui.menu_button("✨ AI", |ui| self.ai_menu(ui));
         ui.menu_button(tr("Cửa sổ", "Window"), |ui| self.window_menu(ui, ctx));
         ui.menu_button(tr("Trợ giúp", "Help"), |ui| self.help_menu(ui));
