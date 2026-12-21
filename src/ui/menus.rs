@@ -107,6 +107,7 @@ impl App {
         });
         ui.menu_button(tr("Chuyển đổi", "Convert"), |ui| {
             self.cmd_item(ui, ctx, "convert.docx");
+            self.cmd_item(ui, ctx, "convert.xlsx");
             self.cmd_item(ui, ctx, "convert.txt");
             self.cmd_item(ui, ctx, "convert.md");
             ui.separator();

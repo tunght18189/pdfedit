@@ -6,5 +6,6 @@ pub mod image;
 pub mod md;
 pub mod ooxml;
 pub mod txt;
+pub mod xlsx;
 #[cfg(test)]
 pub mod xmlcheck;

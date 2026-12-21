@@ -342,6 +342,8 @@ pub struct Table {
     pub col_widths: Vec<f32>,
     /// số hàng tiêu đề ở đầu bảng
     pub header_rows: usize,
+    /// chiều cao từng hàng trên trang (point); rỗng = theo chữ
+    pub row_heights: Vec<f32>,
     pub space_before: f32,
 }
 

@@ -525,8 +525,17 @@ impl Writer<'_> {
         let empty = Cell::default();
         for r in 0..t.rows.len() {
             out.push_str("<w:tr>");
-            if r < t.header_rows {
-                out.push_str("<w:trPr><w:tblHeader/></w:trPr>");
+            let height = t.row_heights.get(r).copied().filter(|h| *h > 6.0);
+            if r < t.header_rows || height.is_some() {
+                out.push_str("<w:trPr>");
+                if let Some(h) = height {
+                    // chiều cao tối thiểu như trên trang; chữ dài hơn thì hàng tự giãn
+                    let _ = write!(out, r#"<w:trHeight w:val="{}" w:hRule="atLeast"/>"#, tw(h));
+                }
+                if r < t.header_rows {
+                    out.push_str("<w:tblHeader/>");
+                }
+                out.push_str("</w:trPr>");
             }
             let mut c = 0;
             while c < ncol {
