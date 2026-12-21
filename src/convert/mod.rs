@@ -1,11 +1,14 @@
-//! Chuyển đổi PDF sang định dạng khác (WO-8). Lát 8a: IR, TXT, Markdown, ảnh PNG/JPG.
+//! Chuyển đổi PDF sang định dạng khác (WO-8): TXT, Markdown, Word (DOCX), ảnh PNG/JPG.
 //!
 //! Luồng: `extract::extract_page` (luồng chính, đọc `Editor` đang mở) → `RawPage` (dữ liệu thuần)
-//! → `Converter::push` (luồng nền: dựng IR, ghi ảnh ngay) → `Converter::finish` (ghi file chữ).
+//! → `Converter::push` (luồng nền: dàn trang thành IR bằng `layout`, ghi ảnh ngay) →
+//! `Converter::finish` (bước cả tài liệu: tiêu đề, header/footer; ghi file).
 //! Không sửa file PDF gốc, không ghi nội dung trang ra log, không gửi dữ liệu ra ngoài.
 
 pub mod extract;
 pub mod ir;
+pub mod layout;
+pub mod tables;
 #[cfg(test)]
 mod testpdf;
 pub mod writers;
@@ -14,7 +17,9 @@ pub use extract::{ExtractOptions, RawPage, extract_page};
 pub use ir::{Block, Document, Page};
 
 use anyhow::{Context, Result, bail};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use writers::image::{ImageKind, ImageOptions};
 use writers::md::MdOptions;
 use writers::txt::TxtOptions;
@@ -22,6 +27,7 @@ use writers::txt::TxtOptions;
 /// Định dạng đích.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Format {
+    Docx,
     Txt,
     Markdown,
     Png,
@@ -29,19 +35,30 @@ pub enum Format {
 }
 
 impl Format {
-    pub const ALL: [Format; 4] = [Format::Txt, Format::Markdown, Format::Png, Format::Jpeg];
+    pub const ALL: [Format; 5] = [
+        Format::Docx,
+        Format::Txt,
+        Format::Markdown,
+        Format::Png,
+        Format::Jpeg,
+    ];
 
     pub fn ext(self) -> &'static str {
         match self {
+            Format::Docx => "docx",
             Format::Txt => "txt",
             Format::Markdown => "md",
             Format::Png => "png",
             Format::Jpeg => "jpg",
         }
     }
-    /// Mỗi trang một file ảnh (đích là thư mục), ngược lại một file chữ.
+    /// Mỗi trang một file ảnh (đích là thư mục), ngược lại một file.
     pub fn is_image(self) -> bool {
         matches!(self, Format::Png | Format::Jpeg)
+    }
+    /// Có giữ ảnh nhúng trong trang không.
+    fn keeps_images(self) -> bool {
+        matches!(self, Format::Docx | Format::Markdown)
     }
 }
 
@@ -55,20 +72,26 @@ pub struct Options {
     pub dpi: u32,
     /// chất lượng JPEG 1..=100
     pub jpeg_quality: u8,
-    /// đánh dấu ngắt trang (TXT: form feed, MD: `---`)
+    /// đánh dấu ngắt trang (TXT: form feed, MD: `---`, DOCX: ngắt trang)
     pub page_breaks: bool,
-    /// giữ xuống dòng như trên trang
+    /// giữ xuống dòng như trên trang (TXT, MD)
     pub keep_line_breaks: bool,
+    /// dò bảng
+    pub tables: bool,
+    /// bỏ số trang, header/footer lặp lại
+    pub drop_headers: bool,
 }
 
 impl Default for Options {
     fn default() -> Self {
         Options {
-            format: Format::Txt,
+            format: Format::Docx,
             dpi: 150,
             jpeg_quality: 90,
             page_breaks: true,
-            keep_line_breaks: true,
+            keep_line_breaks: false,
+            tables: true,
+            drop_headers: true,
         }
     }
 }
@@ -76,12 +99,12 @@ impl Default for Options {
 impl Options {
     /// Cần trích gì từ PDFium cho định dạng này.
     pub fn extract_options(&self) -> ExtractOptions {
+        let image = self.format.is_image();
         ExtractOptions {
-            text: !self.format.is_image(),
-            render_dpi: self
-                .format
-                .is_image()
-                .then_some(self.dpi.clamp(MIN_DPI, MAX_DPI) as f32),
+            text: !image,
+            images: self.format.keeps_images(),
+            render_dpi: image.then_some(self.dpi.clamp(MIN_DPI, MAX_DPI) as f32),
+            ocr_dpi: None,
         }
     }
     pub fn image_options(&self) -> ImageOptions {
@@ -97,12 +120,19 @@ impl Options {
             dpi: self.dpi.clamp(MIN_DPI, MAX_DPI),
         }
     }
+    fn layout_options(&self) -> layout::LayoutOptions {
+        layout::LayoutOptions {
+            drop_page_numbers: self.drop_headers,
+            tables: self.tables,
+            images: self.format.keeps_images(),
+        }
+    }
 }
 
 /// Nơi ghi kết quả.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Output {
-    /// một file chữ (TXT/MD)
+    /// một file (TXT/MD/DOCX)
     File(PathBuf),
     /// thư mục + tên gốc cho ảnh từng trang (`<base>_NNN.png`)
     Dir { dir: PathBuf, base: String },
@@ -113,8 +143,11 @@ pub enum Output {
 pub struct Summary {
     pub pages: usize,
     pub files: Vec<PathBuf>,
-    /// trang scan chưa có lớp chữ (0-based): cần OCR trước
+    /// trang scan chưa có lớp chữ (0-based): cần OCR
     pub needs_ocr: Vec<usize>,
+    /// trang đã nhận dạng chữ bằng OCR khi chuyển đổi
+    pub ocr_pages: Vec<usize>,
+    pub tables: usize,
 }
 
 /// "1-3, 5" → [0, 1, 2, 4] (bỏ trùng, bỏ số ngoài 1..=n, giữ thứ tự người dùng nhập).
@@ -180,6 +213,101 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
     Ok(())
 }
 
+/// (tên font PDF, đậm, nghiêng, có chân, đơn cách)
+type FontKey = (String, bool, bool, bool, bool);
+
+/// Tên font máy cho một đoạn chữ (qua `fontmatch`), nhớ đệm theo tên font PDF + kiểu.
+pub fn font_family(s: &ir::Span) -> String {
+    static CACHE: Mutex<Option<HashMap<FontKey, String>>> = Mutex::new(None);
+    let key = (s.font.clone(), s.bold, s.italic, s.serif, s.fixed);
+    if let Ok(g) = CACHE.lock()
+        && let Some(f) = g.as_ref().and_then(|m| m.get(&key))
+    {
+        return f.clone();
+    }
+    let fallback = if s.fixed {
+        "Courier New"
+    } else if s.serif || s.font.is_empty() {
+        "Times New Roman"
+    } else {
+        "Arial"
+    };
+    let fam = if s.font.is_empty() {
+        fallback.to_string()
+    } else {
+        let installed = crate::fontmatch::find(&crate::fontmatch::FontQuery {
+            pdf_name: s.font.clone(),
+            bold: s.bold,
+            italic: s.italic,
+            serif: s.serif,
+            fixed: s.fixed,
+        })
+        .map(|(_, f)| f);
+        let named = family_from_pdf_name(&s.font);
+        // `find` có thể trả font "cùng loại" khi máy không cài đúng font: khi đó giữ tên gốc
+        let same = |a: &str, b: &str| {
+            let (a, b) = (
+                crate::fontmatch::normalize(a),
+                crate::fontmatch::normalize(b),
+            );
+            a.len() >= 3 && b.len() >= 3 && (a.starts_with(&b) || b.starts_with(&a))
+        };
+        match (installed, named) {
+            (Some(i), Some(n)) if !same(&i, &n) => Some(n),
+            (i, n) => i.or(n),
+        }
+        .unwrap_or_else(|| fallback.to_string())
+    };
+    if let Ok(mut g) = CACHE.lock() {
+        g.get_or_insert_with(HashMap::new).insert(key, fam.clone());
+    }
+    fam
+}
+
+/// Tên họ font đọc được từ tên font PDF khi máy không cài font đó: Word sẽ dùng đúng font nếu máy
+/// người nhận có, ngược lại tự thay thế. "ABCDEF+TimesNewRomanPS-BoldMT" → "Times New Roman".
+/// Tên vô nghĩa (F1, T3, …) → `None`.
+pub fn family_from_pdf_name(name: &str) -> Option<String> {
+    let (fam, _) = crate::fontmatch::split_pdf_name(name);
+    let mut f = fam.trim().to_string();
+    for suf in ["PSMT", "MT", "PS"] {
+        if f.len() > suf.len() + 2 && f.ends_with(suf) {
+            f.truncate(f.len() - suf.len());
+        }
+    }
+    match f.to_ascii_lowercase().as_str() {
+        "helvetica" | "arialmt" => return Some("Arial".into()),
+        "times" | "timesroman" | "times-roman" => return Some("Times New Roman".into()),
+        "courier" => return Some("Courier New".into()),
+        _ => {}
+    }
+    let letters = f.chars().filter(char::is_ascii_alphabetic).count();
+    if letters < 3
+        || !f.chars().next().is_some_and(|c| c.is_ascii_alphabetic())
+        || f.chars().filter(char::is_ascii_digit).count() * 2 > letters
+    {
+        return None;
+    }
+    if f.contains(' ') {
+        return Some(f);
+    }
+    // CamelCase → có dấu cách ("SegoeUI" → "Segoe UI")
+    let cs: Vec<char> = f.chars().collect();
+    let mut out = String::new();
+    for (i, &c) in cs.iter().enumerate() {
+        if i > 0
+            && c.is_ascii_uppercase()
+            && (cs[i - 1].is_ascii_lowercase()
+                || (cs[i - 1].is_ascii_uppercase()
+                    && cs.get(i + 1).is_some_and(|n| n.is_ascii_lowercase())))
+        {
+            out.push(' ');
+        }
+        out.push(if c == '_' { ' ' } else { c });
+    }
+    Some(out)
+}
+
 /// Bộ chuyển đổi chạy trên luồng nền: nhận từng trang thô, ghi kết quả.
 pub struct Converter {
     opt: Options,
@@ -214,13 +342,17 @@ impl Converter {
         })
     }
 
-    /// Xử lý một trang: ảnh thì ghi file ngay (giải phóng bộ nhớ), chữ thì gom lại chờ `finish`.
+    /// Xử lý một trang: ảnh thì ghi file ngay (giải phóng bộ nhớ), còn lại dàn trang và gom lại
+    /// chờ `finish`.
     pub fn push(&mut self, raw: RawPage) -> Result<()> {
-        let image = self.opt.format.is_image();
-        let mut page = extract::build_page(raw, !image);
         self.summary.pages += 1;
         match &self.out {
             Output::Dir { dir, base } => {
+                let page = Page {
+                    index: raw.index,
+                    raster: raw.raster,
+                    ..Default::default()
+                };
                 let target = dir.join(writers::image::file_name(
                     base,
                     page.index,
@@ -237,9 +369,18 @@ impl Converter {
                 self.summary.files.push(f);
             }
             Output::File(_) => {
+                let mut page = layout::layout_page(raw, &self.opt.layout_options());
                 if page.needs_ocr {
                     self.summary.needs_ocr.push(page.index);
                 }
+                if page.ocr {
+                    self.summary.ocr_pages.push(page.index);
+                }
+                self.summary.tables += page
+                    .blocks
+                    .iter()
+                    .filter(|b| matches!(b, Block::Table(_)))
+                    .count();
                 page.raster = None;
                 self.doc.pages.push(page);
             }
@@ -247,18 +388,65 @@ impl Converter {
         Ok(())
     }
 
-    /// Ghi file chữ (TXT/MD). Trả về tóm tắt.
+    /// Ghi file (TXT/MD/DOCX). Trả về tóm tắt.
     pub fn finish(mut self) -> Result<Summary> {
         if let Output::File(path) = &self.out {
-            let text = render_text(&self.doc, &self.opt)?;
-            write_atomic(path, text.as_bytes())?;
-            self.summary.files.push(path.clone());
+            if self.opt.drop_headers || self.opt.format != Format::Txt {
+                layout::finalize(&mut self.doc);
+            }
+            match self.opt.format {
+                Format::Docx => {
+                    let title = path
+                        .file_stem()
+                        .map(|s| s.to_string_lossy().into_owned())
+                        .unwrap_or_default();
+                    let bytes = writers::docx::write(
+                        &self.doc,
+                        &writers::docx::DocxOptions {
+                            page_breaks: self.opt.page_breaks,
+                            title,
+                        },
+                        &font_family,
+                    )?;
+                    write_atomic(path, &bytes)?;
+                }
+                Format::Markdown => {
+                    let stem = path
+                        .file_stem()
+                        .map(|s| s.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| "document".into());
+                    let dir_name = format!("{stem}_images");
+                    let md = MdOptions {
+                        page_breaks: self.opt.page_breaks,
+                        keep_line_breaks: self.opt.keep_line_breaks,
+                        image_dir: Some(dir_name.clone()),
+                    };
+                    let (text, images) = writers::md::write_with_images(&self.doc, &md);
+                    if !images.is_empty() {
+                        let dir = path.parent().unwrap_or(Path::new(".")).join(&dir_name);
+                        std::fs::create_dir_all(&dir)
+                            .with_context(|| format!("Không tạo được {}", dir.display()))?;
+                        for (name, bytes) in &images {
+                            let f = dir.join(name);
+                            std::fs::write(&f, bytes)
+                                .with_context(|| format!("Không ghi được {}", f.display()))?;
+                        }
+                        self.summary.files.push(dir);
+                    }
+                    write_atomic(path, text.as_bytes())?;
+                }
+                _ => {
+                    let text = render_text(&self.doc, &self.opt)?;
+                    write_atomic(path, text.as_bytes())?;
+                }
+            }
+            self.summary.files.insert(0, path.clone());
         }
         Ok(self.summary)
     }
 }
 
-/// Chữ của cả tài liệu theo định dạng TXT / Markdown.
+/// Chữ của cả tài liệu theo định dạng TXT / Markdown (Markdown không kèm ảnh).
 pub fn render_text(doc: &Document, opt: &Options) -> Result<String> {
     Ok(match opt.format {
         Format::Txt => writers::txt::write(
@@ -273,15 +461,16 @@ pub fn render_text(doc: &Document, opt: &Options) -> Result<String> {
             &MdOptions {
                 page_breaks: opt.page_breaks,
                 keep_line_breaks: opt.keep_line_breaks,
+                image_dir: None,
             },
         ),
-        Format::Png | Format::Jpeg => bail!("{} không phải định dạng chữ", opt.format.ext()),
+        f => bail!("{} không phải định dạng chữ", f.ext()),
     })
 }
 
 #[cfg(test)]
 mod tests {
-    use super::extract::RawRun;
+    use super::extract::RawWord;
     use super::ir::BBox;
     use super::*;
 
@@ -300,12 +489,16 @@ mod tests {
             index,
             width: 600.0,
             height: 800.0,
-            runs: vec![RawRun {
-                text: text.into(),
-                bbox: BBox::new(50.0, 50.0, 300.0, 62.0),
-                size: 12.0,
-                ..Default::default()
-            }],
+            words: text
+                .split(' ')
+                .enumerate()
+                .map(|(i, w)| RawWord {
+                    text: w.into(),
+                    bbox: BBox::new(50.0 + i as f32 * 60.0, 50.0, 100.0 + i as f32 * 60.0, 62.0),
+                    size: 12.0,
+                    ..Default::default()
+                })
+                .collect(),
             ..Default::default()
         }
     }
@@ -326,7 +519,9 @@ mod tests {
             o.extract_options(),
             ExtractOptions {
                 text: true,
-                render_dpi: None
+                images: true,
+                render_dpi: None,
+                ocr_dpi: None
             }
         );
         o.format = Format::Jpeg;
@@ -335,7 +530,9 @@ mod tests {
             o.extract_options(),
             ExtractOptions {
                 text: false,
-                render_dpi: Some(MAX_DPI as f32)
+                images: false,
+                render_dpi: Some(MAX_DPI as f32),
+                ocr_dpi: None
             }
         );
         assert_eq!(o.image_options().kind, ImageKind::Jpeg { quality: 90 });
@@ -347,6 +544,7 @@ mod tests {
         let out = d.join("ket-qua.txt");
         let mut c = Converter::new(
             Options {
+                format: Format::Txt,
                 page_breaks: false,
                 ..Default::default()
             },
@@ -451,6 +649,28 @@ mod tests {
     }
 
     #[test]
+    fn font_family_names_from_pdf() {
+        assert_eq!(
+            family_from_pdf_name("ABCDEF+TimesNewRomanPS-BoldMT").as_deref(),
+            Some("Times New Roman")
+        );
+        assert_eq!(
+            family_from_pdf_name("BCDEEE+Aptos").as_deref(),
+            Some("Aptos")
+        );
+        assert_eq!(
+            family_from_pdf_name("SegoeUI-Bold").as_deref(),
+            Some("Segoe UI")
+        );
+        assert_eq!(
+            family_from_pdf_name("Helvetica-Bold").as_deref(),
+            Some("Arial")
+        );
+        assert_eq!(family_from_pdf_name("F1"), None);
+        assert_eq!(family_from_pdf_name("T3_0"), None);
+    }
+
+    #[test]
     fn same_path_ignores_case_on_windows() {
         let d = tmp_dir("case");
         let a = d.join("Goc.pdf");
@@ -473,21 +693,39 @@ mod tests {
         let opt = ExtractOptions {
             text: true,
             render_dpi: Some(72.0),
+            ..Default::default()
         };
         let p0 = extract_page(&ed, 0, &opt).expect("trang 1");
         let p1 = extract_page(&ed, 1, &opt).expect("trang 2");
         assert_eq!(p0.rotation, 0);
         assert_eq!(p1.rotation, 90);
+        // chữ đứng dọc trên trang xoay → khung dàn trang quay lại cho chữ nằm ngang
         assert!(
-            (p1.width - t::H).abs() < 1.0 && (p1.height - t::W).abs() < 1.0,
+            (p1.width - t::W).abs() < 1.0 && (p1.height - t::H).abs() < 1.0,
             "{} x {}",
             p1.width,
             p1.height
         );
+        let landscape = extract_page(
+            &ed,
+            1,
+            &ExtractOptions {
+                text: false,
+                render_dpi: Some(72.0),
+                ..Default::default()
+            },
+        )
+        .expect("ảnh");
+        let r1 = landscape.raster.as_ref().expect("ảnh");
+        assert_eq!(
+            (r1.width(), landscape.width.round()),
+            (t::H.round() as u32, t::H.round())
+        );
         let r0 = p0.raster.as_ref().expect("ảnh");
         assert_eq!(r0.width(), t::W.round() as u32);
+        let lo = layout::LayoutOptions::default();
         let doc = Document {
-            pages: vec![extract::build_page(p0, true), extract::build_page(p1, true)],
+            pages: vec![layout::layout_page(p0, &lo), layout::layout_page(p1, &lo)],
         };
         let txt = writers::txt::write(
             &doc,
@@ -500,5 +738,55 @@ mod tests {
             txt,
             "Invoice number 001\nSecond line here\n\nRotated page\n"
         );
+    }
+
+    /// Kiểm tra thủ công với PDF thật: `PDFEDIT_CONVERT_IN=a.pdf PDFEDIT_CONVERT_OUT=thu-muc
+    /// cargo test --lib manual_convert -- --ignored`. Ghi `<tên>.docx/.md/.txt` vào thư mục ra.
+    #[test]
+    #[ignore]
+    fn manual_convert() {
+        let (Ok(inp), Ok(out)) = (
+            std::env::var("PDFEDIT_CONVERT_IN"),
+            std::env::var("PDFEDIT_CONVERT_OUT"),
+        ) else {
+            return;
+        };
+        let pdfium = crate::engine::init_pdfium().expect("pdfium");
+        let ed = crate::engine::Editor::open(pdfium, Path::new(&inp)).expect("mở");
+        let stem = Path::new(&inp)
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let png = std::env::var("PDFEDIT_CONVERT_PNG").is_ok();
+        let formats: &[Format] = if png {
+            &[Format::Png]
+        } else {
+            &[Format::Docx, Format::Markdown, Format::Txt]
+        };
+        for &f in formats {
+            let opt = Options {
+                format: f,
+                dpi: 60,
+                ..Default::default()
+            };
+            let target = if png {
+                Output::Dir {
+                    dir: PathBuf::from(&out),
+                    base: stem.clone(),
+                }
+            } else {
+                Output::File(Path::new(&out).join(format!("{stem}.{}", f.ext())))
+            };
+            let mut c = Converter::new(opt, target, Some(Path::new(&inp))).expect("tạo");
+            for i in 0..ed.page_count() {
+                c.push(extract_page(&ed, i, &opt.extract_options()).expect("trích"))
+                    .expect("trang");
+            }
+            let s = c.finish().expect("ghi");
+            eprintln!(
+                "{:?}: {} trang, {} bảng, {:?}",
+                f, s.pages, s.tables, s.files
+            );
+        }
     }
 }

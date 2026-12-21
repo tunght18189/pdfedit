@@ -2,7 +2,6 @@
 //! Toạ độ truyền vào theo kiểu hiển thị: gốc trên-trái, y hướng xuống (trang A4 595×842).
 #![allow(dead_code)] // các hàm dựng dùng dần ở lát 8b–8d
 
-
 use crate::engine::{Editor, init_pdfium};
 use pdfium_render::prelude::*;
 

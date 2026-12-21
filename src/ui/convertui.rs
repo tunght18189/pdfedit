@@ -1,4 +1,4 @@
-//! Hộp thoại Chuyển đổi PDF (WO-8a): TXT, Markdown, ảnh PNG/JPG.
+//! Hộp thoại Chuyển đổi PDF (WO-8): Word (DOCX), TXT, Markdown, ảnh PNG/JPG.
 //!
 //! Theo mẫu `ocrui.rs`: mỗi khung hình luồng chính trích thô vài trang (PDFium không `Send`) và gửi
 //! sang luồng nền; luồng nền dựng IR và ghi file (`pdfedit::convert::Converter`). Có tiến độ và
@@ -69,6 +69,10 @@ const DPI_PRESETS: [u32; 6] = [72, 96, 150, 200, 300, 600];
 
 fn format_label(f: Format) -> &'static str {
     match f {
+        Format::Docx => tr(
+            "Word (.docx) — giữ bố cục, bảng, ảnh",
+            "Word (.docx) — keeps layout, tables, images",
+        ),
         Format::Txt => tr("Văn bản (.txt)", "Plain text (.txt)"),
         Format::Markdown => tr("Markdown (.md)", "Markdown (.md)"),
         Format::Png => tr("Ảnh PNG (mỗi trang một file)", "PNG images (one per page)"),
@@ -185,15 +189,22 @@ impl App {
                         }
                         ui.label(egui::RichText::new(tr("Tên file: <tên tài liệu>_001.png… trong thư mục bạn chọn (file trùng tên sẽ bị ghi đè).", "File names: <document>_001.png… in the folder you pick (same-name files are overwritten).")).small().weak());
                     } else {
-                        ui.checkbox(&mut c.opt.keep_line_breaks, tr("Giữ xuống dòng như trên trang", "Keep line breaks as on the page"));
-                        ui.checkbox(
-                            &mut c.opt.page_breaks,
-                            if c.opt.format == Format::Txt { tr("Đánh dấu ngắt trang (ký tự form feed)", "Mark page breaks (form feed)") } else { tr("Kẻ đường ngang giữa các trang (---)", "Horizontal rule between pages (---)") },
-                        );
+                        let f = c.opt.format;
+                        if f != Format::Docx {
+                            ui.checkbox(&mut c.opt.keep_line_breaks, tr("Giữ xuống dòng như trên trang (không nối dòng thành đoạn)", "Keep line breaks as on the page (don't reflow paragraphs)"));
+                        }
+                        let pb = match f {
+                            Format::Txt => tr("Đánh dấu ngắt trang (ký tự form feed)", "Mark page breaks (form feed)"),
+                            Format::Markdown => tr("Kẻ đường ngang giữa các trang (---)", "Horizontal rule between pages (---)"),
+                            _ => tr("Mỗi trang PDF bắt đầu trang Word mới", "Start each PDF page on a new Word page"),
+                        };
+                        ui.checkbox(&mut c.opt.page_breaks, pb);
+                        ui.checkbox(&mut c.opt.tables, tr("Nhận dạng bảng", "Detect tables"));
+                        ui.checkbox(&mut c.opt.drop_headers, tr("Bỏ số trang, đầu/chân trang lặp lại", "Drop page numbers and repeated headers/footers"));
                         ui.label(
                             egui::RichText::new(tr(
-                                "Bản này giữ chữ và đoạn văn theo thứ tự đọc (một cột). Tiêu đề, danh sách, bảng và xuất Word/Excel sẽ có ở bản sau.",
-                                "This version keeps text and paragraphs in reading order (single column). Headings, lists, tables and Word/Excel export come later.",
+                                "Tự nhận dạng cột, đoạn văn, tiêu đề, danh sách, bảng và ảnh; giữ font, cỡ chữ, đậm/nghiêng, màu và căn lề.",
+                                "Detects columns, paragraphs, headings, lists, tables and images; keeps fonts, sizes, bold/italic, colours and alignment.",
                             ))
                             .small()
                             .weak(),
@@ -357,7 +368,7 @@ impl App {
         };
         let cancelled = job.cancel.load(Ordering::Relaxed);
         // render ảnh nặng: mỗi khung hình một trang để giao diện không khựng
-        let mut budget = if job.extract.render_dpi.is_some() {
+        let mut budget = if job.extract.render_dpi.is_some() || job.extract.images {
             1
         } else {
             4
