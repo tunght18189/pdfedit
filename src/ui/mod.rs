@@ -34,6 +34,7 @@ macro_rules! pane_cur {
 
 mod aiui;
 mod annotui;
+mod commands;
 pub mod assoc;
 mod ctxmenu;
 mod findbar;

@@ -68,6 +68,8 @@ pub fn kind_name(k: AnnotKind) -> &'static str {
     }
 }
 
+/// Phím tắt gốc của từng công cụ chú thích; nguồn chính nay là Registry (commands.rs), giữ lại để test đối chiếu.
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn kind_key(k: AnnotKind) -> Key {
     match k {
         AnnotKind::Note => Key::N,
