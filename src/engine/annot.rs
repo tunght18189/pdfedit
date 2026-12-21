@@ -681,7 +681,10 @@ impl Editor {
     /// Hộp chữ: annotation Stamp chứa khung + chữ (font máy nhúng vào file).
     fn create_textbox(&mut self, page: usize, spec: &AnnotSpec) -> Result<usize> {
         let st = spec.style.clone();
-        let b = spec.bounds();
+        // Bố cục theo chiều ĐANG HIỂN THỊ (trang có /Rotate): hộp `d` ở toạ độ hiển thị, y hướng xuống.
+        // Chữ được xoay ngược lại trong toạ độ trang để sau khi PDFium xoay trang vẫn nằm ngang.
+        let g = self.geom(page)?;
+        let d = spec.bounds().transform(&g.to_disp);
         let q = FontQuery {
             pdf_name: st.font.clone(),
             bold: st.bold,
@@ -698,7 +701,7 @@ impl Editor {
         let border = if tw { 0.0 } else { st.width };
         let pad = 3.0 + border / 2.0;
         // ngắt dòng theo chiều rộng hộp
-        let maxw = if tw { f32::INFINITY } else { (b.w() - 2.0 * pad).max(size) };
+        let maxw = if tw { f32::INFINITY } else { (d.w() - 2.0 * pad).max(size) };
         let measure = |doc: &PdfDocument, s: &str| -> f32 {
             PdfPageTextObject::new(doc, s, token, PdfPoints::new(size)).and_then(|o| o.width()).map(|w| w.value).unwrap_or(s.chars().count() as f32 * size * 0.5)
         };
@@ -717,17 +720,19 @@ impl Editor {
             lines.push(cur);
         }
         let lh = size * 1.2;
-        // hộp tự cao lên cho đủ chữ (giữ cạnh trên)
+        // hộp tự cao xuống cho đủ chữ (giữ cạnh trên, theo chiều hiển thị)
         let need_h = lines.len() as f32 * lh + 2.0 * pad;
-        let bx = if tw {
+        let dbox = if tw {
             // giữ góc trên-trái; rộng / cao đúng theo chữ (co cả khi sửa ngắn lại)
             let w = lines.iter().map(|l| measure(&self.doc, l)).fold(0.0, f32::max).max(size);
-            R { x0: b.x0, y0: b.y1 - need_h, x1: b.x0 + w + 2.0 * pad, y1: b.y1 }
-        } else if b.h() < need_h {
-            R { y0: b.y1 - need_h, ..b }
+            R { x0: d.x0, y0: d.y0, x1: d.x0 + w + 2.0 * pad, y1: d.y0 + need_h }
+        } else if d.h() < need_h {
+            R { y1: d.y0 + need_h, ..d }
         } else {
-            b
+            d
         };
+        // khung ở toạ độ trang
+        let bx = dbox.transform(&g.to_page);
         let mut spec2 = spec.clone();
         spec2.pts = vec![[bx.x0, bx.y0], [bx.x1, bx.y1]];
         let js = serde_json::to_string(&spec2)?;
@@ -749,8 +754,11 @@ impl Editor {
                 }
                 let mut t = PdfPageTextObject::new(&self.doc, line, token, PdfPoints::new(size))?;
                 t.set_fill_color(col(st.text_color))?;
-                let y = bx.y1 - pad - size * 0.9 - k as f32 * lh;
-                t.translate(PdfPoints::new(bx.x0 + pad), PdfPoints::new(y))?;
+                // điểm đầu dòng (đường chân chữ) ở toạ độ hiển thị -> toạ độ trang
+                let (px, py) = g.to_page.apply(dbox.x0 + pad, dbox.y0 + pad + size * 0.9 + k as f32 * lh);
+                // hướng chữ ngang / hướng lên của màn hình, biểu diễn trong toạ độ trang
+                let m = g.to_page;
+                t.transform(m.a, m.b, -m.c, -m.d, px, py)?;
                 ann.objects_mut().add_text_object(t)?;
             }
         }
@@ -863,5 +871,57 @@ fn hit_annot(a: &AnnotInfo, x: f32, y: f32, tol: f32) -> bool {
             !(inner.w() > 0.0 && inner.h() > 0.0 && inner.contains(x, y))
         }
         _ => true,
+    }
+}
+
+#[cfg(test)]
+mod rotate_tests {
+    use super::*;
+    use crate::engine::{init_pdfium, Editor};
+
+    /// Kích thước (rộng, cao) trên MÀN HÌNH của các dòng chữ trong chú thích cuối cùng.
+    fn text_size_on_screen(ed: &Editor, page: usize) -> (f32, f32) {
+        let g = ed.geom(page).expect("geom");
+        let p = ed.doc.pages().get(page as i32).expect("page");
+        let n = p.annotations().len();
+        let ann = p.annotations().get(n - 1).expect("annot");
+        let mut r: Option<R> = None;
+        for o in ann.objects().iter() {
+            if o.as_text_object().is_none() {
+                continue;
+            }
+            let b = o.bounds().expect("bounds");
+            let d = R { x0: b.left().value, y0: b.bottom().value, x1: b.right().value, y1: b.top().value }.transform(&g.to_disp);
+            r = Some(match r {
+                Some(a) => R { x0: a.x0.min(d.x0), y0: a.y0.min(d.y0), x1: a.x1.max(d.x1), y1: a.y1.max(d.y1) },
+                None => d,
+            });
+        }
+        let r = r.expect("có chữ");
+        (r.w(), r.h())
+    }
+
+    /// Chữ phải nằm ngang trên màn hình với mọi góc /Rotate và cả Typewriter lẫn Hộp chữ.
+    #[test]
+    fn textbox_is_horizontal_on_rotated_pages() {
+        let Ok(pdfium) = init_pdfium() else { return }; // máy không có PDFium: bỏ qua
+        for clockwise_turns in 0..4 {
+            for typewriter in [false, true] {
+                let mut ed = Editor::new_empty(pdfium).expect("doc");
+                ed.insert_blank(0).expect("page");
+                for _ in 0..clockwise_turns {
+                    ed.rotate_pages(&[0], true).expect("rotate");
+                }
+                let mut style = AnnotKind::TextBox.default_style();
+                style.typewriter = typewriter;
+                let mut spec = AnnotSpec::new(AnnotKind::TextBox, style);
+                spec.text = "Hello rotated world".into();
+                // hộp vuông trong toạ độ trang: rộng đủ để không ngắt dòng ở mọi góc xoay
+                spec.pts = vec![[100.0, 100.0], [400.0, 400.0]];
+                ed.add_annot(0, &spec).expect("add");
+                let (w, h) = text_size_on_screen(&ed, 0);
+                assert!(w > 2.0 * h, "xoay {} x90°, typewriter={typewriter}: chữ không nằm ngang (rộng {w}, cao {h})", clockwise_turns);
+            }
+        }
     }
 }

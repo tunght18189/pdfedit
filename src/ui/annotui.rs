@@ -195,13 +195,15 @@ pub fn typewriter_style(base: &AnnotStyle) -> AnnotStyle {
     AnnotStyle { width: 0.0, fill: None, text_color: [0, 0, 0], typewriter: true, ..base.clone() }
 }
 
-/// Hộp ban đầu khi bấm tại `p` (toạ độ trang): đường chân chữ đầu tiên nằm ngay tại điểm bấm.
+/// Hộp ban đầu khi bấm tại `p` (toạ độ HIỂN THỊ, y hướng xuống): TÂM dòng chữ đầu tiên nằm ngay tại
+/// điểm bấm (con trỏ gõ trùng tâm dấu +, không nhảy lên trên). Tính ở toạ độ hiển thị để đúng cả trên
+/// trang có /Rotate; trả về [trên-trái, dưới-phải].
 pub fn typewriter_box(p: [f32; 2], font_size: f32) -> [[f32; 2]; 2] {
     let size = font_size.max(2.0);
-    let top = p[1] + TW_PAD + 0.9 * size;
+    let top = p[1] - TW_PAD - 0.6 * size;
     let h = size * 1.2 + 2.0 * TW_PAD;
     let x0 = p[0] - TW_PAD;
-    [[x0, top - h], [x0 + TW_MIN_W, top]]
+    [[x0, top], [x0 + TW_MIN_W, top + h]]
 }
 
 /// Chiều rộng ô gõ (px màn hình) cho chữ đo được `measured_px`: chỉ chừa chỗ cho con trỏ (khung thật do
@@ -481,12 +483,12 @@ pub fn finish_drag(drag: Drag, tab: &mut Tab, ed: &mut Editor, a: &mut ACtx, zoo
                     let typewriter = is_typewriter(&spec.style);
                     // Typewriter: một cú bấm đặt con trỏ; khung luôn vừa khít chữ (engine đo khi ghi)
                     let auto_size = typewriter;
-                    let (p0, p1) = if typewriter && tiny {
-                        let b = typewriter_box(pp[0], spec.style.font_size);
-                        (b[0], b[1])
-                    } else if tiny {
-                        let p = pp[0];
-                        ([p[0], p[1] - spec.style.font_size * 2.0], [p[0] + 200.0, p[1]])
+                    let (p0, p1) = if let (true, Some(c)) = (tiny, pts.first()) {
+                        // bố cục ở toạ độ hiển thị rồi đổi sang toạ độ trang (đúng cả khi trang bị xoay)
+                        let fs = spec.style.font_size;
+                        let b = if typewriter { typewriter_box([c.x, c.y], fs) } else { [[c.x, c.y], [c.x + 200.0, c.y + fs * 2.0]] };
+                        let r = R::from_points(&[(b[0][0], b[0][1]), (b[1][0], b[1][1])]).transform(&g.to_page);
+                        ([r.x0, r.y0], [r.x1, r.y1])
                     } else {
                         (pp[0], pp[pp.len() - 1])
                     };
@@ -1334,13 +1336,13 @@ mod tests {
     }
 
     #[test]
-    fn typewriter_box_puts_baseline_at_click() {
+    fn typewriter_box_centers_first_line_at_click() {
+        // toạ độ hiển thị (y xuống): tâm dòng đầu = y0 + pad + 0.6 * size = điểm bấm
         let b = typewriter_box([100.0, 200.0], 12.0);
         let (x0, y0, x1, y1) = (b[0][0], b[0][1], b[1][0], b[1][1]);
         assert!(x1 > x0 && y1 > y0);
-        // lề trái 3 pt; đường chân chữ đầu = y1 - pad - 0.9 * size = điểm bấm
         assert!((x0 - 97.0).abs() < 1e-4);
-        assert!((y1 - TW_PAD - 0.9 * 12.0 - 200.0).abs() < 1e-4);
+        assert!((y0 + TW_PAD + 0.6 * 12.0 - 200.0).abs() < 1e-4);
     }
 
     #[test]
