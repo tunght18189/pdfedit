@@ -39,7 +39,7 @@ macro_rules! g {
     };
 }
 
-/// Sơ đồ đã duyệt: Home, Comment, Edit, Pages, View, AI (chưa có tab Protect, để WO-6).
+/// Sơ đồ đã duyệt: Home, Comment, Edit, Pages, View, AI, Protect (Protect: ký số, WO-6).
 #[rustfmt::skip]
 static TABS: &[RTab] = &[
     RTab { vi: "Home", en: "Home", groups: &[
@@ -85,6 +85,9 @@ static TABS: &[RTab] = &[
         g!("Trợ lý", "Assistant", ["ai.assistant", "ai.summary", "ai.keypoints"], ["ai.translate_vi", "ai.translate_en"]),
         g!("OCR", "OCR", ["ai.ocr_fix"], []),
         g!("Cấu hình", "Settings", ["ai.settings"], []),
+    ]},
+    RTab { vi: "Bảo vệ", en: "Protect", groups: &[
+        g!("Chữ ký số", "Digital signature", ["protect.sign", "protect.verify"], []),
     ]},
 ];
 
@@ -158,6 +161,8 @@ fn short(id: &str) -> Option<(&'static str, &'static str)> {
         "obj.flatten_page_objects" => ("Gộp cả trang", "Flatten Page"),
         "tools.insert_image" => ("Chèn ảnh", "Image"),
         "tools.signature" => ("Chữ ký", "Signature"),
+        "protect.sign" => ("Ký số", "Sign"),
+        "protect.verify" => ("Kiểm tra", "Verify"),
         "tools.ocr" => ("OCR", "OCR"),
         "ai.ocr_fix" => ("OCR + Sửa dấu", "OCR + AI"),
         "page.insert_blank" => ("Trang trắng", "Blank Page"),
@@ -712,7 +717,7 @@ mod tests {
     #[test]
     fn tabs_follow_approved_plan() {
         let names: Vec<_> = TABS.iter().map(|t| t.en).collect();
-        assert_eq!(names, ["Home", "Comment", "Edit", "Pages", "View", "AI"]);
+        assert_eq!(names, ["Home", "Comment", "Edit", "Pages", "View", "AI", "Protect"]);
     }
 
     #[test]

@@ -22,6 +22,21 @@ chrono = { version = "0.4", default-features = false, features = ["clock", "std"
 ttf-parser = "0.25"
 ureq = { version = "3.6.0", features = ["platform-verifier"] }
 zip = { version = "9.9.0", default-features = false, features = ["deflate"] }
+# Ký số PDF (WO-6): xem docs/sign-plan.md
+p12-keystore = "0.4.3"
+cms = { version = "0.2.3", features = ["builder"] }
+rsa = { version = "0.9", features = ["sha2"] }
+p256 = { version = "0.13", features = ["ecdsa", "pkcs8"] }
+sha2 = "0.10"
+x509-cert = "0.2"
+der = "0.7"
+const-oid = "0.9"
+spki = "0.7"
+pkcs8 = "0.10"
+zeroize = "1"
+
+[dev-dependencies]
+x509-cert = { version = "0.2", features = ["builder"] }
 
 [profile.release]
 opt-level = 3

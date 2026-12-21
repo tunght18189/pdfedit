@@ -449,6 +449,9 @@ pub static COMMANDS: &[Command] = &[
         a.status = tr("Đã bỏ liên kết file PDF với PdfEdit.", "PDF file association removed.").into();
     }),
     c!("tools.insert_image", "Chèn ảnh vào trang...", "Insert image on page...", "▪", [], has_doc, |a, _| insert_image(a)),
+    // ---- Bảo vệ: ký số PDF (chứng thư .pfx/.p12), khác "Chữ ký / con dấu" bằng ảnh ở trên
+    c!("protect.sign", "Ký số PDF...", "Digitally sign PDF...", "", [], has_doc, |a, _| a.sign.show(super::signui::SignTab::Sign)),
+    c!("protect.verify", "Kiểm tra chữ ký số...", "Verify digital signatures...", "", [], has_doc, |a, _| a.sign.show(super::signui::SignTab::Verify)),
     // ---- Đối tượng đang chọn (menu chuột phải); xoay 90° ở nhóm Sửa phía trên
     c!("obj.rotate_180", "Xoay đối tượng 180°", "Rotate object 180°", "180°", [], has_obj_sel, |a, ctx| a.rotate_selected(ctx, 180.0)),
     c!("obj.flip_h", "Lật ngang", "Flip horizontal", "↔", [], has_obj_sel, |a, ctx| a.flip_selected(ctx, true)),
