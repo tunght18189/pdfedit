@@ -3,7 +3,7 @@
 //! Ảnh nhúng ghi ra thư mục kèm theo (`<tên>_images/`) và chèn bằng đường dẫn tương đối.
 
 use super::ooxml::encode_embedded;
-use crate::convert::ir::{Block, Cell, Document, Page, Span, TextLine, reflow};
+use crate::convert::ir::{Align, Block, Cell, Document, Page, Span, TextLine, reflow};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct MdOptions {
@@ -209,7 +209,28 @@ impl Ctx<'_> {
                         .collect();
                     format!("| {} |", cells.join(" | "))
                 };
-                let mut out = vec![row_md(&t.rows[0]), format!("|{}", " --- |".repeat(cols))];
+                // căn lề cột theo đa số ô thân bảng (số căn phải)
+                let sep: String = (0..cols)
+                    .map(|c| {
+                        let al: Vec<Align> = t
+                            .rows
+                            .iter()
+                            .skip(t.header_rows.max(1))
+                            .filter_map(|r| r.get(c))
+                            .filter(|x| !x.covered && !x.lines.is_empty())
+                            .map(|x| x.align)
+                            .collect();
+                        let n = |a: Align| al.iter().filter(|x| **x == a).count();
+                        if !al.is_empty() && n(Align::Right) * 2 > al.len() {
+                            " ---: |"
+                        } else if !al.is_empty() && n(Align::Center) * 2 > al.len() {
+                            " :---: |"
+                        } else {
+                            " --- |"
+                        }
+                    })
+                    .collect();
+                let mut out = vec![row_md(&t.rows[0]), format!("|{sep}")];
                 out.extend(t.rows[1..].iter().map(row_md));
                 out.join("\n")
             }

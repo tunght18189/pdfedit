@@ -234,6 +234,7 @@ pub fn for_command(id: &str) -> Option<Icon> {
         "ai.settings" => (Gear, B::Star),
         "convert.open" => (Doc, B::Right),
         "convert.docx" => (Text("W"), n),
+        "convert.xlsx" => (Text("X"), n),
         "convert.txt" => (Text("TXT"), n),
         "convert.md" => (Text("MD"), n),
         "convert.png" => (Text("PNG"), n),

@@ -52,7 +52,7 @@ pub struct LineSeg {
 }
 
 impl LineSeg {
-    fn new(words: Vec<Word>) -> Self {
+    pub(crate) fn new(words: Vec<Word>) -> Self {
         let bbox = union_all(words.iter().map(|w| &w.bbox)).unwrap_or_default();
         // cỡ chữ và đường chân theo số ký tự (chữ chiếm đa số)
         let mut best = (0.0f32, 0usize, 0.0f32);
@@ -76,7 +76,7 @@ impl LineSeg {
             .collect::<Vec<_>>()
             .join(" ")
     }
-    fn chars(&self) -> usize {
+    pub(crate) fn chars(&self) -> usize {
         self.words.iter().map(|w| w.text.chars().count()).sum()
     }
 }
@@ -131,6 +131,30 @@ fn group_rows(items: &[(BBox, f32, f32)]) -> Vec<Vec<usize>> {
             v
         })
         .collect()
+}
+
+/// Các dòng chữ của một nhóm từ (ô bảng): gom hàng trên → dưới, từ trái → phải.
+pub(crate) fn words_to_lines(words: &[Word], fonts: &[FontInfo]) -> Vec<TextLine> {
+    let items: Vec<(BBox, f32, f32)> = words.iter().map(|w| (w.bbox, w.baseline, w.size)).collect();
+    group_rows(&items)
+        .into_iter()
+        .map(|row| {
+            seg_line(
+                &LineSeg::new(row.iter().map(|&i| words[i].clone()).collect()),
+                fonts,
+            )
+        })
+        .collect()
+}
+
+/// Một đoạn dòng → dòng chữ có kiểu (font, cỡ, đậm, màu…).
+pub(crate) fn seg_line(l: &LineSeg, fonts: &[FontInfo]) -> TextLine {
+    Ctx {
+        fonts,
+        pitch: 1.2,
+        list_xs: Default::default(),
+    }
+    .to_text_line(l)
 }
 
 /// Ký tự → từ (theo hàng). Chữ giả đậm (vẽ chồng hai lần) chỉ lấy một lần.
@@ -1097,10 +1121,11 @@ fn split_heading_items(l: List, body: f32, out: &mut Vec<Block>) {
     push(&mut cur, out, l.ordered, l.indent);
 }
 
-pub fn finalize(doc: &mut Document) {
+/// Bước cả tài liệu: bỏ đầu/chân trang lặp lại (nếu `drop_headers`), nhận tiêu đề theo cỡ chữ.
+pub fn finalize(doc: &mut Document, drop_headers: bool) {
     // header / footer lặp lại (tài liệu 2 trang: cả hai trang; dài hơn: ≥ 3 trang và ≥ một nửa)
     let n = doc.pages.len();
-    if n >= 2 {
+    if drop_headers && n >= 2 {
         let mut count: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
         for p in &doc.pages {
             let mut seen = std::collections::HashSet::new();
@@ -1513,7 +1538,7 @@ mod tests {
         let mut doc = Document {
             pages: vec![mk(true, 1), mk(false, 2), mk(false, 3)],
         };
-        finalize(&mut doc);
+        finalize(&mut doc, true);
         let kinds: Vec<String> = doc.pages[0]
             .blocks
             .iter()

@@ -28,6 +28,7 @@ use writers::txt::TxtOptions;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Format {
     Docx,
+    Xlsx,
     Txt,
     Markdown,
     Png,
@@ -35,8 +36,9 @@ pub enum Format {
 }
 
 impl Format {
-    pub const ALL: [Format; 5] = [
+    pub const ALL: [Format; 6] = [
         Format::Docx,
+        Format::Xlsx,
         Format::Txt,
         Format::Markdown,
         Format::Png,
@@ -46,6 +48,7 @@ impl Format {
     pub fn ext(self) -> &'static str {
         match self {
             Format::Docx => "docx",
+            Format::Xlsx => "xlsx",
             Format::Txt => "txt",
             Format::Markdown => "md",
             Format::Png => "png",
@@ -80,6 +83,11 @@ pub struct Options {
     pub tables: bool,
     /// bỏ số trang, header/footer lặp lại
     pub drop_headers: bool,
+    /// XLSX: gộp mọi trang vào một sheet (nối bảng nhiều trang)
+    pub one_sheet: bool,
+    /// XLSX: tên sheet theo trang ("Trang" → "Trang 1") và tên sheet gộp
+    pub sheet_prefix: &'static str,
+    pub sheet_all: &'static str,
 }
 
 impl Default for Options {
@@ -92,6 +100,9 @@ impl Default for Options {
             keep_line_breaks: false,
             tables: true,
             drop_headers: true,
+            one_sheet: false,
+            sheet_prefix: "Trang",
+            sheet_all: "Dữ liệu",
         }
     }
 }
@@ -388,13 +399,26 @@ impl Converter {
         Ok(())
     }
 
-    /// Ghi file (TXT/MD/DOCX). Trả về tóm tắt.
+    /// Ghi file (TXT/MD/DOCX/XLSX). Trả về tóm tắt.
     pub fn finish(mut self) -> Result<Summary> {
         if let Output::File(path) = &self.out {
             if self.opt.drop_headers || self.opt.format != Format::Txt {
-                layout::finalize(&mut self.doc);
+                layout::finalize(&mut self.doc, self.opt.drop_headers);
             }
             match self.opt.format {
+                Format::Xlsx => {
+                    let title = path
+                        .file_stem()
+                        .map(|s| s.to_string_lossy().into_owned())
+                        .unwrap_or_default();
+                    let opt = writers::xlsx::XlsxOptions {
+                        one_sheet: self.opt.one_sheet,
+                        sheet_prefix: self.opt.sheet_prefix.into(),
+                        all_name: self.opt.sheet_all.into(),
+                        title,
+                    };
+                    write_atomic(path, &writers::xlsx::write(&self.doc, &opt)?)?;
+                }
                 Format::Docx => {
                     let title = path
                         .file_stem()
@@ -761,7 +785,7 @@ mod tests {
         let formats: &[Format] = if png {
             &[Format::Png]
         } else {
-            &[Format::Docx, Format::Markdown, Format::Txt]
+            &[Format::Docx, Format::Xlsx, Format::Markdown, Format::Txt]
         };
         for &f in formats {
             let opt = Options {

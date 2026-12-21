@@ -1,4 +1,4 @@
-//! Hộp thoại Chuyển đổi PDF (WO-8): Word (DOCX), TXT, Markdown, ảnh PNG/JPG.
+//! Hộp thoại Chuyển đổi PDF (WO-8): Word (DOCX), Excel (XLSX), TXT, Markdown, ảnh PNG/JPG.
 //!
 //! Theo mẫu `ocrui.rs`: mỗi khung hình luồng chính trích thô vài trang (PDFium không `Send`) và gửi
 //! sang luồng nền; luồng nền dựng IR và ghi file (`pdfedit::convert::Converter`). Có tiến độ và
@@ -72,6 +72,10 @@ fn format_label(f: Format) -> &'static str {
         Format::Docx => tr(
             "Word (.docx) — giữ bố cục, bảng, ảnh",
             "Word (.docx) — keeps layout, tables, images",
+        ),
+        Format::Xlsx => tr(
+            "Excel (.xlsx) — bảng thành ô, số/ngày giữ kiểu",
+            "Excel (.xlsx) — tables to cells, numbers/dates typed",
         ),
         Format::Txt => tr("Văn bản (.txt)", "Plain text (.txt)"),
         Format::Markdown => tr("Markdown (.md)", "Markdown (.md)"),
@@ -190,7 +194,10 @@ impl App {
                         ui.label(egui::RichText::new(tr("Tên file: <tên tài liệu>_001.png… trong thư mục bạn chọn (file trùng tên sẽ bị ghi đè).", "File names: <document>_001.png… in the folder you pick (same-name files are overwritten).")).small().weak());
                     } else {
                         let f = c.opt.format;
-                        if f != Format::Docx {
+                        if f == Format::Xlsx {
+                            ui.checkbox(&mut c.opt.one_sheet, tr("Gộp tất cả trang vào một sheet (nối bảng kéo dài nhiều trang)", "Put all pages in one sheet (join tables spanning pages)"));
+                        }
+                        if f != Format::Docx && f != Format::Xlsx {
                             ui.checkbox(&mut c.opt.keep_line_breaks, tr("Giữ xuống dòng như trên trang (không nối dòng thành đoạn)", "Keep line breaks as on the page (don't reflow paragraphs)"));
                         }
                         let pb = match f {
@@ -198,7 +205,9 @@ impl App {
                             Format::Markdown => tr("Kẻ đường ngang giữa các trang (---)", "Horizontal rule between pages (---)"),
                             _ => tr("Mỗi trang PDF bắt đầu trang Word mới", "Start each PDF page on a new Word page"),
                         };
-                        ui.checkbox(&mut c.opt.page_breaks, pb);
+                        if f != Format::Xlsx {
+                            ui.checkbox(&mut c.opt.page_breaks, pb);
+                        }
                         ui.checkbox(&mut c.opt.tables, tr("Nhận dạng bảng", "Detect tables"));
                         ui.checkbox(&mut c.opt.drop_headers, tr("Bỏ số trang, đầu/chân trang lặp lại", "Drop page numbers and repeated headers/footers"));
                         ui.label(
@@ -266,7 +275,9 @@ impl App {
             self.status = tr("Chưa chọn trang để chuyển đổi.", "No pages selected.").into();
             return;
         }
-        let opt = c.opt;
+        let mut opt = c.opt;
+        opt.sheet_prefix = tr("Trang", "Page");
+        opt.sheet_all = tr("Dữ liệu", "Data");
         let stem = src
             .as_ref()
             .and_then(|p| p.file_stem())
