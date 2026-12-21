@@ -1,3 +1,4 @@
 /target
 testdata/*.pdf
+!testdata/encrypted-rc4.pdf
 testdata/*.png

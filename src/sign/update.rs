@@ -112,8 +112,9 @@ fn push_obj(out: &mut Vec<u8>, offs: &mut Vec<(u32, u16, usize)>, num: u32, gen_
     out.extend_from_slice(b"\nendobj\n");
 }
 
-/// Ký `original` (nội dung file PDF đã lưu trên đĩa) và trả về file mới = file gốc + bản cập nhật.
-pub fn sign_pdf(original: &[u8], id: &Identity, opts: &SignOptions) -> Result<Vec<u8>, SignError> {
+/// Các điều kiện từ chối chung của việc ký (không cần chứng thư): không phải PDF, có chữ ký chứng nhận,
+/// file mã hoá, cấu trúc xref chưa phù hợp. Trả về bảng xref để `sign_pdf` dùng tiếp.
+fn precheck(original: &[u8]) -> Result<Xref, SignError> {
     let head = &original[..original.len().min(1024)];
     if find_first(head, b"%PDF-").is_none() {
         return Err(SignError::NotPdf);
@@ -121,7 +122,25 @@ pub fn sign_pdf(original: &[u8], id: &Identity, opts: &SignOptions) -> Result<Ve
     if find_first(original, b"/DocMDP").is_some() {
         return Err(SignError::Certified);
     }
-    let xref = read_xref(original)?;
+    match read_xref(original) {
+        // file mã hoá dùng xref stream phải báo "mã hoá", không phải "lưu lại bằng PdfEdit": lưu lại bằng
+        // PdfEdit vẫn giữ mã hoá nên người dùng sẽ quay vòng. Ký file mã hoá không được hỗ trợ (WO-7d).
+        Err(SignError::NeedResave) if crate::protect::looks_encrypted(original) => {
+            Err(SignError::Encrypted)
+        }
+        r => r,
+    }
+}
+
+/// Kiểm tra nhanh `original` có ký được không (cùng các điều kiện từ chối với `sign_pdf`). Gọi TRƯỚC khi đọc
+/// chứng thư/mật khẩu để người dùng nhận đúng lý do, không bị lỗi mật khẩu che mất.
+pub fn check_signable(original: &[u8]) -> Result<(), SignError> {
+    precheck(original).map(|_| ())
+}
+
+/// Ký `original` (nội dung file PDF đã lưu trên đĩa) và trả về file mới = file gốc + bản cập nhật.
+pub fn sign_pdf(original: &[u8], id: &Identity, opts: &SignOptions) -> Result<Vec<u8>, SignError> {
+    let xref = precheck(original)?;
     let root_ref = match dict_get(&xref.trailer, "Root") {
         Some(Obj::Ref(n, g)) => (*n, *g),
         _ => return Err(SignError::Malformed("khong co /Root")),

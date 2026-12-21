@@ -347,6 +347,60 @@ fn rejects_unsupported_inputs() {
     );
 }
 
+/// Ranh giới ký số <-> mật khẩu (WO-7d): ký file mã hoá luôn bị từ chối với lý do "mã hoá", kể cả khi file dùng
+/// xref stream (lúc đó đừng bảo người dùng "lưu lại bằng PdfEdit": lưu lại vẫn mã hoá nên sẽ quay vòng).
+#[test]
+fn encrypted_input_is_always_reported_as_encrypted() {
+    let id = ec_id("A", 0x88);
+    let xref_stream = |extra: &str| {
+        let mut xs = b"%PDF-1.5\n1 0 obj\n<< /Type /Catalog >>\nendobj\n".to_vec();
+        let at = xs.len();
+        xs.extend_from_slice(
+            format!("2 0 obj\n<< /Type /XRef /Size 3 /W [1 2 1] /Root 1 0 R {extra}/Length 0 >>\nstream\n\nendstream\nendobj\n").as_bytes(),
+        );
+        xs.extend_from_slice(format!("startxref\n{at}\n%%EOF\n").as_bytes());
+        xs
+    };
+
+    // xref stream + /Encrypt -> "mã hoá", không phải "NeedResave"
+    let enc = xref_stream("/Encrypt 9 0 R ");
+    assert_eq!(check_signable(&enc).unwrap_err(), SignError::Encrypted);
+    assert_eq!(
+        sign_pdf(&enc, &id, &opts()).unwrap_err(),
+        SignError::Encrypted
+    );
+
+    // xref stream không mã hoá vẫn là NeedResave; chữ "/Encrypt (..)" trong nội dung không bị nhận nhầm
+    assert_eq!(
+        check_signable(&xref_stream("")).unwrap_err(),
+        SignError::NeedResave
+    );
+    let mut text = xref_stream("");
+    text.splice(
+        9..9,
+        b"% /Encrypt (khong phai tu dien ma hoa)\n".iter().copied(),
+    );
+    assert_eq!(check_signable(&text).unwrap_err(), SignError::NeedResave);
+
+    // xref cổ điển + /Encrypt trong trailer
+    let classic = build_pdf(
+        &[
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            "<< /Type /Page /Parent 2 0 R >>",
+        ],
+        "/Encrypt 9 0 R",
+    );
+    assert_eq!(check_signable(&classic).unwrap_err(), SignError::Encrypted);
+
+    // `check_signable` khớp `sign_pdf` ở các lý do từ chối còn lại, và cho qua file ký được
+    assert_eq!(check_signable(b"hello").unwrap_err(), SignError::NotPdf);
+    assert!(check_signable(&simple_pdf()).is_ok());
+    let mut cert = simple_pdf();
+    cert.splice(9..9, b"% /DocMDP\n".iter().copied());
+    assert_eq!(check_signable(&cert).unwrap_err(), SignError::Certified);
+}
+
 #[test]
 fn wrong_password_and_garbage_pfx() {
     let pfx = ec_pfx("A", 0x66);

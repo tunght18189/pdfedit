@@ -88,7 +88,7 @@ static TABS: &[RTab] = &[
     ]},
     RTab { vi: "Bảo vệ", en: "Protect", groups: &[
         g!("Chữ ký số", "Digital signature", ["protect.sign", "protect.verify"], []),
-        g!("Mật khẩu", "Password", ["protect.unlock"], []),
+        g!("Mật khẩu", "Password", ["protect.set_password", "protect.unlock"], []),
     ]},
 ];
 
@@ -164,6 +164,7 @@ fn short(id: &str) -> Option<(&'static str, &'static str)> {
         "tools.signature" => ("Chữ ký", "Signature"),
         "protect.sign" => ("Ký số", "Sign"),
         "protect.verify" => ("Kiểm tra", "Verify"),
+        "protect.set_password" => ("Đặt mật khẩu", "Password"),
         "protect.unlock" => ("Gỡ mật khẩu", "Unlock"),
         "tools.ocr" => ("OCR", "OCR"),
         "ai.ocr_fix" => ("OCR + Sửa dấu", "OCR + AI"),
@@ -719,7 +720,10 @@ mod tests {
     #[test]
     fn tabs_follow_approved_plan() {
         let names: Vec<_> = TABS.iter().map(|t| t.en).collect();
-        assert_eq!(names, ["Home", "Comment", "Edit", "Pages", "View", "AI", "Protect"]);
+        assert_eq!(
+            names,
+            ["Home", "Comment", "Edit", "Pages", "View", "AI", "Protect"]
+        );
     }
 
     #[test]

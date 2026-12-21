@@ -102,6 +102,7 @@ impl App {
         ui.menu_button(tr("Bảo vệ", "Protect"), |ui| {
             self.cmd_item(ui, ctx, "protect.sign");
             self.cmd_item(ui, ctx, "protect.verify");
+            self.cmd_item(ui, ctx, "protect.set_password");
             self.cmd_item(ui, ctx, "protect.unlock");
         });
         ui.menu_button("✨ AI", |ui| self.ai_menu(ui));

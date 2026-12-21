@@ -34,6 +34,11 @@ const-oid = "0.9"
 spki = "0.7"
 pkcs8 = "0.10"
 zeroize = "1"
+# Mật khẩu PDF (WO-7c): ghi mã hoá AES-256 V5/R6, xem docs/protect-plan.md
+lopdf = { version = "=0.48.0", default-features = false }
+unicode-normalization = "0.1"
+# đã nằm sẵn trong cây phụ thuộc của lopdf; dùng trực tiếp để sinh khoá file và /ID ngẫu nhiên
+getrandom = "0.4"
 
 [dev-dependencies]
 x509-cert = { version = "0.2", features = ["builder"] }

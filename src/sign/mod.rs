@@ -12,7 +12,7 @@ mod verify;
 mod tests;
 
 pub use identity::Identity;
-pub use update::{CONTENTS_BYTES, SignOptions, sign_pdf};
+pub use update::{CONTENTS_BYTES, SignOptions, check_signable, sign_pdf};
 pub use verify::{SigReport, SigStatus, has_signature, verify_pdf};
 
 /// Lỗi ký/đọc chứng thư. Không chứa dữ liệu nhạy cảm.
