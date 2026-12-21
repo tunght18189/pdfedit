@@ -51,6 +51,8 @@ pub struct ConvertUi {
     scope: Scope,
     range: String,
     job: Option<ConvertJob>,
+    /// bộ OCR có trên máy (dò khi cần lần đầu)
+    engines: Option<Vec<pdfedit::ocr::OcrEngine>>,
 }
 
 impl Default for ConvertUi {
@@ -61,6 +63,7 @@ impl Default for ConvertUi {
             scope: Scope::All,
             range: String::new(),
             job: None,
+            engines: None,
         }
     }
 }
@@ -218,12 +221,26 @@ impl App {
                             .small()
                             .weak(),
                         );
-                        ui.horizontal(|ui| {
-                            ui.label(egui::RichText::new(tr("Trang scan chưa nhận dạng chữ sẽ để trống: chạy OCR trước.", "Scanned pages without recognised text stay empty: run OCR first.")).small().weak());
-                            if ui.small_button(tr("OCR…", "OCR…")).clicked() {
-                                open_ocr = true;
+                        if c.engines.is_none() {
+                            c.engines = Some(pdfedit::ocr::detect());
+                        }
+                        match c.engines.as_ref().and_then(|e| e.first()) {
+                            Some(e) => {
+                                let label = format!("{} ({}, {})", tr("Nhận dạng chữ (OCR) cho trang scan", "Recognise text (OCR) on scanned pages"), e.name(), e.default_lang());
+                                ui.checkbox(&mut c.opt.ocr, label);
+                                if !e.has_vietnamese() {
+                                    ui.label(egui::RichText::new(tr("Bộ OCR chưa có tiếng Việt: chữ có dấu có thể sai. Cài Tesseract với gói “vie” để đọc tốt hơn.", "The OCR engine has no Vietnamese: accented text may be wrong. Install Tesseract with the “vie” pack for better results.")).small().weak());
+                                }
                             }
-                        });
+                            None => {
+                                ui.horizontal(|ui| {
+                                    ui.label(egui::RichText::new(tr("Máy chưa có bộ OCR: trang scan chưa có lớp chữ sẽ để trống.", "No OCR engine found: scanned pages without a text layer stay empty.")).small().weak());
+                                    if ui.small_button(tr("OCR…", "OCR…")).clicked() {
+                                        open_ocr = true;
+                                    }
+                                });
+                            }
+                        }
                     }
                 });
                 ui.separator();
@@ -278,6 +295,8 @@ impl App {
         let mut opt = c.opt;
         opt.sheet_prefix = tr("Trang", "Page");
         opt.sheet_all = tr("Dữ liệu", "Data");
+        let engine = c.engines.as_ref().and_then(|e| e.first()).cloned();
+        opt.ocr &= engine.is_some() && !opt.format.is_image();
         let stem = src
             .as_ref()
             .and_then(|p| p.file_stem())
@@ -329,6 +348,12 @@ impl App {
                     return;
                 }
             };
+            if opt.ocr
+                && let Some(e) = engine
+            {
+                let lang = e.default_lang();
+                conv.set_ocr(e, lang);
+            }
             while let Ok(raw) = wrx.recv() {
                 if c2.load(Ordering::Relaxed) {
                     break;
@@ -379,7 +404,10 @@ impl App {
         };
         let cancelled = job.cancel.load(Ordering::Relaxed);
         // render ảnh nặng: mỗi khung hình một trang để giao diện không khựng
-        let mut budget = if job.extract.render_dpi.is_some() || job.extract.images {
+        let mut budget = if job.extract.render_dpi.is_some()
+            || job.extract.images
+            || job.extract.ocr_dpi.is_some()
+        {
             1
         } else {
             4
@@ -468,6 +496,20 @@ impl App {
                     tr("trang", "pages"),
                     target
                 );
+                if !s.ocr_pages.is_empty() {
+                    msg.push_str(&format!(
+                        " {} {}.",
+                        tr("Đã OCR trang scan:", "OCR on scanned pages:"),
+                        page_list(&s.ocr_pages)
+                    ));
+                }
+                if !s.warnings.is_empty() {
+                    msg.push_str(&format!(
+                        " {}: {}",
+                        tr("Cảnh báo", "Warnings"),
+                        errors_text(&s.warnings)
+                    ));
+                }
                 if !s.needs_ocr.is_empty() {
                     msg.push_str(&format!(
                         " {} {}.",

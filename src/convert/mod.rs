@@ -8,6 +8,7 @@
 pub mod extract;
 pub mod ir;
 pub mod layout;
+pub mod scan;
 pub mod tables;
 #[cfg(test)]
 mod testpdf;
@@ -66,6 +67,8 @@ impl Format {
 }
 
 pub const MIN_DPI: u32 = 36;
+/// độ phân giải render trang scan để OCR khi chuyển đổi
+pub const OCR_DPI: f32 = 300.0;
 pub const MAX_DPI: u32 = 600;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -85,6 +88,8 @@ pub struct Options {
     pub drop_headers: bool,
     /// XLSX: gộp mọi trang vào một sheet (nối bảng nhiều trang)
     pub one_sheet: bool,
+    /// trang scan chưa có lớp chữ: nhận dạng chữ (OCR) khi chuyển đổi
+    pub ocr: bool,
     /// XLSX: tên sheet theo trang ("Trang" → "Trang 1") và tên sheet gộp
     pub sheet_prefix: &'static str,
     pub sheet_all: &'static str,
@@ -101,6 +106,7 @@ impl Default for Options {
             tables: true,
             drop_headers: true,
             one_sheet: false,
+            ocr: true,
             sheet_prefix: "Trang",
             sheet_all: "Dữ liệu",
         }
@@ -115,7 +121,7 @@ impl Options {
             text: !image,
             images: self.format.keeps_images(),
             render_dpi: image.then_some(self.dpi.clamp(MIN_DPI, MAX_DPI) as f32),
-            ocr_dpi: None,
+            ocr_dpi: (!image && self.ocr).then_some(OCR_DPI),
         }
     }
     pub fn image_options(&self) -> ImageOptions {
@@ -159,6 +165,8 @@ pub struct Summary {
     /// trang đã nhận dạng chữ bằng OCR khi chuyển đổi
     pub ocr_pages: Vec<usize>,
     pub tables: usize,
+    /// lỗi không chặn việc chuyển đổi (ví dụ OCR một trang lỗi)
+    pub warnings: Vec<String>,
 }
 
 /// "1-3, 5" → [0, 1, 2, 4] (bỏ trùng, bỏ số ngoài 1..=n, giữ thứ tự người dùng nhập).
@@ -326,9 +334,56 @@ pub struct Converter {
     source: Option<PathBuf>,
     doc: Document,
     summary: Summary,
+    ocr: Option<Recognizer>,
 }
 
+/// Bộ nhận dạng chữ cho ảnh trang: (tên để báo lỗi, hàm nhận dạng).
+type Recognizer = (
+    String,
+    Box<dyn Fn(&image::RgbaImage) -> Result<crate::ocr::OcrResult> + Send>,
+);
+
 impl Converter {
+    /// Bộ OCR cho trang scan chưa có lớp chữ (chỉ dùng khi `Options::ocr`).
+    pub fn set_ocr(&mut self, engine: crate::ocr::OcrEngine, lang: String) {
+        let name = engine.name();
+        self.ocr = Some((
+            name,
+            Box::new(move |img| crate::ocr::recognize(&engine, img, &lang)),
+        ));
+    }
+
+    #[cfg(test)]
+    fn set_recognizer(
+        &mut self,
+        f: impl Fn(&image::RgbaImage) -> Result<crate::ocr::OcrResult> + Send + 'static,
+    ) {
+        self.ocr = Some(("test".into(), Box::new(f)));
+    }
+
+    /// OCR ảnh trang scan (nếu có) → từ và đường kẻ bảng trong `raw`.
+    fn ocr_page(&mut self, raw: &mut RawPage) {
+        let Some(img) = raw.ocr_image.take() else {
+            return;
+        };
+        let Some((name, rec)) = &self.ocr else { return };
+        let k = raw.width / img.width().max(1) as f32;
+        match rec(&img) {
+            Ok(res) => {
+                raw.words = scan::words_from_ocr(&res, k);
+                if self.opt.tables && !raw.words.is_empty() {
+                    raw.segs.extend(scan::rules_from_image(&img, k));
+                    let cell = |im: &image::RgbaImage| rec(im).ok();
+                    scan::ocr_empty_cells(&img, k, &raw.segs, &mut raw.words, &cell);
+                }
+            }
+            Err(e) => self
+                .summary
+                .warnings
+                .push(format!("OCR {} {}: {e:#}", raw.index + 1, name)),
+        }
+    }
+
     /// `source`: file PDF gốc (để chắc chắn không ghi đè lên nó).
     pub fn new(opt: Options, out: Output, source: Option<&Path>) -> Result<Self> {
         match (&out, opt.format.is_image()) {
@@ -350,6 +405,7 @@ impl Converter {
             source: source.map(Path::to_path_buf),
             doc: Document::default(),
             summary: Summary::default(),
+            ocr: None,
         })
     }
 
@@ -380,6 +436,8 @@ impl Converter {
                 self.summary.files.push(f);
             }
             Output::File(_) => {
+                let mut raw = raw;
+                self.ocr_page(&mut raw);
                 let mut page = layout::layout_page(raw, &self.opt.layout_options());
                 if page.needs_ocr {
                     self.summary.needs_ocr.push(page.index);
@@ -545,7 +603,7 @@ mod tests {
                 text: true,
                 images: true,
                 render_dpi: None,
-                ocr_dpi: None
+                ocr_dpi: Some(OCR_DPI)
             }
         );
         o.format = Format::Jpeg;
@@ -673,6 +731,78 @@ mod tests {
     }
 
     #[test]
+    fn scanned_page_is_ocred_into_paragraphs_and_tables() {
+        use crate::ocr::{OcrLine, OcrResult, OcrWord};
+        // ảnh trang 600x800 px cho trang 300x400 pt (k = 0.5), có lưới bảng 2x2
+        let mut img = image::RgbaImage::from_pixel(600, 800, image::Rgba([255, 255, 255, 255]));
+        for y in [400u32, 440, 480] {
+            for x in 100..500 {
+                img.put_pixel(x, y, image::Rgba([0, 0, 0, 255]));
+            }
+        }
+        for x in [100u32, 300, 499] {
+            for y in 400..481 {
+                img.put_pixel(x, y, image::Rgba([0, 0, 0, 255]));
+            }
+        }
+        let line = |t: &[(&str, f32, f32)], y: f32| OcrLine {
+            bbox: [0.0, y, 600.0, y + 24.0],
+            baseline: y + 20.0,
+            size: 24.0,
+            words: t
+                .iter()
+                .map(|(s, x0, x1)| OcrWord {
+                    text: (*s).into(),
+                    bbox: [*x0, y, *x1, y + 24.0],
+                    conf: 90.0,
+                })
+                .collect(),
+        };
+        let res = OcrResult {
+            width: 600,
+            height: 800,
+            lines: vec![
+                line(&[("Xin", 100.0, 160.0), ("chào", 175.0, 260.0)], 100.0),
+                line(&[("Tên", 110.0, 170.0), ("Giá", 310.0, 370.0)], 408.0),
+                line(&[("Táo", 110.0, 170.0), ("5", 470.0, 490.0)], 448.0),
+            ],
+        };
+        let d = tmp_dir("ocr");
+        let out = d.join("scan.md");
+        let opt = Options {
+            format: Format::Markdown,
+            ..Default::default()
+        };
+        let mut c = Converter::new(opt, Output::File(out.clone()), None).expect("tạo");
+        c.set_recognizer(move |_| Ok(res.clone()));
+        let raw = RawPage {
+            index: 0,
+            width: 300.0,
+            height: 400.0,
+            scan: true,
+            ocr_image: Some(img),
+            images: vec![extract::RawImage {
+                bbox: BBox::new(0.0, 0.0, 300.0, 400.0),
+                data: None,
+            }],
+            ..Default::default()
+        };
+        c.push(raw).expect("trang");
+        let s = c.finish().expect("ghi");
+        assert_eq!(
+            (s.ocr_pages.clone(), s.needs_ocr.clone(), s.tables),
+            (vec![0], vec![], 1),
+            "{s:?}"
+        );
+        let md = std::fs::read_to_string(&out).expect("đọc");
+        assert!(
+            md.starts_with("Xin chào\n\n| Tên | Giá |\n| --- | ---: |\n| Táo | 5 |"),
+            "{md}"
+        );
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
     fn font_family_names_from_pdf() {
         assert_eq!(
             family_from_pdf_name("ABCDEF+TimesNewRomanPS-BoldMT").as_deref(),
@@ -776,7 +906,20 @@ mod tests {
             return;
         };
         let pdfium = crate::engine::init_pdfium().expect("pdfium");
-        let ed = crate::engine::Editor::open(pdfium, Path::new(&inp)).expect("mở");
+        let is_img = [".png", ".jpg", ".jpeg"]
+            .iter()
+            .any(|e| inp.to_lowercase().ends_with(e));
+        let ed = if is_img {
+            crate::engine::Editor::open_image(pdfium, Path::new(&inp))
+        } else {
+            crate::engine::Editor::open(pdfium, Path::new(&inp))
+        }
+        .expect("mở");
+        let engine = crate::ocr::detect().into_iter().next();
+        eprintln!(
+            "OCR: {:?}",
+            engine.as_ref().map(|e| (e.name(), e.default_lang()))
+        );
         let stem = Path::new(&inp)
             .file_stem()
             .map(|s| s.to_string_lossy().into_owned())
@@ -790,7 +933,10 @@ mod tests {
         for &f in formats {
             let opt = Options {
                 format: f,
-                dpi: 60,
+                dpi: std::env::var("PDFEDIT_CONVERT_DPI")
+                    .ok()
+                    .and_then(|d| d.parse().ok())
+                    .unwrap_or(60),
                 ..Default::default()
             };
             let target = if png {
@@ -802,11 +948,15 @@ mod tests {
                 Output::File(Path::new(&out).join(format!("{stem}.{}", f.ext())))
             };
             let mut c = Converter::new(opt, target, Some(Path::new(&inp))).expect("tạo");
+            if let Some(e) = &engine {
+                c.set_ocr(e.clone(), e.default_lang());
+            }
             for i in 0..ed.page_count() {
                 c.push(extract_page(&ed, i, &opt.extract_options()).expect("trích"))
                     .expect("trang");
             }
             let s = c.finish().expect("ghi");
+            eprintln!("OCR trang {:?}, cảnh báo {:?}", s.ocr_pages, s.warnings);
             eprintln!(
                 "{:?}: {} trang, {} bảng, {:?}",
                 f, s.pages, s.tables, s.files
