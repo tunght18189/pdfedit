@@ -142,11 +142,23 @@ pub fn text_menu(ui: &mut egui::Ui, busy: bool) -> Option<TextTask> {
 }
 
 impl App {
+    /// Mở khung Trợ lý AI và đặt con trỏ vào ô hỏi.
+    pub(super) fn ai_open_assistant(&mut self) {
+        self.ai.panel_open = true;
+        self.ai.focus_input = true;
+    }
+
+    /// Chạy một việc AI trên tài liệu (`whole`: cả tài liệu, ngược lại chỉ trang hiện tại).
+    pub(super) fn ai_run_doc_task(&mut self, t: DocTask, whole: bool) {
+        self.ai.panel_open = true;
+        self.ai.scope = if whole { Scope::Doc } else { Scope::Page };
+        self.ai_send(doc_task_question(t));
+    }
+
     pub(super) fn ai_menu(&mut self, ui: &mut egui::Ui) {
         let has_doc = self.has_doc();
         if ui.button(tr("💬 Trợ lý AI (hỏi, tóm tắt, dịch)...", "💬 AI assistant (ask, summarise, translate)...")).clicked() {
-            self.ai.panel_open = true;
-            self.ai.focus_input = true;
+            self.ai_open_assistant();
             ui.close();
         }
         ui.separator();
@@ -158,9 +170,7 @@ impl App {
         ];
         for (t, whole, label) in acts {
             if ui.add_enabled(has_doc, egui::Button::new(label)).clicked() {
-                self.ai.panel_open = true;
-                self.ai.scope = if whole { Scope::Doc } else { Scope::Page };
-                self.ai_send(doc_task_question(t));
+                self.ai_run_doc_task(t, whole);
                 ui.close();
             }
         }
