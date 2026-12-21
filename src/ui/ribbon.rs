@@ -88,6 +88,7 @@ static TABS: &[RTab] = &[
     ]},
     RTab { vi: "Bảo vệ", en: "Protect", groups: &[
         g!("Chữ ký số", "Digital signature", ["protect.sign", "protect.verify"], []),
+        g!("Mật khẩu", "Password", ["protect.unlock"], []),
     ]},
 ];
 
@@ -163,6 +164,7 @@ fn short(id: &str) -> Option<(&'static str, &'static str)> {
         "tools.signature" => ("Chữ ký", "Signature"),
         "protect.sign" => ("Ký số", "Sign"),
         "protect.verify" => ("Kiểm tra", "Verify"),
+        "protect.unlock" => ("Gỡ mật khẩu", "Unlock"),
         "tools.ocr" => ("OCR", "OCR"),
         "ai.ocr_fix" => ("OCR + Sửa dấu", "OCR + AI"),
         "page.insert_blank" => ("Trang trắng", "Blank Page"),

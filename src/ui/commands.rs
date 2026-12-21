@@ -169,6 +169,10 @@ fn always(_: &App) -> bool {
 fn has_doc(a: &App) -> bool {
     a.has_doc()
 }
+/// Tài liệu đang xem có mã hoá (mở bằng mật khẩu hoặc bị hạn chế quyền).
+fn doc_encrypted(a: &App) -> bool {
+    cur_ref!(a).map(|(_, d)| d.ed.encrypted).unwrap_or(false)
+}
 fn has_obj_sel(a: &App) -> bool {
     cur_ref!(a).map(|(t, _)| t.sel.is_some()).unwrap_or(false)
 }
@@ -452,6 +456,7 @@ pub static COMMANDS: &[Command] = &[
     // ---- Bảo vệ: ký số PDF (chứng thư .pfx/.p12), khác "Chữ ký / con dấu" bằng ảnh ở trên
     c!("protect.sign", "Ký số PDF...", "Digitally sign PDF...", "", [], has_doc, |a, _| a.sign.show(super::signui::SignTab::Sign)),
     c!("protect.verify", "Kiểm tra chữ ký số...", "Verify digital signatures...", "", [], has_doc, |a, _| a.sign.show(super::signui::SignTab::Verify)),
+    c!("protect.unlock", "Gỡ mật khẩu (lưu bản mới)...", "Remove password (save a copy)...", "", [], doc_encrypted, |a, _| a.unlock_copy()),
     // ---- Đối tượng đang chọn (menu chuột phải); xoay 90° ở nhóm Sửa phía trên
     c!("obj.rotate_180", "Xoay đối tượng 180°", "Rotate object 180°", "180°", [], has_obj_sel, |a, ctx| a.rotate_selected(ctx, 180.0)),
     c!("obj.flip_h", "Lật ngang", "Flip horizontal", "↔", [], has_obj_sel, |a, ctx| a.flip_selected(ctx, true)),
