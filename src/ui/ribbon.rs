@@ -92,7 +92,7 @@ static TABS: &[RTab] = &[
         g!("Mật khẩu", "Password", ["protect.set_password", "protect.unlock"], []),
     ]},
     RTab { vi: "Chuyển đổi", en: "Convert", groups: &[
-        g!("Văn bản", "Text", ["convert.txt", "convert.md"], []),
+        g!("Văn bản", "Text", ["convert.docx", "convert.txt", "convert.md"], []),
         g!("Ảnh", "Images", ["convert.png", "convert.jpg"], []),
         g!("Tuỳ chọn", "Options", ["convert.open"], []),
     ]},
@@ -223,6 +223,7 @@ fn short(id: &str) -> Option<(&'static str, &'static str)> {
         "ai.translate_vi" => ("Dịch Việt", "To VI"),
         "ai.translate_en" => ("Dịch Anh", "To EN"),
         "ai.settings" => ("Cài đặt AI", "AI Settings"),
+        "convert.docx" => ("Word", "Word"),
         "convert.txt" => ("Văn bản", "Text"),
         "convert.md" => ("Markdown", "Markdown"),
         "convert.png" => ("Ảnh PNG", "PNG"),

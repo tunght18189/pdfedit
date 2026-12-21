@@ -233,6 +233,7 @@ pub fn for_command(id: &str) -> Option<Icon> {
         "ai.ocr_fix" => (Text("OCR"), B::Star),
         "ai.settings" => (Gear, B::Star),
         "convert.open" => (Doc, B::Right),
+        "convert.docx" => (Text("W"), n),
         "convert.txt" => (Text("TXT"), n),
         "convert.md" => (Text("MD"), n),
         "convert.png" => (Text("PNG"), n),

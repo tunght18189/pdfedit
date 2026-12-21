@@ -129,11 +129,13 @@ mod tests {
                 ListItem {
                     marker: "-".into(),
                     level: 0,
+                    ordered: false,
                     lines: vec![TextLine::plain("một")],
                 },
                 ListItem {
                     marker: String::new(),
                     level: 1,
+                    ordered: false,
                     lines: vec![TextLine::plain("hai")],
                 },
             ],

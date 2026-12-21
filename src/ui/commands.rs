@@ -487,6 +487,7 @@ pub static COMMANDS: &[Command] = &[
     c!("ai.settings", "Cài đặt AI...", "AI settings...", "…", [], always, |a, _| a.ai.settings_open = true),
     // ---- Chuyển đổi (WO-8): mở hộp thoại, chọn sẵn định dạng
     c!("convert.open", "Chuyển đổi PDF...", "Convert PDF...", "", [], has_doc, |a, _| a.open_convert(None)),
+    c!("convert.docx", "Chuyển sang Word (.docx)...", "Convert to Word (.docx)...", "", [], has_doc, |a, _| a.open_convert(Some(ConvertFormat::Docx))),
     c!("convert.txt", "Chuyển sang văn bản (.txt)...", "Convert to plain text (.txt)...", "", [], has_doc, |a, _| a.open_convert(Some(ConvertFormat::Txt))),
     c!("convert.md", "Chuyển sang Markdown (.md)...", "Convert to Markdown (.md)...", "", [], has_doc, |a, _| a.open_convert(Some(ConvertFormat::Markdown))),
     c!("convert.png", "Xuất trang thành ảnh PNG...", "Export pages as PNG...", "", [], has_doc, |a, _| a.open_convert(Some(ConvertFormat::Png))),

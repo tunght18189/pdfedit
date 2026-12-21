@@ -1,13 +1,18 @@
 //! Bộ ghi Markdown (CommonMark + bảng kiểu GFM). Chỉ đọc IR.
+//!
+//! Ảnh nhúng ghi ra thư mục kèm theo (`<tên>_images/`) và chèn bằng đường dẫn tương đối.
 
-use crate::convert::ir::{Block, Document, Page, Span, TextLine};
+use super::ooxml::encode_embedded;
+use crate::convert::ir::{Block, Cell, Document, Page, Span, TextLine, reflow};
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct MdOptions {
     /// đường kẻ ngang `---` giữa các trang
     pub page_breaks: bool,
     /// giữ xuống dòng trong đoạn (ngắt dòng cứng); tắt: nối dòng để trình xem tự dàn
     pub keep_line_breaks: bool,
+    /// thư mục ảnh (tương đối so với file .md); None: không xuất ảnh
+    pub image_dir: Option<String>,
 }
 
 impl Default for MdOptions {
@@ -15,6 +20,7 @@ impl Default for MdOptions {
         MdOptions {
             page_breaks: true,
             keep_line_breaks: false,
+            image_dir: None,
         }
     }
 }
@@ -30,6 +36,8 @@ fn esc_inline(s: &str, in_table: bool) -> String {
             }
             '|' if in_table => o.push_str("\\|"),
             '\t' => o.push(' '),
+            '\u{f000}'..='\u{f0ff}' => o.push('•'),
+            c if (c as u32) < 0x20 => {}
             c => o.push(c),
         }
     }
@@ -60,13 +68,13 @@ fn esc_line_start(s: String) -> String {
     s
 }
 
-/// Chữ một dòng, có đậm/nghiêng. `plain`: bỏ định dạng (tiêu đề).
-fn line_md(line: &TextLine, plain: bool, in_table: bool) -> String {
+/// Chữ của dãy đoạn chữ, có đậm/nghiêng. `plain`: bỏ định dạng (tiêu đề).
+fn spans_md(spans: &[Span], plain: bool, in_table: bool) -> String {
     // gộp các đoạn liền nhau cùng đậm/nghiêng để không sinh "**a****b**"
     let mut runs: Vec<(bool, bool, String)> = vec![];
     for Span {
         text, bold, italic, ..
-    } in &line.spans
+    } in spans
     {
         let (b, i) = if plain {
             (false, false)
@@ -102,122 +110,194 @@ fn line_md(line: &TextLine, plain: bool, in_table: bool) -> String {
     out.trim().to_string()
 }
 
-fn lines_md(lines: &[TextLine], plain: bool, sep: &str) -> String {
-    lines
-        .iter()
-        .map(|l| line_md(l, plain, false))
-        .filter(|s| !s.is_empty())
-        .map(esc_line_start)
-        .collect::<Vec<_>>()
-        .join(sep)
+fn line_md(line: &TextLine, plain: bool, in_table: bool) -> String {
+    spans_md(&line.spans, plain, in_table)
 }
 
-fn block_md(b: &Block, opt: &MdOptions) -> String {
-    let sep = if opt.keep_line_breaks { "  \n" } else { " " };
-    match b {
-        Block::Paragraph(p) => lines_md(&p.lines, false, sep),
-        Block::Heading(h) => {
-            let text = lines_md(&h.lines, true, " ");
-            if text.is_empty() {
-                return text;
+/// Chữ một khối nhiều dòng: dàn lại (bỏ gạch nối) hoặc giữ ngắt dòng cứng.
+fn lines_md(lines: &[TextLine], plain: bool, keep_breaks: bool) -> String {
+    if keep_breaks && lines.len() > 1 {
+        return lines
+            .iter()
+            .map(|l| line_md(l, plain, false))
+            .filter(|s| !s.is_empty())
+            .map(esc_line_start)
+            .collect::<Vec<_>>()
+            .join("  \n");
+    }
+    esc_line_start(spans_md(&reflow(lines), plain, false))
+}
+
+fn cell_md(c: &Cell) -> String {
+    if c.covered {
+        return String::new();
+    }
+    spans_md(&reflow(&c.lines), false, true)
+}
+
+/// Số của ký hiệu đánh số "3." / "(3)" / "3)".
+fn marker_number(m: &str) -> Option<usize> {
+    let d: String = m.chars().filter(char::is_ascii_digit).collect();
+    if d.is_empty() || m.chars().any(|c| c.is_alphabetic()) || m.matches('.').count() > 1 {
+        return None;
+    }
+    d.parse().ok()
+}
+
+struct Ctx<'a> {
+    opt: &'a MdOptions,
+    images: Vec<(String, Vec<u8>)>,
+}
+
+impl Ctx<'_> {
+    fn block(&mut self, b: &Block) -> String {
+        match b {
+            Block::Paragraph(p) => lines_md(&p.lines, false, self.opt.keep_line_breaks),
+            Block::Heading(h) => {
+                let text = lines_md(&h.lines, true, false);
+                if text.is_empty() {
+                    return text;
+                }
+                // trong tiêu đề "1. Mở đầu" không bị hiểu thành danh sách: bỏ ký tự thoát đầu dòng
+                let t = text.trim_start_matches('\\');
+                let d = t.chars().take_while(char::is_ascii_digit).count();
+                let t = if d > 0 && (t[d..].starts_with("\\.") || t[d..].starts_with("\\)")) {
+                    format!("{}{}", &t[..d], &t[d + 1..])
+                } else {
+                    t.to_string()
+                };
+                format!("{} {}", "#".repeat(h.level.clamp(1, 6) as usize), t)
             }
-            format!("{} {text}", "#".repeat(h.level.clamp(1, 6) as usize))
-        }
-        Block::List(l) => {
-            let mut n = [0usize; 8];
-            l.items
-                .iter()
-                .map(|it| {
-                    let lv = (it.level as usize).min(n.len() - 1);
-                    n[lv] += 1;
-                    n[lv + 1..].fill(0);
-                    let indent = "   ".repeat(lv);
-                    let marker = if l.ordered {
-                        format!("{}.", n[lv])
-                    } else {
-                        "-".to_string()
-                    };
-                    let text = it
-                        .lines
-                        .iter()
-                        .map(|ln| line_md(ln, false, false))
-                        .filter(|s| !s.is_empty())
-                        .collect::<Vec<_>>()
-                        .join(" ");
-                    format!("{indent}{marker} {text}")
-                })
-                .collect::<Vec<_>>()
-                .join("\n")
-        }
-        Block::Table(t) => {
-            let cols = t.columns();
-            if cols == 0 {
-                return String::new();
-            }
-            let row_md = |row: &Vec<crate::convert::ir::Cell>| {
-                let cells: Vec<String> = (0..cols)
-                    .map(|i| match row.get(i) {
-                        Some(c) if !c.covered => c
-                            .lines
-                            .iter()
-                            .map(|l| line_md(l, false, true))
-                            .filter(|s| !s.is_empty())
-                            .collect::<Vec<_>>()
-                            .join("<br>"),
-                        _ => String::new(),
+            Block::List(l) => {
+                let mut n = [0usize; 9];
+                l.items
+                    .iter()
+                    .map(|it| {
+                        let lv = (it.level as usize).min(n.len() - 1);
+                        let indent = "   ".repeat(lv);
+                        let text = spans_md(&reflow(&it.lines), false, false);
+                        let marker = if it.ordered {
+                            match marker_number(&it.marker) {
+                                Some(k) if n[lv] == 0 => {
+                                    n[lv] = k;
+                                    format!("{k}.")
+                                }
+                                _ if marker_number(&it.marker).is_some() || n[lv] > 0 => {
+                                    n[lv] += 1;
+                                    format!("{}.", n[lv])
+                                }
+                                // a) / iv. : Markdown không có kiểu số này, giữ ký hiệu gốc
+                                _ => format!("- {}", esc_inline(&it.marker, false)),
+                            }
+                        } else {
+                            "-".to_string()
+                        };
+                        n[lv + 1..].fill(0);
+                        format!("{indent}{marker} {text}")
                     })
-                    .collect();
-                format!("| {} |", cells.join(" | "))
-            };
-            let mut out = vec![row_md(&t.rows[0]), format!("|{}", " --- |".repeat(cols))];
-            out.extend(t.rows[1..].iter().map(row_md));
-            out.join("\n")
-        }
-        Block::Image(im) => {
-            let alt = im.alt.replace("--", "—");
-            if alt.trim().is_empty() {
-                "<!-- image -->".to_string()
-            } else {
-                format!("<!-- image: {} -->", alt.trim())
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            }
+            Block::Table(t) => {
+                let cols = t.columns();
+                if cols == 0 {
+                    return String::new();
+                }
+                let row_md = |row: &Vec<Cell>| {
+                    let cells: Vec<String> = (0..cols)
+                        .map(|i| row.get(i).map(cell_md).unwrap_or_default())
+                        .collect();
+                    format!("| {} |", cells.join(" | "))
+                };
+                let mut out = vec![row_md(&t.rows[0]), format!("|{}", " --- |".repeat(cols))];
+                out.extend(t.rows[1..].iter().map(row_md));
+                out.join("\n")
+            }
+            Block::Image(im) => {
+                let alt = im.alt.replace(['[', ']'], "");
+                match (&self.opt.image_dir, &im.data) {
+                    (Some(dir), Some(img)) => match encode_embedded(img) {
+                        Ok((bytes, ext)) => {
+                            let name = format!(
+                                "image{:03}.{}",
+                                self.images.len() + 1,
+                                if ext == "jpeg" { "jpg" } else { ext }
+                            );
+                            self.images.push((name.clone(), bytes));
+                            let alt = if alt.trim().is_empty() {
+                                "image".to_string()
+                            } else {
+                                alt
+                            };
+                            format!("![{alt}]({}/{name})", dir.replace(' ', "%20"))
+                        }
+                        Err(_) => String::new(),
+                    },
+                    _ => {
+                        let alt = alt.replace("--", "—");
+                        if alt.trim().is_empty() {
+                            "<!-- image -->".to_string()
+                        } else {
+                            format!("<!-- image: {} -->", alt.trim())
+                        }
+                    }
+                }
             }
         }
     }
-}
 
-/// Markdown của một trang.
-pub fn page_md(page: &Page, opt: &MdOptions) -> String {
-    if page.needs_ocr && page.blocks.is_empty() {
-        return format!(
-            "<!-- page {}: scanned image without a text layer (run OCR first) -->",
-            page.index + 1
-        );
+    fn page(&mut self, page: &Page) -> String {
+        if page.needs_ocr && page.blocks.is_empty() {
+            return format!(
+                "<!-- page {}: scanned image without a text layer (run OCR first) -->",
+                page.index + 1
+            );
+        }
+        page.blocks
+            .iter()
+            .map(|b| self.block(b))
+            .filter(|s| !s.trim().is_empty())
+            .collect::<Vec<_>>()
+            .join("\n\n")
     }
-    page.blocks
-        .iter()
-        .map(|b| block_md(b, opt))
-        .filter(|s| !s.trim().is_empty())
-        .collect::<Vec<_>>()
-        .join("\n\n")
 }
 
-/// Cả tài liệu, kết thúc bằng một dấu xuống dòng nếu có nội dung.
-pub fn write(doc: &Document, opt: &MdOptions) -> String {
+/// Markdown của một trang (không xuất ảnh).
+pub fn page_md(page: &Page, opt: &MdOptions) -> String {
+    Ctx {
+        opt,
+        images: vec![],
+    }
+    .page(page)
+}
+
+/// Cả tài liệu và các ảnh cần ghi vào `image_dir` (tên file, byte).
+pub fn write_with_images(doc: &Document, opt: &MdOptions) -> (String, Vec<(String, Vec<u8>)>) {
     let page_sep = if opt.page_breaks {
         "\n\n---\n\n"
     } else {
         "\n\n"
     };
+    let mut ctx = Ctx {
+        opt,
+        images: vec![],
+    };
     let mut out = doc
         .pages
         .iter()
-        .map(|p| page_md(p, opt))
+        .map(|p| ctx.page(p))
         .filter(|s| !s.is_empty())
         .collect::<Vec<_>>()
         .join(page_sep);
     if !out.is_empty() {
         out.push('\n');
     }
-    out
+    (out, ctx.images)
+}
+
+/// Cả tài liệu, kết thúc bằng một dấu xuống dòng nếu có nội dung.
+pub fn write(doc: &Document, opt: &MdOptions) -> String {
+    write_with_images(doc, opt).0
 }
 
 #[cfg(test)]
@@ -228,7 +308,7 @@ mod tests {
     fn line(spans: Vec<Span>) -> TextLine {
         TextLine {
             spans,
-            bbox: BBox::default(),
+            ..Default::default()
         }
     }
 
@@ -302,22 +382,19 @@ mod tests {
             ],
             ..Default::default()
         };
+        let item = |m: &str, level: u8, ordered: bool, s: &str| ListItem {
+            marker: m.into(),
+            level,
+            ordered,
+            lines: vec![TextLine::plain(s)],
+        };
         let l = List {
             ordered: true,
             items: vec![
-                ListItem {
-                    lines: vec![TextLine::plain("một")],
-                    ..Default::default()
-                },
-                ListItem {
-                    level: 1,
-                    lines: vec![TextLine::plain("con")],
-                    ..Default::default()
-                },
-                ListItem {
-                    lines: vec![TextLine::plain("hai")],
-                    ..Default::default()
-                },
+                item("3.", 0, true, "ba"),
+                item("•", 1, false, "con"),
+                item("4.", 0, true, "bốn"),
+                item("a)", 1, true, "chữ"),
             ],
             ..Default::default()
         };
@@ -327,8 +404,36 @@ mod tests {
         };
         assert_eq!(
             page_md(&page, &MdOptions::default()),
-            "| Tên | Giá |\n| --- | --- |\n| A\\|B |  |\n| C |  |\n\n1. một\n   1. con\n2. hai"
+            "| Tên | Giá |\n| --- | --- |\n| A\\|B |  |\n| C |  |\n\n3. ba\n   - con\n4. bốn\n   - a) chữ"
         );
+    }
+
+    #[test]
+    fn images_go_to_folder() {
+        let im = ImageBlock {
+            data: Some(image::RgbaImage::from_pixel(
+                4,
+                4,
+                image::Rgba([0, 0, 0, 255]),
+            )),
+            ..Default::default()
+        };
+        let doc = Document {
+            pages: vec![Page {
+                blocks: vec![Block::Image(im)],
+                ..Default::default()
+            }],
+        };
+        let (s, imgs) = write_with_images(
+            &doc,
+            &MdOptions {
+                image_dir: Some("bao cao_images".into()),
+                ..Default::default()
+            },
+        );
+        assert_eq!(s, "![image](bao%20cao_images/image001.png)\n");
+        assert_eq!(imgs.len(), 1);
+        assert_eq!(&imgs[0].1[1..4], b"PNG");
     }
 
     #[test]
