@@ -232,6 +232,11 @@ pub fn for_command(id: &str) -> Option<Icon> {
         "ai.translate_en" => (Text("EN"), n),
         "ai.ocr_fix" => (Text("OCR"), B::Star),
         "ai.settings" => (Gear, B::Star),
+        "convert.open" => (Doc, B::Right),
+        "convert.txt" => (Text("TXT"), n),
+        "convert.md" => (Text("MD"), n),
+        "convert.png" => (Text("PNG"), n),
+        "convert.jpg" => (Text("JPG"), n),
         _ => return None,
     })
 }
@@ -906,6 +911,7 @@ mod tests {
             ("aiui.rs", include_str!("aiui.rs")),
             ("annotui.rs", include_str!("annotui.rs")),
             ("commands.rs", include_str!("commands.rs")),
+            ("convertui.rs", include_str!("convertui.rs")),
             ("ctxmenu.rs", include_str!("ctxmenu.rs")),
             ("findbar.rs", include_str!("findbar.rs")),
             ("menus.rs", include_str!("menus.rs")),

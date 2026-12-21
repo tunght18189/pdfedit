@@ -105,6 +105,15 @@ impl App {
             self.cmd_item(ui, ctx, "protect.set_password");
             self.cmd_item(ui, ctx, "protect.unlock");
         });
+        ui.menu_button(tr("Chuyển đổi", "Convert"), |ui| {
+            self.cmd_item(ui, ctx, "convert.txt");
+            self.cmd_item(ui, ctx, "convert.md");
+            ui.separator();
+            self.cmd_item(ui, ctx, "convert.png");
+            self.cmd_item(ui, ctx, "convert.jpg");
+            ui.separator();
+            self.cmd_item(ui, ctx, "convert.open");
+        });
         ui.menu_button("✨ AI", |ui| self.ai_menu(ui));
         ui.menu_button(tr("Cửa sổ", "Window"), |ui| self.window_menu(ui, ctx));
         ui.menu_button(tr("Trợ giúp", "Help"), |ui| self.help_menu(ui));

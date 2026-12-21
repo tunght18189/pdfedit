@@ -1,0 +1,485 @@
+//! Hộp thoại Chuyển đổi PDF (WO-8a): TXT, Markdown, ảnh PNG/JPG.
+//!
+//! Theo mẫu `ocrui.rs`: mỗi khung hình luồng chính trích thô vài trang (PDFium không `Send`) và gửi
+//! sang luồng nền; luồng nền dựng IR và ghi file (`pdfedit::convert::Converter`). Có tiến độ và
+//! nút dừng. Chỉ đọc tài liệu đang mở: không sửa file gốc, không gửi dữ liệu ra ngoài, không ghi
+//! nội dung trang ra log.
+
+use super::App;
+use super::i18n::tr;
+use eframe::egui;
+use pdfedit::convert::{
+    self, Converter, ExtractOptions, Format, Options, Output, RawPage, Summary,
+};
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Scope {
+    Current,
+    All,
+    Range,
+}
+
+/// Tin từ luồng nền.
+enum Event {
+    /// đã xử lý xong một trang (chỉ số, lỗi nếu có)
+    Page(usize, Result<(), String>),
+    /// đã ghi xong (hoặc lỗi khi tạo / ghi file)
+    Done(Result<Summary, String>),
+}
+
+pub struct ConvertJob {
+    doc_id: u64,
+    pages: Vec<usize>,
+    next: usize,
+    inflight: usize,
+    done: usize,
+    tx: Option<Sender<RawPage>>,
+    rx: Receiver<Event>,
+    cancel: Arc<AtomicBool>,
+    errors: Vec<String>,
+    extract: ExtractOptions,
+    format: Format,
+}
+
+pub struct ConvertUi {
+    pub open: bool,
+    opt: Options,
+    scope: Scope,
+    range: String,
+    job: Option<ConvertJob>,
+}
+
+impl Default for ConvertUi {
+    fn default() -> Self {
+        ConvertUi {
+            open: false,
+            opt: Options::default(),
+            scope: Scope::All,
+            range: String::new(),
+            job: None,
+        }
+    }
+}
+
+const DPI_PRESETS: [u32; 6] = [72, 96, 150, 200, 300, 600];
+
+fn format_label(f: Format) -> &'static str {
+    match f {
+        Format::Txt => tr("Văn bản (.txt)", "Plain text (.txt)"),
+        Format::Markdown => tr("Markdown (.md)", "Markdown (.md)"),
+        Format::Png => tr("Ảnh PNG (mỗi trang một file)", "PNG images (one per page)"),
+        Format::Jpeg => tr("Ảnh JPG (mỗi trang một file)", "JPG images (one per page)"),
+    }
+}
+
+/// Gộp danh sách lỗi cho thanh trạng thái (tối đa 3 lỗi đầu).
+fn errors_text(errors: &[String]) -> String {
+    let mut s = errors
+        .iter()
+        .take(3)
+        .cloned()
+        .collect::<Vec<_>>()
+        .join("; ");
+    if errors.len() > 3 {
+        s.push_str(&format!(" (+{})", errors.len() - 3));
+    }
+    s
+}
+
+fn page_list(pages: &[usize]) -> String {
+    let mut s = pages
+        .iter()
+        .take(10)
+        .map(|p| (p + 1).to_string())
+        .collect::<Vec<_>>()
+        .join(", ");
+    if pages.len() > 10 {
+        s.push_str(", …");
+    }
+    s
+}
+
+impl App {
+    /// Mở hộp thoại Chuyển đổi, chọn sẵn định dạng nếu có.
+    pub(super) fn open_convert(&mut self, format: Option<Format>) {
+        if let Some(f) = format
+            && self.convert.job.is_none()
+        {
+            self.convert.opt.format = f;
+        }
+        self.convert.open = true;
+    }
+
+    pub(super) fn convert_window(&mut self, ctx: &egui::Context) {
+        self.drive_convert(ctx);
+        if !self.convert.open {
+            return;
+        }
+        let n = cur_ref!(self).map(|(_, d)| d.ed.page_count()).unwrap_or(0);
+        let cur_page = cur_ref!(self).map(|(t, _)| t.page).unwrap_or(0);
+        let cur_size = cur_ref!(self)
+            .and_then(|(t, d)| d.ed.geom(t.page).ok())
+            .map(|g| (g.disp_w, g.disp_h));
+        let mut open = self.convert.open;
+        let mut start = false;
+        let mut cancel = false;
+        let mut open_ocr = false;
+        egui::Window::new(tr("Chuyển đổi PDF", "Convert PDF"))
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .default_width(460.0)
+            .pivot(egui::Align2::CENTER_CENTER)
+            .default_pos(ctx.content_rect().center())
+            .show(ctx, |ui| {
+                let c = &mut self.convert;
+                let busy = c.job.is_some();
+                ui.label(tr(
+                    "Xuất chữ của tài liệu theo thứ tự đọc, hoặc xuất mỗi trang thành một ảnh. File PDF gốc không bị thay đổi; mọi xử lý chạy trên máy này.",
+                    "Export the document text in reading order, or each page as an image. The original PDF is not changed; everything runs on this computer.",
+                ));
+                ui.separator();
+                ui.add_enabled_ui(!busy, |ui| {
+                    egui::Grid::new("convert_grid").num_columns(2).spacing([10.0, 6.0]).show(ui, |ui| {
+                        ui.label(tr("Định dạng", "Format"));
+                        ui.vertical(|ui| {
+                            for f in Format::ALL {
+                                ui.radio_value(&mut c.opt.format, f, format_label(f));
+                            }
+                        });
+                        ui.end_row();
+                        ui.label(tr("Trang", "Pages"));
+                        ui.horizontal(|ui| {
+                            ui.radio_value(&mut c.scope, Scope::Current, format!("{} ({})", tr("Trang hiện tại", "Current page"), cur_page + 1));
+                            ui.radio_value(&mut c.scope, Scope::All, format!("{} ({n})", tr("Tất cả", "All")));
+                            ui.radio_value(&mut c.scope, Scope::Range, tr("Các trang:", "Pages:"));
+                            ui.add_enabled(c.scope == Scope::Range, egui::TextEdit::singleline(&mut c.range).hint_text("1-3, 5").desired_width(70.0));
+                        });
+                        ui.end_row();
+                        if c.opt.format.is_image() {
+                            ui.label(tr("Độ phân giải", "Resolution"));
+                            ui.horizontal(|ui| {
+                                egui::ComboBox::from_id_salt("convert_dpi").selected_text(format!("{} DPI", c.opt.dpi)).show_ui(ui, |ui| {
+                                    for d in DPI_PRESETS {
+                                        ui.selectable_value(&mut c.opt.dpi, d, format!("{d} DPI"));
+                                    }
+                                });
+                                ui.add(egui::DragValue::new(&mut c.opt.dpi).range(convert::MIN_DPI..=convert::MAX_DPI).suffix(" DPI"));
+                            });
+                            ui.end_row();
+                            if c.opt.format == Format::Jpeg {
+                                ui.label(tr("Chất lượng JPG", "JPG quality"));
+                                ui.add(egui::Slider::new(&mut c.opt.jpeg_quality, 50..=100));
+                                ui.end_row();
+                            }
+                        }
+                    });
+                    if c.opt.format.is_image() {
+                        if let Some((w, h)) = cur_size {
+                            let k = c.opt.dpi as f32 / 72.0;
+                            ui.label(egui::RichText::new(format!("{}: {} × {} px", tr("Trang hiện tại", "Current page"), (w * k).round(), (h * k).round())).small().weak());
+                        }
+                        ui.label(egui::RichText::new(tr("Tên file: <tên tài liệu>_001.png… trong thư mục bạn chọn (file trùng tên sẽ bị ghi đè).", "File names: <document>_001.png… in the folder you pick (same-name files are overwritten).")).small().weak());
+                    } else {
+                        ui.checkbox(&mut c.opt.keep_line_breaks, tr("Giữ xuống dòng như trên trang", "Keep line breaks as on the page"));
+                        ui.checkbox(
+                            &mut c.opt.page_breaks,
+                            if c.opt.format == Format::Txt { tr("Đánh dấu ngắt trang (ký tự form feed)", "Mark page breaks (form feed)") } else { tr("Kẻ đường ngang giữa các trang (---)", "Horizontal rule between pages (---)") },
+                        );
+                        ui.label(
+                            egui::RichText::new(tr(
+                                "Bản này giữ chữ và đoạn văn theo thứ tự đọc (một cột). Tiêu đề, danh sách, bảng và xuất Word/Excel sẽ có ở bản sau.",
+                                "This version keeps text and paragraphs in reading order (single column). Headings, lists, tables and Word/Excel export come later.",
+                            ))
+                            .small()
+                            .weak(),
+                        );
+                        ui.horizontal(|ui| {
+                            ui.label(egui::RichText::new(tr("Trang scan chưa nhận dạng chữ sẽ để trống: chạy OCR trước.", "Scanned pages without recognised text stay empty: run OCR first.")).small().weak());
+                            if ui.small_button(tr("OCR…", "OCR…")).clicked() {
+                                open_ocr = true;
+                            }
+                        });
+                    }
+                });
+                ui.separator();
+                match &c.job {
+                    Some(j) => {
+                        let total = j.pages.len().max(1);
+                        ui.add(egui::ProgressBar::new(j.done as f32 / total as f32).text(format!("{} / {} {}", j.done.min(total), total, tr("trang", "pages"))).animate(true));
+                        if ui.button(tr("■ Dừng", "■ Stop")).clicked() {
+                            cancel = true;
+                        }
+                    }
+                    None => {
+                        ui.horizontal(|ui| {
+                            let label = if c.opt.format.is_image() { tr("▶ Chọn thư mục và xuất", "▶ Choose folder and export") } else { tr("▶ Lưu thành…", "▶ Save as…") };
+                            if ui.add_enabled(n > 0, egui::Button::new(label)).clicked() {
+                                start = true;
+                            }
+                            ui.label(egui::RichText::new(tr("Có thể tiếp tục xem trong lúc chạy.", "You can keep working meanwhile.")).weak());
+                        });
+                    }
+                }
+            });
+        if open_ocr {
+            self.open_ocr(false);
+        }
+        if cancel && let Some(j) = &self.convert.job {
+            j.cancel.store(true, Ordering::Relaxed);
+        }
+        if start {
+            self.start_convert();
+        }
+        // đóng cửa sổ khi đang chạy thì việc vẫn chạy nền (như OCR); kết quả báo ở thanh trạng thái
+        self.convert.open = open;
+    }
+
+    fn start_convert(&mut self) {
+        let Some((n, cur_page, doc_id, src)) =
+            cur_ref!(self).map(|(t, d)| (d.ed.page_count(), t.page, d.id, d.ed.path.clone()))
+        else {
+            return;
+        };
+        let c = &self.convert;
+        let pages = match c.scope {
+            Scope::Current => vec![cur_page],
+            Scope::All => (0..n).collect(),
+            Scope::Range => convert::parse_pages(&c.range, n),
+        };
+        if pages.is_empty() {
+            self.status = tr("Chưa chọn trang để chuyển đổi.", "No pages selected.").into();
+            return;
+        }
+        let opt = c.opt;
+        let stem = src
+            .as_ref()
+            .and_then(|p| p.file_stem())
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "PdfEdit".into());
+        let dir0: Option<PathBuf> = src
+            .as_ref()
+            .and_then(|p| p.parent())
+            .map(|p| p.to_path_buf());
+        let out = if opt.format.is_image() {
+            let mut dlg = rfd::FileDialog::new()
+                .set_title(tr("Chọn thư mục lưu ảnh", "Choose a folder for the images"));
+            if let Some(d) = &dir0 {
+                dlg = dlg.set_directory(d);
+            }
+            let Some(dir) = dlg.pick_folder() else { return };
+            Output::Dir { dir, base: stem }
+        } else {
+            let ext = opt.format.ext();
+            let mut dlg = rfd::FileDialog::new()
+                .add_filter(format_label(opt.format), &[ext])
+                .set_file_name(format!("{stem}.{ext}"));
+            if let Some(d) = &dir0 {
+                dlg = dlg.set_directory(d);
+            }
+            let Some(mut p) = dlg.save_file() else { return };
+            if p.extension().is_none() {
+                p.set_extension(ext);
+            }
+            if src.as_deref().is_some_and(|s| convert::same_path(&p, s)) {
+                self.status = tr(
+                    "Không được ghi đè lên file PDF gốc: hãy chọn tên khác.",
+                    "Cannot overwrite the original PDF: choose another name.",
+                )
+                .into();
+                return;
+            }
+            Output::File(p)
+        };
+        let (tx, wrx) = channel::<RawPage>();
+        let (wtx, rx) = channel::<Event>();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let c2 = cancel.clone();
+        std::thread::spawn(move || {
+            let mut conv = match Converter::new(opt, out, src.as_deref()) {
+                Ok(c) => c,
+                Err(e) => {
+                    let _ = wtx.send(Event::Done(Err(format!("{e:#}"))));
+                    return;
+                }
+            };
+            while let Ok(raw) = wrx.recv() {
+                if c2.load(Ordering::Relaxed) {
+                    break;
+                }
+                let idx = raw.index;
+                let r = conv.push(raw).map_err(|e| format!("{e:#}"));
+                if wtx.send(Event::Page(idx, r)).is_err() {
+                    return;
+                }
+            }
+            let r = if c2.load(Ordering::Relaxed) {
+                Err(String::new())
+            } else {
+                conv.finish().map_err(|e| format!("{e:#}"))
+            };
+            let _ = wtx.send(Event::Done(r));
+        });
+        self.convert.job = Some(ConvertJob {
+            doc_id,
+            pages,
+            next: 0,
+            inflight: 0,
+            done: 0,
+            tx: Some(tx),
+            rx,
+            cancel,
+            errors: vec![],
+            extract: opt.extract_options(),
+            format: opt.format,
+        });
+        self.status = tr("Đang chuyển đổi…", "Converting…").into();
+    }
+
+    /// Mỗi khung hình: trích thô trang tiếp theo gửi cho luồng nền, nhận tiến độ, kết thúc việc.
+    fn drive_convert(&mut self, ctx: &egui::Context) {
+        let Some(job) = self.convert.job.as_mut() else {
+            return;
+        };
+        let Some(doc) = self.docs.iter().find(|d| d.id == job.doc_id) else {
+            job.cancel.store(true, Ordering::Relaxed);
+            self.convert.job = None;
+            self.status = tr(
+                "Đã dừng chuyển đổi vì tài liệu đã đóng.",
+                "Conversion stopped: the document was closed.",
+            )
+            .into();
+            return;
+        };
+        let cancelled = job.cancel.load(Ordering::Relaxed);
+        // render ảnh nặng: mỗi khung hình một trang để giao diện không khựng
+        let mut budget = if job.extract.render_dpi.is_some() {
+            1
+        } else {
+            4
+        };
+        while !cancelled && budget > 0 && job.inflight < 2 && job.next < job.pages.len() {
+            budget -= 1;
+            let page = job.pages[job.next];
+            job.next += 1;
+            if page >= doc.ed.page_count() {
+                job.done += 1;
+                continue;
+            }
+            match convert::extract_page(&doc.ed, page, &job.extract) {
+                Ok(raw) => {
+                    if job.tx.as_ref().is_some_and(|tx| tx.send(raw).is_ok()) {
+                        job.inflight += 1;
+                    } else {
+                        job.done += 1;
+                    }
+                }
+                Err(e) => {
+                    job.errors
+                        .push(format!("{} {}: {e}", tr("trang", "page"), page + 1));
+                    job.done += 1;
+                }
+            }
+        }
+        // hết trang hoặc đã dừng: đóng kênh để luồng nền ghi file / thoát
+        if cancelled || job.next >= job.pages.len() {
+            job.tx = None;
+        }
+        let mut finished: Option<Result<Summary, String>> = None;
+        loop {
+            match job.rx.try_recv() {
+                Ok(Event::Page(p, r)) => {
+                    job.inflight = job.inflight.saturating_sub(1);
+                    job.done += 1;
+                    if let Err(e) = r {
+                        job.errors
+                            .push(format!("{} {}: {e}", tr("trang", "page"), p + 1));
+                    }
+                }
+                Ok(Event::Done(r)) => {
+                    finished = Some(r);
+                    break;
+                }
+                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Disconnected) => {
+                    finished = Some(Err(tr(
+                        "Luồng chuyển đổi dừng đột ngột (xem crash.log)",
+                        "Conversion thread stopped unexpectedly (see crash.log)",
+                    )
+                    .into()));
+                    break;
+                }
+            }
+        }
+        let Some(result) = finished else {
+            ctx.request_repaint_after(std::time::Duration::from_millis(50));
+            return;
+        };
+        let Some(job) = self.convert.job.take() else {
+            return;
+        };
+        let what = if job.format.is_image() {
+            tr("ảnh", "images")
+        } else {
+            job.format.ext()
+        };
+        self.status = match result {
+            _ if cancelled => tr("Đã dừng chuyển đổi.", "Conversion stopped.").into(),
+            Err(e) => format!("{}: {e}", tr("Chuyển đổi lỗi", "Conversion failed")),
+            Ok(s) => {
+                let target = match (job.format.is_image(), s.files.first()) {
+                    (true, Some(f)) => f
+                        .parent()
+                        .map(|d| d.display().to_string())
+                        .unwrap_or_default(),
+                    (_, Some(f)) => f.display().to_string(),
+                    _ => String::new(),
+                };
+                let mut msg = format!(
+                    "{} {} {} → {} ({what}).",
+                    tr("Đã chuyển", "Converted"),
+                    s.pages,
+                    tr("trang", "pages"),
+                    target
+                );
+                if !s.needs_ocr.is_empty() {
+                    msg.push_str(&format!(
+                        " {} {}.",
+                        tr(
+                            "Trang scan chưa có lớp chữ (hãy chạy OCR trước):",
+                            "Scanned pages without a text layer (run OCR first):"
+                        ),
+                        page_list(&s.needs_ocr)
+                    ));
+                }
+                if !job.errors.is_empty() {
+                    msg.push_str(&format!(
+                        " {}: {}",
+                        tr("Lỗi", "Errors"),
+                        errors_text(&job.errors)
+                    ));
+                } else {
+                    self.convert.open = false;
+                }
+                msg
+            }
+        };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn status_helpers_are_short() {
+        let errs: Vec<String> = (1..=5).map(|i| format!("e{i}")).collect();
+        assert_eq!(errors_text(&errs), "e1; e2; e3 (+2)");
+        assert_eq!(page_list(&[0, 2]), "1, 3");
+        assert!(page_list(&(0..20).collect::<Vec<_>>()).ends_with(", …"));
+    }
+}

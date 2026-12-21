@@ -39,7 +39,8 @@ macro_rules! g {
     };
 }
 
-/// Sơ đồ đã duyệt: Home, Comment, Edit, Pages, View, AI, Protect (Protect: ký số, WO-6).
+/// Sơ đồ đã duyệt: Home, Comment, Edit, Pages, View, AI, Protect (Protect: ký số, WO-6),
+/// Convert (WO-8, đặt cuối để chỉ số tab đã lưu trong `settings.ribbon_tab` không bị lệch).
 #[rustfmt::skip]
 static TABS: &[RTab] = &[
     RTab { vi: "Home", en: "Home", groups: &[
@@ -89,6 +90,11 @@ static TABS: &[RTab] = &[
     RTab { vi: "Bảo vệ", en: "Protect", groups: &[
         g!("Chữ ký số", "Digital signature", ["protect.sign", "protect.verify"], []),
         g!("Mật khẩu", "Password", ["protect.set_password", "protect.unlock"], []),
+    ]},
+    RTab { vi: "Chuyển đổi", en: "Convert", groups: &[
+        g!("Văn bản", "Text", ["convert.txt", "convert.md"], []),
+        g!("Ảnh", "Images", ["convert.png", "convert.jpg"], []),
+        g!("Tuỳ chọn", "Options", ["convert.open"], []),
     ]},
 ];
 
@@ -217,6 +223,11 @@ fn short(id: &str) -> Option<(&'static str, &'static str)> {
         "ai.translate_vi" => ("Dịch Việt", "To VI"),
         "ai.translate_en" => ("Dịch Anh", "To EN"),
         "ai.settings" => ("Cài đặt AI", "AI Settings"),
+        "convert.txt" => ("Văn bản", "Text"),
+        "convert.md" => ("Markdown", "Markdown"),
+        "convert.png" => ("Ảnh PNG", "PNG"),
+        "convert.jpg" => ("Ảnh JPG", "JPG"),
+        "convert.open" => ("Chuyển đổi", "Convert"),
         _ => return None,
     })
 }
@@ -722,7 +733,7 @@ mod tests {
         let names: Vec<_> = TABS.iter().map(|t| t.en).collect();
         assert_eq!(
             names,
-            ["Home", "Comment", "Edit", "Pages", "View", "AI", "Protect"]
+            ["Home", "Comment", "Edit", "Pages", "View", "AI", "Protect", "Convert"]
         );
     }
 

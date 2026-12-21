@@ -35,6 +35,7 @@ macro_rules! pane_cur {
 mod aiui;
 mod annotui;
 mod commands;
+mod convertui;
 pub mod assoc;
 mod ctxmenu;
 mod findbar;
@@ -169,6 +170,8 @@ pub struct App {
     pub pending_style: Option<(usize, usize, pdfedit::engine::AnnotSpec)>,
     /// nhận dạng chữ (OCR)
     pub ocr: ocrui::OcrUi,
+    /// chuyển đổi PDF sang TXT / Markdown / ảnh (WO-8)
+    pub convert: convertui::ConvertUi,
     /// trợ lý AI, cài đặt AI
     pub ai: aiui::AiUi,
     /// trang đã chép / cắt (PDF dạng byte)
@@ -245,6 +248,7 @@ impl App {
             poly: None,
             pending_style: None,
             ocr: Default::default(),
+            convert: Default::default(),
             ai: Default::default(),
             page_clip: None,
             page_dlg: None,
@@ -1253,6 +1257,7 @@ impl App {
         self.goto_dialog(&ctx);
         self.props_dialog(&ctx);
         self.ocr_window(&ctx);
+        self.convert_window(&ctx);
         self.ai_windows(&ctx);
         self.page_dialog(&ctx);
         self.close_tab_dialog(&ctx);
