@@ -9,3 +9,4 @@ pub mod fontmatch;
 pub mod fontsubset;
 pub mod ocr;
 pub mod ai;
+pub mod convert;

@@ -10,6 +10,7 @@ use super::settings::{Fit, Layout, SplitDir, SyncMode};
 use super::{App, OPEN_EXT, Tool, Z100};
 use eframe::egui::{self, Key};
 use pdfedit::ai::tasks::DocTask;
+use pdfedit::convert::Format as ConvertFormat;
 use pdfedit::engine::{AnnotKind, ZOrder};
 
 /// Phạm vi áp dụng của một phím tắt (để cùng một phím có thể làm việc khác nhau theo ngữ cảnh).
@@ -484,6 +485,12 @@ pub static COMMANDS: &[Command] = &[
         a.open_ocr(false);
     }),
     c!("ai.settings", "Cài đặt AI...", "AI settings...", "…", [], always, |a, _| a.ai.settings_open = true),
+    // ---- Chuyển đổi (WO-8): mở hộp thoại, chọn sẵn định dạng
+    c!("convert.open", "Chuyển đổi PDF...", "Convert PDF...", "", [], has_doc, |a, _| a.open_convert(None)),
+    c!("convert.txt", "Chuyển sang văn bản (.txt)...", "Convert to plain text (.txt)...", "", [], has_doc, |a, _| a.open_convert(Some(ConvertFormat::Txt))),
+    c!("convert.md", "Chuyển sang Markdown (.md)...", "Convert to Markdown (.md)...", "", [], has_doc, |a, _| a.open_convert(Some(ConvertFormat::Markdown))),
+    c!("convert.png", "Xuất trang thành ảnh PNG...", "Export pages as PNG...", "", [], has_doc, |a, _| a.open_convert(Some(ConvertFormat::Png))),
+    c!("convert.jpg", "Xuất trang thành ảnh JPG...", "Export pages as JPG...", "", [], has_doc, |a, _| a.open_convert(Some(ConvertFormat::Jpeg))),
 ];
 
 /// Trạng thái sáng của nút công cụ chú thích, dùng chung cho Ribbon và thanh Comment.
