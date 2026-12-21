@@ -220,6 +220,7 @@ pub fn for_command(id: &str) -> Option<Icon> {
         "tools.signature" => (Signature, n),
         "protect.sign" => (Signature, B::Star),
         "protect.verify" => (Doc, B::Star),
+        "protect.set_password" => (Doc, B::Plus),
         "protect.unlock" => (Doc, B::Minus),
         "tools.default_app" => (Pin, n),
         "tools.remove_assoc" => (Link, B::X),

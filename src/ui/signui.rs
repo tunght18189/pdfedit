@@ -65,8 +65,8 @@ pub fn error_text(e: &SignError) -> String {
     match e {
         SignError::NotPdf => tr("Không phải file PDF.", "Not a PDF file.").into(),
         SignError::Encrypted => tr(
-            "PDF có mã hoá: bản này chưa hỗ trợ ký. Hãy bỏ mã hoá rồi ký.",
-            "Encrypted PDF: signing is not supported yet. Remove the encryption first.",
+            "PDF có mật khẩu/mã hoá: chưa hỗ trợ ký. Hãy dùng Bảo vệ > Gỡ mật khẩu để lưu bản không mật khẩu, rồi ký bản đó.",
+            "Encrypted PDF: signing is not supported. Use Protect > Remove password to save an unprotected copy, then sign that copy.",
         )
         .into(),
         SignError::NeedResave => tr(
@@ -224,6 +224,26 @@ impl App {
             ));
             return;
         };
+        // File mã hoá: không ký được (WO-7d). Báo ngay, kèm đường ra, thay vì để người dùng chọn chứng thư rồi mới bị từ chối.
+        if cur_ref!(self).is_some_and(|(_, d)| d.ed.encrypted) {
+            ui.colored_label(
+                Color32::from_rgb(210, 140, 30),
+                tr(
+                    "Tài liệu này có mật khẩu/mã hoá nên chưa ký số được. (Đặt mật khẩu lên file đã ký cũng làm chữ ký mất hiệu lực, nên hãy ký bản không mật khẩu.)",
+                    "This document is password-protected, so it cannot be signed yet. (Protecting an already signed file also invalidates its signature, so sign an unprotected copy.)",
+                ),
+            );
+            if ui
+                .button(tr(
+                    "🔓 Gỡ mật khẩu (lưu bản mới)...",
+                    "🔓 Remove password (save a copy)...",
+                ))
+                .clicked()
+            {
+                self.unlock_copy();
+            }
+            return;
+        }
         let pdf_path = path
             .clone()
             .filter(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("pdf")));
@@ -254,11 +274,14 @@ impl App {
         egui::Grid::new("sign_grid").num_columns(2).show(ui, |ui| {
             ui.label(tr("Chứng thư (.pfx/.p12):", "Certificate (.pfx/.p12):"));
             ui.horizontal(|ui| {
-                if ui.button(tr("📂 Chọn...", "📂 Choose...")).clicked()
-                    && let Some(p) = rfd::FileDialog::new()
+                let picked = if ui.button(tr("📂 Chọn...", "📂 Choose...")).clicked() {
+                    rfd::FileDialog::new()
                         .add_filter(tr("Chứng thư", "Certificate"), &["pfx", "p12"])
                         .pick_file()
-                {
+                } else {
+                    None
+                };
+                if let Some(p) = picked {
                     self.sign.pfx = Some(p);
                 }
                 let name = self
@@ -299,8 +322,8 @@ impl App {
                 self.sign.out = Some((default_out(&src), src.clone()));
             }
             ui.horizontal(|ui| {
-                if ui.button(tr("Đổi...", "Change...")).clicked()
-                    && let Some(mut p) = rfd::FileDialog::new()
+                let chosen = if ui.button(tr("Đổi...", "Change...")).clicked() {
+                    rfd::FileDialog::new()
                         .add_filter("PDF", &["pdf"])
                         .set_file_name(
                             self.sign
@@ -311,7 +334,10 @@ impl App {
                                 .unwrap_or_default(),
                         )
                         .save_file()
-                {
+                } else {
+                    None
+                };
+                if let Some(mut p) = chosen {
                     if p.extension().is_none() {
                         p.set_extension("pdf");
                     }
@@ -498,6 +524,8 @@ fn sign_to_file(
         .into());
     }
     let original = std::fs::read(src).map_err(io)?;
+    // kiểm file trước khi đụng tới chứng thư/mật khẩu: lý do từ chối (vd. file mã hoá) không bị lỗi mật khẩu che mất
+    sign::check_signable(&original).map_err(|e| error_text(&e))?;
     let pfx_bytes = Zeroizing::new(std::fs::read(pfx).map_err(io)?);
     let id = Identity::from_pkcs12(&pfx_bytes, password).map_err(|e| error_text(&e))?;
     let signed = sign::sign_pdf(&original, &id, opts).map_err(|e| error_text(&e))?;

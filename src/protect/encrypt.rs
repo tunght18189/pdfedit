@@ -72,6 +72,8 @@ pub struct EncryptOptions<'a> {
     /// mật khẩu chủ; rỗng = dùng luôn mật khẩu mở
     pub owner: &'a str,
     pub perms: Perms,
+    /// người dùng đã xác nhận: bản mã hoá của file có chữ ký số sẽ KHÔNG còn chữ ký hợp lệ
+    pub accept_signature_loss: bool,
 }
 
 impl EncryptOptions<'_> {
@@ -95,6 +97,8 @@ pub enum ProtectError {
     TooLong { owner: bool },
     /// muốn hạn chế quyền thì cần mật khẩu chủ khác mật khẩu mở
     NeedOwner,
+    /// tài liệu có chữ ký số và người dùng chưa xác nhận mất chữ ký; `certified` = chữ ký chứng nhận (DocMDP)
+    Signed { certified: bool },
     /// lỗi khác (đọc/ghi/lopdf), kèm mô tả không nhạy cảm
     Failed(String),
 }
@@ -109,6 +113,9 @@ impl std::fmt::Display for ProtectError {
                 if *owner { "chủ" } else { "mở file" }
             ),
             ProtectError::NeedOwner => write!(f, "Hạn chế quyền cần mật khẩu chủ khác mật khẩu mở"),
+            ProtectError::Signed { .. } => {
+                write!(f, "Tài liệu có chữ ký số: bản mã hoá sẽ mất chữ ký hợp lệ")
+            }
             ProtectError::Failed(m) => write!(f, "{m}"),
         }
     }
@@ -205,6 +212,25 @@ fn plain_bytes(ed: &Editor) -> Result<Vec<u8>, ProtectError> {
     }
 }
 
+fn contains(hay: &[u8], needle: &[u8]) -> bool {
+    hay.windows(needle.len()).any(|w| w == needle)
+}
+
+/// Tài liệu có chữ ký số không: xét cả bản lưu trong bộ nhớ (`plain`) lẫn file gốc trên đĩa (nếu còn đọc được).
+/// Trả về `Some(certified)`; chữ ký chứng nhận (`/DocMDP`) cấm mọi thay đổi.
+fn signature_state(ed: &Editor, plain: &[u8]) -> Option<bool> {
+    let disk = ed.path.as_deref().and_then(|p| std::fs::read(p).ok());
+    let mut signed = false;
+    let mut certified = false;
+    for b in std::iter::once(plain).chain(disk.as_deref()) {
+        if crate::sign::has_signature(b) {
+            signed = true;
+            certified |= contains(b, b"/DocMDP");
+        }
+    }
+    signed.then_some(certified)
+}
+
 /// Lưu bản ĐÃ ĐẶT MẬT KHẨU của tài liệu đang mở vào `target` (file mới, qua file tạm rồi đổi tên).
 /// Không đổi `path`/`dirty` của tài liệu đang mở. Người gọi phải bảo đảm `target` không phải file gốc.
 pub fn save_protected_copy(
@@ -214,6 +240,16 @@ pub fn save_protected_copy(
 ) -> Result<(), ProtectError> {
     validate(o)?;
     let plain = plain_bytes(ed)?;
+    // Chính sách (WO-7d): mã hoá phải ghi lại toàn bộ file nên chữ ký số KHÔNG còn hợp lệ ở bản mới (file gốc
+    // vẫn nguyên vì ta luôn ghi file mới). Vì vậy bắt xác nhận rõ ràng; chưa xác nhận thì không ghi gì cả.
+    let signed = if o.accept_signature_loss {
+        None
+    } else {
+        signature_state(ed, &plain)
+    };
+    if let Some(certified) = signed {
+        return Err(ProtectError::Signed { certified });
+    }
     let enc = encrypt_pdf_bytes(&plain, o)?;
     write_atomic(target, &enc).map_err(|e| fail(format!("{e:#}")))
 }
