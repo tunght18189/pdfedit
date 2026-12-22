@@ -2,7 +2,7 @@
 
 use super::i18n::tr;
 use super::settings::{Fit, Layout, SplitDir, SyncMode};
-use super::{App, FillMode, Tool, Z100, ZOOM_PRESETS};
+use super::{AfterSave, App, FillMode, SaveMode, Tool, Z100, ZOOM_PRESETS};
 use eframe::egui::{self, Key, Vec2};
 
 /// Nút icon vector nhỏ ở thanh trạng thái (icon theo lệnh trong Registry).
@@ -747,6 +747,11 @@ impl App {
             1 => {
                 if self.save_doc(doc_id, false) {
                     self.close_tab(pi, ti);
+                } else if let Some(p) = self.signed_prompt.as_mut()
+                    && p.doc == doc_id
+                {
+                    // file có chữ ký số: đóng tab sau khi người dùng chọn cách lưu
+                    p.after = AfterSave::CloseTab(pi, ti);
                 }
                 self.close_tab_req = None;
             }
@@ -798,6 +803,9 @@ impl App {
             1 => {
                 self.save_all();
                 self.confirm_close_app = false;
+                if let Some(p) = self.signed_prompt.as_mut() {
+                    p.after = AfterSave::CloseApp;
+                }
                 if !self.any_dirty() {
                     self.allow_close = true;
                     self.save_session(true);
@@ -812,6 +820,78 @@ impl App {
             }
             3 => self.confirm_close_app = false,
             _ => {}
+        }
+    }
+
+    /// Hỏi cách lưu khi file gốc có chữ ký số: lưu bản sao hay ghi đè (làm hỏng chữ ký).
+    pub(super) fn signed_save_dialog(&mut self, ctx: &egui::Context) {
+        let Some((doc_id, after)) = self.signed_prompt.as_ref().map(|p| (p.doc, p.after)) else {
+            return;
+        };
+        let Some(name) = self.doc(doc_id).map(|d| d.title()) else {
+            self.signed_prompt = None;
+            return;
+        };
+        let mut choice = None;
+        egui::Window::new(tr("File có chữ ký số", "Digitally signed file"))
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
+            .show(ctx, |ui| {
+                ui.set_max_width(460.0);
+                ui.label(format!(
+                    "\"{}\" {}",
+                    name.trim_end_matches('*'),
+                    tr(
+                        "có chữ ký số. Lưu thay đổi vào file này sẽ làm chữ ký mất hiệu lực.",
+                        "is digitally signed. Saving changes into this file will invalidate the signature.",
+                    )
+                ));
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    if ui
+                        .button(tr("Lưu thành bản sao…", "Save as a copy…"))
+                        .on_hover_text(tr(
+                            "Giữ nguyên file gốc và chữ ký; lưu thay đổi sang file mới",
+                            "Keep the original and its signature; save changes to a new file",
+                        ))
+                        .clicked()
+                    {
+                        choice = Some(SaveMode::SignedCopy);
+                    }
+                    let warn = egui::RichText::new(tr(
+                        "Lưu vào file gốc (hỏng chữ ký)",
+                        "Save into original (breaks signature)",
+                    ))
+                    .color(ui.visuals().warn_fg_color);
+                    if ui.button(warn).clicked() {
+                        choice = Some(SaveMode::SignedOverwrite);
+                    }
+                    if ui.button(tr("Huỷ", "Cancel")).clicked() {
+                        choice = Some(SaveMode::Normal);
+                    }
+                });
+            });
+        let Some(mode) = choice else {
+            return;
+        };
+        self.signed_prompt = None;
+        if mode == SaveMode::Normal || !self.save_doc_ex(doc_id, mode) {
+            return;
+        }
+        match after {
+            AfterSave::Nothing => {}
+            AfterSave::CloseTab(pi, ti) => self.close_tab(pi, ti),
+            AfterSave::CloseApp => {
+                if self.any_dirty() {
+                    // còn tài liệu khác chưa lưu: hỏi lại
+                    self.confirm_close_app = true;
+                } else {
+                    self.allow_close = true;
+                    self.save_session(true);
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+            }
         }
     }
 }
