@@ -4,8 +4,8 @@
 //! Mọi thao tác đều ghi THẲNG vào nội dung trang PDF (page objects), giống "PDF Content"
 //! của Bluebeam. Undo được làm bằng cách sao lưu trang (hoặc cả tài liệu) trước khi sửa.
 
-use crate::geom::{Affine, Region, R};
-use anyhow::{anyhow, Context, Result};
+use crate::geom::{Affine, R, Region};
+use anyhow::{Context, Result, anyhow};
 use image::{DynamicImage, GenericImageView, Rgba, RgbaImage};
 use pdfium_render::prelude::*;
 use std::path::{Path, PathBuf};
@@ -14,9 +14,12 @@ mod annot;
 mod ocr;
 mod search;
 mod textedit;
-pub use annot::{pretty_date, AnnotInfo, AnnotKind, AnnotSpec, AnnotStyle, NOTE_SIZE};
+pub use annot::{AnnotInfo, AnnotKind, AnnotSpec, AnnotStyle, NOTE_SIZE, pretty_date};
 pub use ocr::OCR_FONT;
-pub use search::{find_matches, normalize, normalize_query, rects_for_range, search_text, PageText, SearchHit, SearchJob, SearchOpts};
+pub use search::{
+    PageText, SearchHit, SearchJob, SearchOpts, find_matches, normalize, normalize_query,
+    rects_for_range, search_text,
+};
 pub use textedit::{TextAlign, TextEditInfo, TextGroup, TextOptions, TextPara, TextRun};
 
 pub type Doc = PdfDocument<'static>;
@@ -36,7 +39,10 @@ fn extract_embedded(dir: &Path) -> Option<PathBuf> {
     }
     let dir = dir.join(format!("pdfium-{}", EMBEDDED_PDFIUM.len()));
     let file = Pdfium::pdfium_platform_library_name_at_path(&dir);
-    if std::fs::metadata(&file).map(|m| m.len() as usize == EMBEDDED_PDFIUM.len()).unwrap_or(false) {
+    if std::fs::metadata(&file)
+        .map(|m| m.len() as usize == EMBEDDED_PDFIUM.len())
+        .unwrap_or(false)
+    {
         return Some(file);
     }
     std::fs::create_dir_all(&dir).ok()?;
@@ -60,7 +66,9 @@ fn extract_embedded(dir: &Path) -> Option<PathBuf> {
 pub fn init_pdfium() -> Result<&'static Pdfium> {
     let mut libs: Vec<PathBuf> = vec![];
     if let Some(p) = std::env::var_os("PDFIUM_DIR") {
-        libs.push(Pdfium::pdfium_platform_library_name_at_path(&PathBuf::from(p)));
+        libs.push(Pdfium::pdfium_platform_library_name_at_path(
+            &PathBuf::from(p),
+        ));
     }
     let ap = crate::paths::paths();
     libs.push(Pdfium::pdfium_platform_library_name_at_path(&ap.exe_dir));
@@ -145,7 +153,8 @@ pub struct Editor {
     geom_cache: std::cell::RefCell<std::collections::HashMap<usize, (u64, PageGeom)>>,
     /// font hệ thống đã nhúng vào tài liệu (để không nhúng lại nhiều lần)
     /// font máy đã nhúng (bản rút gọn): mỗi file font -> các bộ ký tự đã nhúng
-    font_cache: std::collections::HashMap<PathBuf, Vec<(std::collections::BTreeSet<char>, PdfFontToken)>>,
+    font_cache:
+        std::collections::HashMap<PathBuf, Vec<(std::collections::BTreeSet<char>, PdfFontToken)>>,
     /// bản font rút gọn không hiển thị được trên máy này: nhúng nguyên font
     no_subset: bool,
     /// các đoạn chữ của trang, nhớ đệm theo phiên bản trang
@@ -157,7 +166,6 @@ pub struct Editor {
     /// chữ + hộp ký tự của trang cho tìm kiếm, nhớ đệm theo phiên bản trang
     search_cache: search::SearchCache,
 }
-
 
 fn pts(v: f32) -> PdfPoints {
     PdfPoints::new(v)
@@ -178,7 +186,12 @@ fn kind_of(o: &PdfPageObject) -> ObjKind {
 
 fn quad_to_r(q: &PdfQuadPoints) -> R {
     let r = q.to_rect();
-    R { x0: r.left().value, y0: r.bottom().value, x1: r.right().value, y1: r.top().value }
+    R {
+        x0: r.left().value,
+        y0: r.bottom().value,
+        x1: r.right().value,
+        y1: r.top().value,
+    }
 }
 
 impl Editor {
@@ -194,8 +207,13 @@ impl Editor {
     }
 
     /// Mở PDF, kèm mật khẩu nếu có. Thiếu/sai mật khẩu -> lỗi `protect::PasswordRequired`.
-    pub fn open_with_password(pdfium: &'static Pdfium, path: &Path, password: Option<&str>) -> Result<Self> {
-        let bytes = std::fs::read(path).with_context(|| format!("Không đọc được {}", path.display()))?;
+    pub fn open_with_password(
+        pdfium: &'static Pdfium,
+        path: &Path,
+        password: Option<&str>,
+    ) -> Result<Self> {
+        let bytes =
+            std::fs::read(path).with_context(|| format!("Không đọc được {}", path.display()))?;
         let encrypted = crate::protect::looks_encrypted(&bytes);
         let doc = crate::protect::load(pdfium, bytes, password)?;
         let mut ed = Self::from_doc(pdfium, doc, Some(path.to_path_buf()));
@@ -268,9 +286,10 @@ impl Editor {
     pub fn geom(&self, page: usize) -> Result<PageGeom> {
         let ver = self.page_versions.get(page).copied().unwrap_or(0);
         if let Some((v, g)) = self.geom_cache.borrow().get(&page)
-            && *v == ver {
-                return Ok(*g);
-            }
+            && *v == ver
+        {
+            return Ok(*g);
+        }
         let g = self.geom_uncached(page)?;
         self.geom_cache.borrow_mut().insert(page, (ver, g));
         Ok(g)
@@ -282,8 +301,8 @@ impl Editor {
         let dh = p.height().value;
         // dùng PDFium tính ánh xạ để khớp tuyệt đối với cách nó render (kể cả trang bị xoay)
         let k = 100.0f32;
-        let cfg = PdfRenderConfig::new()
-            .set_fixed_size((dw * k).round() as i32, (dh * k).round() as i32);
+        let cfg =
+            PdfRenderConfig::new().set_fixed_size((dw * k).round() as i32, (dh * k).round() as i32);
         let o = p.points_to_pixels(pts(0.0), pts(0.0), &cfg)?;
         let ax = p.points_to_pixels(pts(1000.0), pts(0.0), &cfg)?;
         let ay = p.points_to_pixels(pts(0.0), pts(1000.0), &cfg)?;
@@ -296,7 +315,12 @@ impl Editor {
             ox,
             oy,
         );
-        Ok(PageGeom { to_disp, to_page: to_disp.invert(), disp_w: dw, disp_h: dh })
+        Ok(PageGeom {
+            to_disp,
+            to_page: to_disp.invert(),
+            disp_w: dw,
+            disp_h: dh,
+        })
     }
 
     /// Render trang đúng kích thước pixel cho trước (khớp 1:1 với màn hình để chữ sắc nét).
@@ -318,7 +342,9 @@ impl Editor {
         let g = self.geom(page)?;
         let w = width_px.max(16) as i32;
         let h = ((g.disp_h / g.disp_w) * w as f32).round().max(16.0) as i32;
-        let cfg = PdfRenderConfig::new().set_fixed_size(w, h).render_annotations(true);
+        let cfg = PdfRenderConfig::new()
+            .set_fixed_size(w, h)
+            .render_annotations(true);
         let bmp = p.render_with_config(&cfg)?;
         Ok(bmp.as_image()?.to_rgba8())
     }
@@ -328,7 +354,11 @@ impl Editor {
         let mut v = vec![];
         for (i, o) in p.objects().iter().enumerate() {
             if let Ok(q) = o.bounds() {
-                v.push(ObjInfo { index: i, kind: kind_of(&o), bounds: quad_to_r(&q) });
+                v.push(ObjInfo {
+                    index: i,
+                    kind: kind_of(&o),
+                    bounds: quad_to_r(&q),
+                });
             }
         }
         Ok(v)
@@ -346,13 +376,26 @@ impl Editor {
             }
         }
         let b = quad_to_r(&o.bounds()?);
-        Ok(Affine::new(b.w().max(0.01), 0.0, 0.0, b.h().max(0.01), b.x0, b.y0))
+        Ok(Affine::new(
+            b.w().max(0.01),
+            0.0,
+            0.0,
+            b.h().max(0.01),
+            b.x0,
+            b.y0,
+        ))
     }
 
     /// Đối tượng trên cùng chứa điểm (x, y) toạ độ trang.
     /// `include_background = false`: bỏ qua đối tượng phủ gần kín trang (ảnh scan nền),
     /// để không vô tình kéo lệch cả trang.
-    pub fn hit_test(&self, page: usize, x: f32, y: f32, include_background: bool) -> Option<ObjInfo> {
+    pub fn hit_test(
+        &self,
+        page: usize,
+        x: f32,
+        y: f32,
+        include_background: bool,
+    ) -> Option<ObjInfo> {
         let objs = self.objects(page).ok()?;
         let g = self.geom(page).ok()?;
         let page_area = g.disp_w * g.disp_h;
@@ -365,17 +408,23 @@ impl Editor {
             }
             // ảnh xoay: kiểm tra đúng hình bình hành chứ không chỉ khung bao
             if o.kind == ObjKind::Image
-                && let Ok(f) = self.object_frame(page, o.index) {
-                    let (u, v) = f.invert().apply(x, y);
-                    return (-0.001..=1.001).contains(&u) && (-0.001..=1.001).contains(&v);
-                }
+                && let Ok(f) = self.object_frame(page, o.index)
+            {
+                let (u, v) = f.invert().apply(x, y);
+                return (-0.001..=1.001).contains(&u) && (-0.001..=1.001).contains(&v);
+            }
             true
         })
     }
 
     /// Render riêng một đối tượng (nền trong suốt), cắt sát khung của nó.
     /// Dùng cho Copy và xem trước khi kéo. `max_px`: giới hạn cạnh dài (None = theo DPI gốc).
-    pub fn render_object(&self, page: usize, index: usize, max_px: Option<u32>) -> Result<(RgbaImage, R)> {
+    pub fn render_object(
+        &self,
+        page: usize,
+        index: usize,
+        max_px: Option<u32>,
+    ) -> Result<(RgbaImage, R)> {
         let info = self
             .objects(page)?
             .into_iter()
@@ -422,7 +471,12 @@ impl Editor {
             return Err(anyhow!("Đối tượng nằm ngoài trang"));
         }
         let img = image::imageops::crop_imm(&full, x0, y0, x1 - x0, y1 - y0).to_image();
-        let back = R { x0: x0 as f32 / scale, y0: y0 as f32 / scale, x1: x1 as f32 / scale, y1: y1 as f32 / scale };
+        let back = R {
+            x0: x0 as f32 / scale,
+            y0: y0 as f32 / scale,
+            x1: x1 as f32 / scale,
+            y1: y1 as f32 / scale,
+        };
         Ok((img, back.transform(&g.to_page)))
     }
 
@@ -430,7 +484,8 @@ impl Editor {
 
     fn backup_page(&self, page: usize) -> Result<Doc> {
         let mut b = self.pdfium.create_new_pdf()?;
-        b.pages_mut().copy_page_from_document(&self.doc, page as i32, 0)?;
+        b.pages_mut()
+            .copy_page_from_document(&self.doc, page as i32, 0)?;
         Ok(b)
     }
 
@@ -452,7 +507,10 @@ impl Editor {
 
     fn begin_page_edit(&mut self, page: usize) -> Result<()> {
         let b = self.backup_page(page)?;
-        self.push_undo(Undo::Page { index: page as i32, backup: b });
+        self.push_undo(Undo::Page {
+            index: page as i32,
+            backup: b,
+        });
         Ok(())
     }
 
@@ -468,7 +526,9 @@ impl Editor {
             Undo::Page { index, backup } => {
                 let cur = self.backup_page(index as usize)?;
                 self.doc.pages().get(index)?.delete()?;
-                self.doc.pages_mut().copy_page_from_document(&backup, 0, index)?;
+                self.doc
+                    .pages_mut()
+                    .copy_page_from_document(&backup, 0, index)?;
                 self.bump(index as usize);
                 Ok(Undo::Page { index, backup: cur })
             }
@@ -518,39 +578,57 @@ impl Editor {
                 if only.map(|k| k != i).unwrap_or(false) {
                     continue;
                 }
-                let Some(img) = o.as_image_object() else { continue };
+                let Some(img) = o.as_image_object() else {
+                    continue;
+                };
                 let Ok(q) = o.bounds() else { continue };
                 if !quad_to_r(&q).overlaps(bbox) {
                     continue;
                 }
-                let (Ok(w), Ok(m)) = (img.width(), img.matrix()) else { continue };
+                let (Ok(w), Ok(m)) = (img.width(), img.matrix()) else {
+                    continue;
+                };
                 let wpt = (m.a().powi(2) + m.b().powi(2)).sqrt();
                 if wpt > 1.0 {
                     dpi = dpi.max(w as f32 / wpt * 72.0);
                 }
             }
         }
-        if dpi <= 0.0 { 200.0 } else { dpi.clamp(96.0, 400.0) }
+        if dpi <= 0.0 {
+            200.0
+        } else {
+            dpi.clamp(96.0, 400.0)
+        }
     }
 
     /// Ảnh scan nền thẳng trục (không xoay lệch) lớn nhất giao với `bbox`.
     /// Trả về (chỉ số, ma trận ảnh, rộng px, cao px).
-    fn bg_grid(&self, page: usize, bbox: &R, below: Option<usize>) -> Option<(usize, Affine, u32, u32)> {
+    fn bg_grid(
+        &self,
+        page: usize,
+        bbox: &R,
+        below: Option<usize>,
+    ) -> Option<(usize, Affine, u32, u32)> {
         let p = self.doc.pages().get(page as i32).ok()?;
         let mut best: Option<(usize, Affine, u32, u32, f32)> = None;
         for (i, o) in p.objects().iter().enumerate() {
             if below.map(|b| i >= b).unwrap_or(false) {
                 break;
             }
-            let Some(img) = o.as_image_object() else { continue };
+            let Some(img) = o.as_image_object() else {
+                continue;
+            };
             let Ok(q) = o.bounds() else { continue };
             let ob = quad_to_r(&q);
             if !ob.overlaps(bbox) {
                 continue;
             }
-            let (Ok(m), Ok(w), Ok(h)) = (img.matrix(), img.width(), img.height()) else { continue };
+            let (Ok(m), Ok(w), Ok(h)) = (img.matrix(), img.width(), img.height()) else {
+                continue;
+            };
             let m = to_affine(&m);
-            let axis = (m.b.abs() < 1e-4 && m.c.abs() < 1e-4) || (m.a.abs() < 1e-4 && m.d.abs() < 1e-4);
+            let axis =
+                (m.b.abs() < 1e-4 && m.c.abs() < 1e-4) || (m.a.abs() < 1e-4 && m.d.abs() < 1e-4);
             if !axis || w <= 0 || h <= 0 {
                 continue;
             }
@@ -568,16 +646,26 @@ impl Editor {
     pub fn snapshot(&self, page: usize, region: &Region) -> Result<ClipItem> {
         let bbox = region.bbox();
         if let Some((bi, m, w, h)) = self.bg_grid(page, &bbox, None) {
-            let others = self.objects(page)?.iter().any(|o| o.index != bi && o.bounds.overlaps(&bbox));
-            if !others
-                && let Some(c) = self.snapshot_raw(page, region, bi, &m, w, h)? {
-                    return Ok(c);
-                }
+            let others = self
+                .objects(page)?
+                .iter()
+                .any(|o| o.index != bi && o.bounds.overlaps(&bbox));
+            if !others && let Some(c) = self.snapshot_raw(page, region, bi, &m, w, h)? {
+                return Ok(c);
+            }
         }
         self.snapshot_render(page, region)
     }
 
-    fn snapshot_raw(&self, page: usize, region: &Region, bi: usize, m: &Affine, w: u32, h: u32) -> Result<Option<ClipItem>> {
+    fn snapshot_raw(
+        &self,
+        page: usize,
+        region: &Region,
+        bi: usize,
+        m: &Affine,
+        w: u32,
+        h: u32,
+    ) -> Result<Option<ClipItem>> {
         let g = self.geom(page)?;
         let bbox = region.bbox();
         let inv = m.invert();
@@ -593,14 +681,22 @@ impl Editor {
         let raw = {
             let p = self.doc.pages().get(page as i32)?;
             let o = p.objects().get(bi)?;
-            o.as_image_object().ok_or_else(|| anyhow!("Đối tượng không còn là ảnh"))?.get_raw_image()?.to_rgba8()
+            o.as_image_object()
+                .ok_or_else(|| anyhow!("Đối tượng không còn là ảnh"))?
+                .get_raw_image()?
+                .to_rgba8()
         };
         if raw.width() != w || raw.height() != h {
             return Ok(None);
         }
         // khung trên trang đúng bằng các điểm ảnh đã cắt
         let px_to_page = |px: f32, py: f32| m.apply(px / w as f32, 1.0 - py / h as f32);
-        let corners = [px_to_page(sx0 as f32, sy0 as f32), px_to_page(sx1 as f32, sy0 as f32), px_to_page(sx1 as f32, sy1 as f32), px_to_page(sx0 as f32, sy1 as f32)];
+        let corners = [
+            px_to_page(sx0 as f32, sy0 as f32),
+            px_to_page(sx1 as f32, sy0 as f32),
+            px_to_page(sx1 as f32, sy1 as f32),
+            px_to_page(sx0 as f32, sy1 as f32),
+        ];
         let rect = R::from_points(&corners);
         let d = rect.transform(&g.to_disp);
         // trục u của ảnh nằm ngang hay dọc trên màn hình (trang / ảnh có thể bị xoay 90°)
@@ -624,7 +720,11 @@ impl Editor {
                 out.put_pixel(ox, oy, *raw.get_pixel(spx, spy));
             }
         }
-        Ok(Some(ClipItem { image: out, rect, page }))
+        Ok(Some(ClipItem {
+            image: out,
+            rect,
+            page,
+        }))
     }
 
     /// Snapshot bằng cách vẽ lại vùng ở độ phân giải của ảnh scan (khi có nội dung khác chồng lên).
@@ -655,9 +755,18 @@ impl Editor {
                 }
             }
         }
-        let back = R { x0: x0 as f32 / scale, y0: y0 as f32 / scale, x1: x1 as f32 / scale, y1: y1 as f32 / scale };
+        let back = R {
+            x0: x0 as f32 / scale,
+            y0: y0 as f32 / scale,
+            x1: x1 as f32 / scale,
+            y1: y1 as f32 / scale,
+        };
         let rect = back.transform(&g.to_page);
-        Ok(ClipItem { image: out, rect, page })
+        Ok(ClipItem {
+            image: out,
+            rect,
+            page,
+        })
     }
 
     /// Nếu đối tượng ảnh có cùng kích thước điểm ảnh với ảnh scan bên dưới (vừa dán từ Snapshot),
@@ -667,20 +776,35 @@ impl Editor {
         let (f, iw, ih, ob) = {
             let p = self.doc.pages().get(page as i32)?;
             let o = p.objects().get(index)?;
-            let Some(img) = o.as_image_object() else { return Ok(false) };
-            (to_affine(&img.matrix()?), img.width()? as f32, img.height()? as f32, quad_to_r(&o.bounds()?))
+            let Some(img) = o.as_image_object() else {
+                return Ok(false);
+            };
+            (
+                to_affine(&img.matrix()?),
+                img.width()? as f32,
+                img.height()? as f32,
+                quad_to_r(&o.bounds()?),
+            )
         };
         if iw <= 0.0 || ih <= 0.0 {
             return Ok(false);
         }
-        let Some((_, mb, bw, bh)) = self.bg_grid(page, &ob, Some(index)) else { return Ok(false) };
+        let Some((_, mb, bw, bh)) = self.bg_grid(page, &ob, Some(index)) else {
+            return Ok(false);
+        };
         let (bw, bh) = (bw as f32, bh as f32);
         // cùng hướng trục, cùng bước điểm ảnh (sai lệch < 2%)?
         let close = |a: f32, b: f32| (a - b).abs() <= b.abs() * 0.02 + 1e-6;
         let same = if mb.b.abs() < 1e-4 {
-            f.b.abs() < 1e-4 && f.c.abs() < 1e-4 && close(f.a / iw, mb.a / bw) && close(f.d / ih, mb.d / bh)
+            f.b.abs() < 1e-4
+                && f.c.abs() < 1e-4
+                && close(f.a / iw, mb.a / bw)
+                && close(f.d / ih, mb.d / bh)
         } else {
-            f.a.abs() < 1e-4 && f.d.abs() < 1e-4 && close(f.b / iw, mb.b / bw) && close(f.c / ih, mb.c / bh)
+            f.a.abs() < 1e-4
+                && f.d.abs() < 1e-4
+                && close(f.b / iw, mb.b / bw)
+                && close(f.c / ih, mb.c / bh)
         };
         if !same {
             return Ok(false);
@@ -731,7 +855,9 @@ impl Editor {
             }
             let kind = kind_of(&o);
             if kind == ObjKind::Image {
-                let Some(imgobj) = o.as_image_object_mut() else { continue };
+                let Some(imgobj) = o.as_image_object_mut() else {
+                    continue;
+                };
                 let m = to_affine(&imgobj.matrix()?);
                 let raw = imgobj.get_raw_image()?;
                 if let Some(new_img) = erase_in_image(&raw, &m, region, fill) {
@@ -759,7 +885,8 @@ impl Editor {
                 Region::Poly(v) => v.clone(),
             };
             let (sx, sy) = pts_list[0];
-            let mut path = PdfPagePathObject::new(&self.doc, pts(sx), pts(sy), None, None, Some(color))?;
+            let mut path =
+                PdfPagePathObject::new(&self.doc, pts(sx), pts(sy), None, None, Some(color))?;
             for &(x, y) in &pts_list[1..] {
                 path.line_to(pts(x), pts(y))?;
             }
@@ -796,12 +923,22 @@ impl Editor {
             PdfPageImageObject::new(&self.doc, &DynamicImage::ImageRgba8(img.clone()))?
         } else if big {
             // ảnh rất lớn (ảnh chụp...): nén JPEG chất lượng cao để file không quá to
-            jpeg_image_object(&self.doc, &DynamicImage::ImageRgba8(img.clone()).to_rgb8(), 92)?
+            jpeg_image_object(
+                &self.doc,
+                &DynamicImage::ImageRgba8(img.clone()).to_rgb8(),
+                92,
+            )?
         } else if gray {
             // ảnh xám (bản scan đen trắng): lưu không mất dữ liệu, giữ nguyên nét chữ
-            PdfPageImageObject::new(&self.doc, &DynamicImage::ImageLuma8(DynamicImage::ImageRgba8(img.clone()).to_luma8()))?
+            PdfPageImageObject::new(
+                &self.doc,
+                &DynamicImage::ImageLuma8(DynamicImage::ImageRgba8(img.clone()).to_luma8()),
+            )?
         } else {
-            PdfPageImageObject::new(&self.doc, &DynamicImage::ImageRgb8(DynamicImage::ImageRgba8(img.clone()).to_rgb8()))?
+            PdfPageImageObject::new(
+                &self.doc,
+                &DynamicImage::ImageRgb8(DynamicImage::ImageRgba8(img.clone()).to_rgb8()),
+            )?
         };
         // Ảnh gốc hướng "thẳng đứng" theo màn hình. Nếu trang bị xoay, xoay ảnh theo.
         // Ma trận: ô vuông đơn vị (0..1) -> khung hiển thị -> toạ độ trang.
@@ -886,7 +1023,11 @@ impl Editor {
     /// Lật đối tượng theo trục của chính nó.
     pub fn flip_object(&mut self, page: usize, index: usize, horizontal: bool) -> Result<()> {
         let f = self.object_frame(page, index)?;
-        let local = if horizontal { Affine::new(-1.0, 0.0, 0.0, 1.0, 1.0, 0.0) } else { Affine::new(1.0, 0.0, 0.0, -1.0, 0.0, 1.0) };
+        let local = if horizontal {
+            Affine::new(-1.0, 0.0, 0.0, 1.0, 1.0, 0.0)
+        } else {
+            Affine::new(1.0, 0.0, 0.0, -1.0, 0.0, 1.0)
+        };
         self.transform_object(page, index, f.invert().then(&local).then(&f))
     }
 
@@ -922,17 +1063,31 @@ impl Editor {
     }
 
     fn flatten_no_undo(&mut self, page: usize, index: usize) -> Result<()> {
-        let bg = self.background_index(page, index).ok_or_else(|| anyhow!("Không có ảnh nền"))?;
+        let bg = self
+            .background_index(page, index)
+            .ok_or_else(|| anyhow!("Không có ảnh nền"))?;
         let g = self.geom(page)?;
-        let info = self.objects(page)?.into_iter().find(|o| o.index == index).ok_or_else(|| anyhow!("Không thấy đối tượng"))?;
+        let info = self
+            .objects(page)?
+            .into_iter()
+            .find(|o| o.index == index)
+            .ok_or_else(|| anyhow!("Không thấy đối tượng"))?;
         // render riêng đối tượng (nền trong suốt) ở độ phân giải của ảnh nền
         let (bw, bh, mb, raw, jpeg) = {
             let p = self.doc.pages().get(page as i32)?;
             let o = p.objects().get(bg)?;
-            let img = o.as_image_object().ok_or_else(|| anyhow!("Ảnh nền không hợp lệ"))?;
+            let img = o
+                .as_image_object()
+                .ok_or_else(|| anyhow!("Ảnh nền không hợp lệ"))?;
             let raw = img.get_raw_image()?;
             let jpeg = img.filters().iter().any(|f| f.name().contains("DCT"));
-            (raw.width(), raw.height(), to_affine(&img.matrix()?), raw, jpeg)
+            (
+                raw.width(),
+                raw.height(),
+                to_affine(&img.matrix()?),
+                raw,
+                jpeg,
+            )
         };
         let bg_dpi = {
             let wpt = (mb.a.powi(2) + mb.b.powi(2)).sqrt().max(1.0);
@@ -944,7 +1099,9 @@ impl Editor {
         let sy = ov.height() as f32 / ov_disp.h().max(1e-3);
 
         // ảnh nền xám mà dán màu (dấu đỏ...) -> chuyển sang màu
-        let colored = ov.pixels().any(|p| p[3] > 16 && (p[0].abs_diff(p[1]) > 24 || p[1].abs_diff(p[2]) > 24));
+        let colored = ov
+            .pixels()
+            .any(|p| p[3] > 16 && (p[0].abs_diff(p[1]) > 24 || p[1].abs_diff(p[2]) > 24));
         let mut base = match (&raw, colored) {
             (DynamicImage::ImageLuma8(_), false) => raw.to_luma8().into(),
             _ => DynamicImage::ImageRgb8(raw.to_rgb8()),
@@ -960,7 +1117,11 @@ impl Editor {
             // lấy mẫu song tuyến ảnh đối tượng
             let fx = (x - ov_disp.x0) * sx - 0.5;
             let fy = (y - ov_disp.y0) * sy - 0.5;
-            if fx < -0.5 || fy < -0.5 || fx > ov.width() as f32 - 0.5 || fy > ov.height() as f32 - 0.5 {
+            if fx < -0.5
+                || fy < -0.5
+                || fx > ov.width() as f32 - 0.5
+                || fy > ov.height() as f32 - 0.5
+            {
                 return None;
             }
             let x0 = fx.floor().max(0.0) as u32;
@@ -971,8 +1132,10 @@ impl Editor {
             let ty = (fy - y0 as f32).clamp(0.0, 1.0);
             let mut out = [0f32; 4];
             for (c, o) in out.iter_mut().enumerate() {
-                let a = ov.get_pixel(x0, y0)[c] as f32 * (1.0 - tx) + ov.get_pixel(x1, y0)[c] as f32 * tx;
-                let b = ov.get_pixel(x0, y1)[c] as f32 * (1.0 - tx) + ov.get_pixel(x1, y1)[c] as f32 * tx;
+                let a = ov.get_pixel(x0, y0)[c] as f32 * (1.0 - tx)
+                    + ov.get_pixel(x1, y0)[c] as f32 * tx;
+                let b = ov.get_pixel(x0, y1)[c] as f32 * (1.0 - tx)
+                    + ov.get_pixel(x1, y1)[c] as f32 * tx;
                 *o = a * (1.0 - ty) + b * ty;
             }
             Some(out)
@@ -1031,7 +1194,9 @@ impl Editor {
 
     /// Gộp trên mọi trang (một bước undo).
     pub fn flatten_all(&mut self) -> Result<usize> {
-        let pages: Vec<usize> = (0..self.page_count()).filter(|&p| !self.flatten_targets(p).is_empty()).collect();
+        let pages: Vec<usize> = (0..self.page_count())
+            .filter(|&p| !self.flatten_targets(p).is_empty())
+            .collect();
         if pages.is_empty() {
             return Ok(0);
         }
@@ -1049,8 +1214,12 @@ impl Editor {
 
     /// Các đối tượng (trừ ảnh nền) có ảnh nền bên dưới, theo thứ tự tăng dần.
     fn flatten_targets(&self, page: usize) -> Vec<usize> {
-        let Ok(objs) = self.objects(page) else { return vec![] };
-        let Ok(g) = self.geom(page) else { return vec![] };
+        let Ok(objs) = self.objects(page) else {
+            return vec![];
+        };
+        let Ok(g) = self.geom(page) else {
+            return vec![];
+        };
         let page_area = g.disp_w * g.disp_h;
         objs.iter()
             .filter(|o| o.bounds.w() * o.bounds.h() < page_area * 0.85)
@@ -1061,13 +1230,21 @@ impl Editor {
 
     /// Thay điểm ảnh của một ảnh, giữ nguyên vị trí và thứ tự. Ảnh gốc là JPEG thì nén lại JPEG
     /// (file không phình to); còn lại để PDFium lưu dạng nén Flate.
-    fn replace_image(&mut self, page: usize, index: usize, img: &DynamicImage, as_jpeg: bool) -> Result<()> {
+    fn replace_image(
+        &mut self,
+        page: usize,
+        index: usize,
+        img: &DynamicImage,
+        as_jpeg: bool,
+    ) -> Result<()> {
         let mut p = self.doc.pages().get(page as i32)?;
         p.set_content_regeneration_strategy(PdfPageContentRegenerationStrategy::Manual);
         if as_jpeg {
             let m = {
                 let o = p.objects().get(index)?;
-                o.as_image_object().ok_or_else(|| anyhow!("Đối tượng không còn là ảnh"))?.matrix()?
+                o.as_image_object()
+                    .ok_or_else(|| anyhow!("Đối tượng không còn là ảnh"))?
+                    .matrix()?
             };
             let mut obj = match img {
                 DynamicImage::ImageLuma8(l) => jpeg_luma_object(&self.doc, l, 90)?,
@@ -1075,10 +1252,13 @@ impl Editor {
             };
             obj.transform(m.a(), m.b(), m.c(), m.d(), m.e(), m.f())?;
             p.objects_mut().remove_object_at_index(index)?;
-            p.objects_mut().insert_object_at_index(index, PdfPageObject::Image(obj))?;
+            p.objects_mut()
+                .insert_object_at_index(index, PdfPageObject::Image(obj))?;
         } else {
             let mut o = p.objects().get(index)?;
-            o.as_image_object_mut().ok_or_else(|| anyhow!("Đối tượng không còn là ảnh"))?.set_image(img)?;
+            o.as_image_object_mut()
+                .ok_or_else(|| anyhow!("Đối tượng không còn là ảnh"))?
+                .set_image(img)?;
         }
         p.regenerate_content()?;
         Ok(())
@@ -1086,7 +1266,11 @@ impl Editor {
 
     /// Render riêng một đối tượng ở DPI cho trước (nền trong suốt), cắt sát khung.
     fn render_object_at(&self, page: usize, index: usize, dpi: f32) -> Result<(RgbaImage, R)> {
-        let info = self.objects(page)?.into_iter().find(|o| o.index == index).ok_or_else(|| anyhow!("Không thấy đối tượng"))?;
+        let info = self
+            .objects(page)?
+            .into_iter()
+            .find(|o| o.index == index)
+            .ok_or_else(|| anyhow!("Không thấy đối tượng"))?;
         let g = self.geom(page)?;
         let tmp = self.backup_page(page)?;
         {
@@ -1119,7 +1303,12 @@ impl Editor {
             return Err(anyhow!("Đối tượng nằm ngoài trang"));
         }
         let img = image::imageops::crop_imm(&full, x0, y0, x1 - x0, y1 - y0).to_image();
-        let back = R { x0: x0 as f32 / scale, y0: y0 as f32 / scale, x1: x1 as f32 / scale, y1: y1 as f32 / scale };
+        let back = R {
+            x0: x0 as f32 / scale,
+            y0: y0 as f32 / scale,
+            x1: x1 as f32 / scale,
+            y1: y1 as f32 / scale,
+        };
         Ok((img, back.transform(&g.to_page)))
     }
 
@@ -1195,7 +1384,9 @@ impl Editor {
         }
         let mut newdoc = self.pdfium.create_new_pdf()?;
         for (dst, &src) in order.iter().enumerate() {
-            newdoc.pages_mut().copy_page_from_document(&self.doc, src as i32, dst as i32)?;
+            newdoc
+                .pages_mut()
+                .copy_page_from_document(&self.doc, src as i32, dst as i32)?;
         }
         let old = std::mem::replace(&mut self.doc, newdoc);
         self.push_undo(Undo::Whole { backup: old });
@@ -1207,7 +1398,8 @@ impl Editor {
     pub fn pages_to_bytes(&self, pages: &[usize]) -> Result<Vec<u8>> {
         let mut nd = self.pdfium.create_new_pdf()?;
         for (k, &i) in pages.iter().enumerate() {
-            nd.pages_mut().copy_page_from_document(&self.doc, i as i32, k as i32)?;
+            nd.pages_mut()
+                .copy_page_from_document(&self.doc, i as i32, k as i32)?;
         }
         Ok(nd.save_to_bytes()?)
     }
@@ -1215,14 +1407,23 @@ impl Editor {
     /// Tách các trang `pages` ra file PDF mới `path`.
     pub fn extract_pages(&self, pages: &[usize], path: &Path) -> Result<()> {
         let bytes = self.pages_to_bytes(pages)?;
-        std::fs::write(path, bytes).with_context(|| format!("Không ghi được {}", path.display()))?;
+        std::fs::write(path, bytes)
+            .with_context(|| format!("Không ghi được {}", path.display()))?;
         Ok(())
     }
 
     /// Chèn các trang của PDF (dạng byte) tại vị trí `at`. `src_pages` None = mọi trang.
     /// Trả về số trang đã chèn.
-    pub fn insert_pdf_bytes(&mut self, bytes: Vec<u8>, src_pages: Option<&[usize]>, at: usize) -> Result<usize> {
-        let src = self.pdfium.load_pdf_from_byte_vec(bytes, None).map_err(|e| anyhow!("Không đọc được trang: {e}"))?;
+    pub fn insert_pdf_bytes(
+        &mut self,
+        bytes: Vec<u8>,
+        src_pages: Option<&[usize]>,
+        at: usize,
+    ) -> Result<usize> {
+        let src = self
+            .pdfium
+            .load_pdf_from_byte_vec(bytes, None)
+            .map_err(|e| anyhow!("Không đọc được trang: {e}"))?;
         self.begin_whole_edit()?;
         let r = self.insert_from(&src, src_pages, at);
         if r.is_err() {
@@ -1235,7 +1436,11 @@ impl Editor {
 
     /// Số trang của một file PDF (không mở vào trình soạn).
     pub fn file_page_count(&self, path: &Path) -> Result<usize> {
-        let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
+        let ext = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("")
+            .to_lowercase();
         if ext != "pdf" {
             return Ok(1);
         }
@@ -1244,8 +1449,17 @@ impl Editor {
     }
 
     /// Chèn một số trang (`src_pages`, None = tất cả) của file PDF / ảnh tại `at`.
-    pub fn insert_file_pages(&mut self, path: &Path, src_pages: Option<&[usize]>, at: usize) -> Result<usize> {
-        let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
+    pub fn insert_file_pages(
+        &mut self,
+        path: &Path,
+        src_pages: Option<&[usize]>,
+        at: usize,
+    ) -> Result<usize> {
+        let ext = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("")
+            .to_lowercase();
         if ext != "pdf" || src_pages.is_none() {
             return self.insert_file(path, at);
         }
@@ -1253,22 +1467,38 @@ impl Editor {
         self.insert_pdf_bytes(bytes, src_pages, at)
     }
 
-    fn insert_from(&mut self, src: &PdfDocument, src_pages: Option<&[usize]>, at: usize) -> Result<usize> {
+    fn insert_from(
+        &mut self,
+        src: &PdfDocument,
+        src_pages: Option<&[usize]>,
+        at: usize,
+    ) -> Result<usize> {
         let n = src.pages().len() as usize;
         let list: Vec<usize> = match src_pages {
             Some(v) => v.iter().copied().filter(|&i| i < n).collect(),
             None => (0..n).collect(),
         };
         for (pos, &i) in (at.min(self.page_count())..).zip(list.iter()) {
-            self.doc.pages_mut().copy_page_from_document(src, i as i32, pos as i32)?;
+            self.doc
+                .pages_mut()
+                .copy_page_from_document(src, i as i32, pos as i32)?;
         }
         Ok(list.len())
     }
 
     /// Thay các trang `targets` (theo thứ tự) bằng các trang `src_pages` của file `path`.
     /// Trả về số trang đã thay.
-    pub fn replace_pages(&mut self, targets: &[usize], path: &Path, src_pages: &[usize]) -> Result<usize> {
-        let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
+    pub fn replace_pages(
+        &mut self,
+        targets: &[usize],
+        path: &Path,
+        src_pages: &[usize],
+    ) -> Result<usize> {
+        let ext = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("")
+            .to_lowercase();
         let tmp_doc;
         let src: &PdfDocument = if ext == "pdf" {
             tmp_doc = crate::protect::load_other(self.pdfium, std::fs::read(path)?, path)?;
@@ -1281,21 +1511,32 @@ impl Editor {
             if n > 1 {
                 e.delete_pages(&(1..n).collect::<Vec<_>>())?;
             }
-            tmp_doc = self.pdfium.load_pdf_from_byte_vec(e.doc.save_to_bytes()?, None)?;
+            tmp_doc = self
+                .pdfium
+                .load_pdf_from_byte_vec(e.doc.save_to_bytes()?, None)?;
             &tmp_doc
         };
         let sn = src.pages().len() as usize;
-        let mut t: Vec<usize> = targets.iter().copied().filter(|&i| i < self.page_count()).collect();
+        let mut t: Vec<usize> = targets
+            .iter()
+            .copied()
+            .filter(|&i| i < self.page_count())
+            .collect();
         t.sort_unstable();
         t.dedup();
-        let pairs: Vec<(usize, usize)> = t.into_iter().zip(src_pages.iter().copied().filter(|&j| j < sn)).collect();
+        let pairs: Vec<(usize, usize)> = t
+            .into_iter()
+            .zip(src_pages.iter().copied().filter(|&j| j < sn))
+            .collect();
         if pairs.is_empty() {
             return Ok(0);
         }
         self.begin_whole_edit()?;
         let r = (|| -> Result<usize> {
             for &(i, j) in &pairs {
-                self.doc.pages_mut().copy_page_from_document(src, j as i32, i as i32)?;
+                self.doc
+                    .pages_mut()
+                    .copy_page_from_document(src, j as i32, i as i32)?;
                 self.doc.pages().get(i as i32 + 1)?.delete()?;
             }
             Ok(pairs.len())
@@ -1333,15 +1574,28 @@ impl Editor {
     }
 
     /// Xuất các trang thành ảnh PNG / JPEG vào thư mục `dir` (tên: <base>_<số trang>.png).
-    pub fn export_page_images(&self, pages: &[usize], dir: &Path, base: &str, dpi: f32, jpeg: bool) -> Result<usize> {
+    pub fn export_page_images(
+        &self,
+        pages: &[usize],
+        dir: &Path,
+        base: &str,
+        dpi: f32,
+        jpeg: bool,
+    ) -> Result<usize> {
         let mut n = 0;
         for &i in pages {
             let g = self.geom(i)?;
             let w = (g.disp_w * dpi / 72.0).round().max(16.0) as u32;
             let img = self.render(i, w)?;
-            let path = dir.join(format!("{base}_{:03}.{}", i + 1, if jpeg { "jpg" } else { "png" }));
+            let path = dir.join(format!(
+                "{base}_{:03}.{}",
+                i + 1,
+                if jpeg { "jpg" } else { "png" }
+            ));
             if jpeg {
-                image::DynamicImage::ImageRgba8(img).to_rgb8().save_with_format(&path, image::ImageFormat::Jpeg)?;
+                image::DynamicImage::ImageRgba8(img)
+                    .to_rgb8()
+                    .save_with_format(&path, image::ImageFormat::Jpeg)?;
             } else {
                 img.save(&path)?;
             }
@@ -1364,7 +1618,11 @@ impl Editor {
     }
 
     fn insert_file_raw(&mut self, path: &Path, at: usize) -> Result<usize> {
-        let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
+        let ext = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("")
+            .to_lowercase();
         let at = at.min(self.page_count());
         if ext == "pdf" {
             let bytes = std::fs::read(path)?;
@@ -1373,7 +1631,9 @@ impl Editor {
             if n == 0 {
                 return Ok(0);
             }
-            self.doc.pages_mut().copy_page_range_from_document(&src, 0..=n - 1, at as i32)?;
+            self.doc
+                .pages_mut()
+                .copy_page_range_from_document(&src, 0..=n - 1, at as i32)?;
             Ok(n as usize)
         } else {
             self.insert_image_file_raw(path, at)
@@ -1383,10 +1643,19 @@ impl Editor {
     /// Ảnh -> trang mới. Trang có kích thước bằng ảnh thu vừa khổ A4 (đứng hoặc ngang).
     /// JPEG được nhúng nguyên bản (không nén lại). TIFF nhiều trang: chỉ lấy trang đầu.
     fn insert_image_file_raw(&mut self, path: &Path, at: usize) -> Result<usize> {
-        let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
-        let img = image::open(path).with_context(|| format!("Không đọc được ảnh {}", path.display()))?;
+        let ext = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("")
+            .to_lowercase();
+        let img =
+            image::open(path).with_context(|| format!("Không đọc được ảnh {}", path.display()))?;
         let (w, h) = img.dimensions();
-        let (aw, ah) = if w > h { (842.0, 595.0) } else { (595.0, 842.0) };
+        let (aw, ah) = if w > h {
+            (842.0, 595.0)
+        } else {
+            (595.0, 842.0)
+        };
         let s = (aw / w as f32).min(ah / h as f32);
         let (pw, ph) = (w as f32 * s, h as f32 * s);
         let at = at.min(self.page_count());
@@ -1411,7 +1680,10 @@ impl Editor {
     pub fn save(&mut self, path: Option<&Path>) -> Result<()> {
         let target = match path {
             Some(p) => p.to_path_buf(),
-            None => self.path.clone().ok_or_else(|| anyhow!("Chưa có đường dẫn lưu"))?,
+            None => self
+                .path
+                .clone()
+                .ok_or_else(|| anyhow!("Chưa có đường dẫn lưu"))?,
         };
         // ghi ra file tạm rồi đổi tên, tránh hỏng file nếu lỗi giữa chừng
         let tmp = target.with_extension("pdf.tmp");
@@ -1433,7 +1705,11 @@ pub enum ZOrder {
 }
 
 /// Tạo đối tượng ảnh JPEG xám.
-fn jpeg_luma_object(doc: &Doc, img: &image::GrayImage, quality: u8) -> Result<PdfPageImageObject<'static>> {
+fn jpeg_luma_object(
+    doc: &Doc,
+    img: &image::GrayImage,
+    quality: u8,
+) -> Result<PdfPageImageObject<'static>> {
     let mut buf = std::io::Cursor::new(Vec::new());
     let enc = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut buf, quality);
     img.write_with_encoder(enc)?;
@@ -1442,7 +1718,11 @@ fn jpeg_luma_object(doc: &Doc, img: &image::GrayImage, quality: u8) -> Result<Pd
 }
 
 /// Tạo đối tượng ảnh JPEG (nén) từ ảnh RGB.
-fn jpeg_image_object(doc: &Doc, img: &image::RgbImage, quality: u8) -> Result<PdfPageImageObject<'static>> {
+fn jpeg_image_object(
+    doc: &Doc,
+    img: &image::RgbImage,
+    quality: u8,
+) -> Result<PdfPageImageObject<'static>> {
     let mut buf = std::io::Cursor::new(Vec::new());
     let enc = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut buf, quality);
     img.write_with_encoder(enc)?;
@@ -1452,7 +1732,12 @@ fn jpeg_image_object(doc: &Doc, img: &image::RgbImage, quality: u8) -> Result<Pd
 
 /// Tô các điểm ảnh của `raw` nằm trong `region`. `m` là ma trận ảnh (ô đơn vị -> trang).
 /// Trả về None nếu không có điểm nào bị đổi.
-pub fn erase_in_image(raw: &DynamicImage, m: &Affine, region: &Region, fill: [u8; 3]) -> Option<DynamicImage> {
+pub fn erase_in_image(
+    raw: &DynamicImage,
+    m: &Affine,
+    region: &Region,
+    fill: [u8; 3],
+) -> Option<DynamicImage> {
     let (w, h) = raw.dimensions();
     if w == 0 || h == 0 {
         return None;

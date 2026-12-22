@@ -16,8 +16,13 @@ fn write_crash_log(thread_name: &str, loc: &str, msg: &str) {
     if let Some(dir) = path.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
-    if std::fs::metadata(&path).map(|m| m.len() > CRASH_LOG_MAX).unwrap_or(false) {
-        let keep = std::fs::read(&path).map(|b| b[b.len().saturating_sub((CRASH_LOG_MAX / 2) as usize)..].to_vec()).unwrap_or_default();
+    if std::fs::metadata(&path)
+        .map(|m| m.len() > CRASH_LOG_MAX)
+        .unwrap_or(false)
+    {
+        let keep = std::fs::read(&path)
+            .map(|b| b[b.len().saturating_sub((CRASH_LOG_MAX / 2) as usize)..].to_vec())
+            .unwrap_or_default();
         let _ = std::fs::write(&path, keep);
     }
     let bt = std::backtrace::Backtrace::force_capture();
@@ -30,7 +35,11 @@ fn write_crash_log(thread_name: &str, loc: &str, msg: &str) {
         msg,
         bt
     );
-    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)
+    {
         let _ = f.write_all(entry.as_bytes());
     }
 }
@@ -50,20 +59,34 @@ fn install_panic_hook() {
         } else {
             "(không rõ thông điệp)".to_string()
         };
-        let loc = info.location().map(|l| format!("{}:{}", l.file(), l.line())).unwrap_or_else(|| "?".into());
+        let loc = info
+            .location()
+            .map(|l| format!("{}:{}", l.file(), l.line()))
+            .unwrap_or_else(|| "?".into());
         // hook không được tự panic: mọi thứ bọc trong catch_unwind
         let _ = std::panic::catch_unwind(|| write_crash_log(&thread_name, &loc, &msg));
         // panic trong một khung hình đã có catch_unwind ở App::ui: chỉ ghi log, không đóng app
-        if thread.name() == Some("main") && !ui::IN_FRAME.load(std::sync::atomic::Ordering::SeqCst) {
+        if thread.name() == Some("main") && !ui::IN_FRAME.load(std::sync::atomic::Ordering::SeqCst)
+        {
             let _ = std::panic::catch_unwind(|| {
                 let en = ui::settings::Settings::load().english;
                 let path = pdfedit::paths::crash_log_path();
                 let text = if en {
-                    format!("PdfEdit hit an error and must close.\nDetails were saved to:\n{}", path.display())
+                    format!(
+                        "PdfEdit hit an error and must close.\nDetails were saved to:\n{}",
+                        path.display()
+                    )
                 } else {
-                    format!("PdfEdit gặp lỗi và phải đóng.\nChi tiết đã được ghi vào:\n{}", path.display())
+                    format!(
+                        "PdfEdit gặp lỗi và phải đóng.\nChi tiết đã được ghi vào:\n{}",
+                        path.display()
+                    )
                 };
-                rfd::MessageDialog::new().set_title("PdfEdit").set_level(rfd::MessageLevel::Error).set_description(text).show();
+                rfd::MessageDialog::new()
+                    .set_title("PdfEdit")
+                    .set_level(rfd::MessageLevel::Error)
+                    .set_description(text)
+                    .show();
             });
             std::process::exit(1);
         }
@@ -87,12 +110,19 @@ fn main() -> eframe::Result {
         run_uninstall();
         return Ok(());
     }
-    let files: Vec<PathBuf> = args.iter().filter(|a| !a.starts_with("--")).map(PathBuf::from).collect();
+    let files: Vec<PathBuf> = args
+        .iter()
+        .filter(|a| !a.starts_with("--"))
+        .map(PathBuf::from)
+        .collect();
 
     // PdfEdit đang chạy: gửi file sang để mở thành tab mới rồi thoát
     let settings = ui::settings::Settings::load();
     ui::i18n::set_english(settings.english);
-    if settings.single_instance && !args.iter().any(|a| a == "--new-window") && ui::instance::send_to_running(&files) {
+    if settings.single_instance
+        && !args.iter().any(|a| a == "--new-window")
+        && ui::instance::send_to_running(&files)
+    {
         return Ok(());
     }
 
@@ -154,10 +184,17 @@ fn run_uninstall() {
     }
     ui::assoc::unregister();
     let (level, msg) = match pdfedit::install::uninstall() {
-        Ok(()) => (MessageLevel::Info, t("Đã gỡ PdfEdit.", "PdfEdit has been removed.").to_string()),
+        Ok(()) => (
+            MessageLevel::Info,
+            t("Đã gỡ PdfEdit.", "PdfEdit has been removed.").to_string(),
+        ),
         Err(e) => (MessageLevel::Error, e),
     };
-    MessageDialog::new().set_title("PdfEdit").set_level(level).set_description(msg).show();
+    MessageDialog::new()
+        .set_title("PdfEdit")
+        .set_level(level)
+        .set_description(msg)
+        .show();
 }
 
 /// Dùng font hệ thống có đủ dấu tiếng Việt (Segoe UI trên Windows).
@@ -171,9 +208,16 @@ fn setup_fonts(ctx: &egui::Context) {
     for c in candidates {
         if let Ok(bytes) = std::fs::read(c) {
             let mut fonts = egui::FontDefinitions::default();
-            fonts.font_data.insert("sys".into(), std::sync::Arc::new(egui::FontData::from_owned(bytes)));
+            fonts.font_data.insert(
+                "sys".into(),
+                std::sync::Arc::new(egui::FontData::from_owned(bytes)),
+            );
             for fam in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
-                fonts.families.entry(fam).or_default().insert(0, "sys".into());
+                fonts
+                    .families
+                    .entry(fam)
+                    .or_default()
+                    .insert(0, "sys".into());
             }
             ctx.set_fonts(fonts);
             return;

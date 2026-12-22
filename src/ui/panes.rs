@@ -36,21 +36,30 @@ impl App {
     pub(super) fn unsplit(&mut self) {
         if self.panes.len() > 1 {
             let second = self.panes.remove(1);
-            let focused_doc = if self.focus == 1 { second.tabs.get(second.active).map(|t| t.doc) } else { None };
+            let focused_doc = if self.focus == 1 {
+                second.tabs.get(second.active).map(|t| t.doc)
+            } else {
+                None
+            };
             for t in second.tabs {
                 if !self.panes[0].tabs.iter().any(|x| x.doc == t.doc) {
                     self.panes[0].tabs.push(t);
                 }
             }
             if let Some(d) = focused_doc
-                && let Some(i) = self.panes[0].tabs.iter().position(|t| t.doc == d) {
-                    self.panes[0].active = i;
-                }
+                && let Some(i) = self.panes[0].tabs.iter().position(|t| t.doc == d)
+            {
+                self.panes[0].active = i;
+            }
         }
         self.settings.split = None;
         self.focus = 0;
         // tài liệu không còn tab nào xem thì đóng (tab trùng vừa bỏ)
-        let alive: Vec<u64> = self.panes.iter().flat_map(|p| p.tabs.iter().map(|t| t.doc)).collect();
+        let alive: Vec<u64> = self
+            .panes
+            .iter()
+            .flat_map(|p| p.tabs.iter().map(|t| t.doc))
+            .collect();
         self.docs.retain(|d| alive.contains(&d.id) || d.ed.dirty);
     }
 
@@ -114,7 +123,9 @@ impl App {
         }
         let src = self.focus.min(1);
         let dst = 1 - src;
-        let Some(s) = self.panes[src].tabs.get(self.panes[src].active) else { return };
+        let Some(s) = self.panes[src].tabs.get(self.panes[src].active) else {
+            return;
+        };
         let state = (s.id, s.page, s.zoom, s.scroll);
         let (fit, rot) = (s.fit, s.view_rot);
         if self.sync_last == Some(state) {
@@ -124,8 +135,15 @@ impl App {
         let page_changed = self.sync_last.map(|l| l.1 != state.1).unwrap_or(true);
         self.sync_last = Some(state);
         let pd = &mut self.panes[dst];
-        let Some(d) = pd.tabs.get_mut(pd.active) else { return };
-        let n = self.docs.iter().find(|x| x.id == d.doc).map(|x| x.ed.page_count()).unwrap_or(0);
+        let Some(d) = pd.tabs.get_mut(pd.active) else {
+            return;
+        };
+        let n = self
+            .docs
+            .iter()
+            .find(|x| x.id == d.doc)
+            .map(|x| x.ed.page_count())
+            .unwrap_or(0);
         match mode {
             SyncMode::Page => {
                 if page_changed || first {
@@ -152,7 +170,11 @@ impl App {
 
     pub(super) fn panes_ui(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         let full = ui.max_rect();
-        let split = if self.panes.len() > 1 { self.settings.split } else { None };
+        let split = if self.panes.len() > 1 {
+            self.settings.split
+        } else {
+            None
+        };
         let ratio = self.settings.split_ratio.clamp(0.1, 0.9);
         let (rects, splitter): (Vec<Rect>, Option<Rect>) = match split {
             None => (vec![full], None),
@@ -163,7 +185,10 @@ impl App {
                         Rect::from_min_max(full.min, egui::pos2(x - SPLITTER / 2.0, full.bottom())),
                         Rect::from_min_max(egui::pos2(x + SPLITTER / 2.0, full.top()), full.max),
                     ],
-                    Some(Rect::from_min_max(egui::pos2(x - SPLITTER / 2.0, full.top()), egui::pos2(x + SPLITTER / 2.0, full.bottom()))),
+                    Some(Rect::from_min_max(
+                        egui::pos2(x - SPLITTER / 2.0, full.top()),
+                        egui::pos2(x + SPLITTER / 2.0, full.bottom()),
+                    )),
                 )
             }
             Some(SplitDir::Horizontal) => {
@@ -173,15 +198,24 @@ impl App {
                         Rect::from_min_max(full.min, egui::pos2(full.right(), y - SPLITTER / 2.0)),
                         Rect::from_min_max(egui::pos2(full.left(), y + SPLITTER / 2.0), full.max),
                     ],
-                    Some(Rect::from_min_max(egui::pos2(full.left(), y - SPLITTER / 2.0), egui::pos2(full.right(), y + SPLITTER / 2.0))),
+                    Some(Rect::from_min_max(
+                        egui::pos2(full.left(), y - SPLITTER / 2.0),
+                        egui::pos2(full.right(), y + SPLITTER / 2.0),
+                    )),
                 )
             }
         };
         // khung đang làm việc = khung vừa được bấm chuột
-        if let Some(p) = ctx.input(|i| if i.pointer.any_pressed() { i.pointer.interact_pos() } else { None })
-            && let Some(i) = rects.iter().position(|r| r.contains(p)) {
-                self.focus = i;
+        if let Some(p) = ctx.input(|i| {
+            if i.pointer.any_pressed() {
+                i.pointer.interact_pos()
+            } else {
+                None
             }
+        }) && let Some(i) = rects.iter().position(|r| r.contains(p))
+        {
+            self.focus = i;
+        }
         if self.focus >= self.panes.len() {
             self.focus = 0;
         }
@@ -193,18 +227,29 @@ impl App {
         }
         if let Some(s) = splitter {
             let resp = ui.interact(s, ui.scope_id().with("splitter"), Sense::click_and_drag());
-            let color = if resp.hovered() || resp.dragged() { Color32::from_rgb(40, 120, 230) } else { Color32::from_gray(60) };
+            let color = if resp.hovered() || resp.dragged() {
+                Color32::from_rgb(40, 120, 230)
+            } else {
+                Color32::from_gray(60)
+            };
             ui.painter().rect_filled(s, 0.0, color);
             if resp.hovered() || resp.dragged() {
-                ctx.set_cursor_icon(if split == Some(SplitDir::Vertical) { CursorIcon::ResizeHorizontal } else { CursorIcon::ResizeVertical });
+                ctx.set_cursor_icon(if split == Some(SplitDir::Vertical) {
+                    CursorIcon::ResizeHorizontal
+                } else {
+                    CursorIcon::ResizeVertical
+                });
             }
             if resp.dragged()
-                && let Some(p) = resp.interact_pointer_pos() {
-                    self.settings.split_ratio = match split {
-                        Some(SplitDir::Vertical) => ((p.x - full.left()) / full.width()).clamp(0.1, 0.9),
-                        _ => ((p.y - full.top()) / full.height()).clamp(0.1, 0.9),
-                    };
-                }
+                && let Some(p) = resp.interact_pointer_pos()
+            {
+                self.settings.split_ratio = match split {
+                    Some(SplitDir::Vertical) => {
+                        ((p.x - full.left()) / full.width()).clamp(0.1, 0.9)
+                    }
+                    _ => ((p.y - full.top()) / full.height()).clamp(0.1, 0.9),
+                };
+            }
             // bấm đúp thanh chia: chia đều
             if resp.double_clicked() {
                 self.balance();
@@ -212,13 +257,23 @@ impl App {
         }
     }
 
-    fn pane_ui(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, pane: usize, r: Rect, split: bool) {
+    fn pane_ui(
+        &mut self,
+        ui: &mut egui::Ui,
+        ctx: &egui::Context,
+        pane: usize,
+        r: Rect,
+        split: bool,
+    ) {
         let items = self.tab_items(pane);
         let plan = self.plan_bar(ui, pane, &items, r.width() - 8.0);
         let bar = Rect::from_min_size(r.min, Vec2::new(r.width(), plan.height));
         let view = Rect::from_min_max(egui::pos2(r.left(), bar.bottom()), r.max);
         ui.painter().rect_filled(bar, 0.0, ui.visuals().panel_fill);
-        ui.scope_builder(UiBuilder::new().max_rect(bar.shrink2(Vec2::new(4.0, 0.0))), |ui| self.tab_bar(ui, pane, &items, &plan));
+        ui.scope_builder(
+            UiBuilder::new().max_rect(bar.shrink2(Vec2::new(4.0, 0.0))),
+            |ui| self.tab_bar(ui, pane, &items, &plan),
+        );
         // vừa chuyển sang tab chưa nạp: nạp ngay để không nháy khung trống
         self.load_pending(pane);
         ui.scope_builder(UiBuilder::new().max_rect(view), |ui| {
@@ -227,7 +282,12 @@ impl App {
         });
         self.panes[pane].view_rect = Some(view);
         if split && pane == self.focus {
-            ui.painter().rect_stroke(r.shrink(1.0), 0.0, Stroke::new(2.0, Color32::from_rgb(40, 120, 230)), StrokeKind::Inside);
+            ui.painter().rect_stroke(
+                r.shrink(1.0),
+                0.0,
+                Stroke::new(2.0, Color32::from_rgb(40, 120, 230)),
+                StrokeKind::Inside,
+            );
         }
     }
 }

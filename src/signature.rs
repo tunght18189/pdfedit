@@ -24,7 +24,13 @@ pub struct SigParams {
 
 impl Default for SigParams {
     fn default() -> Self {
-        Self { low: 30.0, high: 110.0, ink: InkMode::Keep, darken: 0.25, auto_crop: true }
+        Self {
+            low: 30.0,
+            high: 110.0,
+            ink: InkMode::Keep,
+            darken: 0.25,
+            auto_crop: true,
+        }
     }
 }
 
@@ -76,9 +82,17 @@ pub fn remove_background(src: &RgbaImage, p: &SigParams) -> RgbaImage {
                 [un(s[0], paper[0]), un(s[1], paper[1]), un(s[2], paper[2])]
             }
         };
-        out.put_pixel(x, y, Rgba([rgb[0], rgb[1], rgb[2], (a * 255.0).round() as u8]));
+        out.put_pixel(
+            x,
+            y,
+            Rgba([rgb[0], rgb[1], rgb[2], (a * 255.0).round() as u8]),
+        );
     }
-    if p.auto_crop { crop_to_content(&out, 8) } else { out }
+    if p.auto_crop {
+        crop_to_content(&out, 8)
+    } else {
+        out
+    }
 }
 
 /// Cắt sát vùng có alpha > 0, chừa lề `pad` pixel.
@@ -107,7 +121,11 @@ pub fn crop_to_content(img: &RgbaImage, pad: u32) -> RgbaImage {
 pub fn checker_composite(img: &RgbaImage) -> RgbaImage {
     let mut out = img.clone();
     for (x, y, p) in out.enumerate_pixels_mut() {
-        let bg = if ((x / 10) + (y / 10)) % 2 == 0 { 255.0 } else { 220.0 };
+        let bg = if ((x / 10) + (y / 10)) % 2 == 0 {
+            255.0
+        } else {
+            220.0
+        };
         let a = p[3] as f32 / 255.0;
         for c in 0..3 {
             p[c] = (p[c] as f32 * a + bg * (1.0 - a)) as u8;
@@ -126,7 +144,13 @@ mod tests {
         for x in 10..40 {
             img.put_pixel(x, 25, Rgba([20, 30, 150, 255]));
         }
-        let out = remove_background(&img, &SigParams { auto_crop: false, ..Default::default() });
+        let out = remove_background(
+            &img,
+            &SigParams {
+                auto_crop: false,
+                ..Default::default()
+            },
+        );
         assert_eq!(out.get_pixel(0, 0)[3], 0);
         assert!(out.get_pixel(20, 25)[3] > 240);
         let c = remove_background(&img, &SigParams::default());

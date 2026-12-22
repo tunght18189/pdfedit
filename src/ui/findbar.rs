@@ -322,7 +322,11 @@ impl App {
         if !cur_ref!(self).map(|(t, _)| t.find.open).unwrap_or(false) {
             return;
         }
-        let view = self.panes.get(self.focus).and_then(|p| p.view_rect).unwrap_or_else(|| ctx.content_rect());
+        let view = self
+            .panes
+            .get(self.focus)
+            .and_then(|p| p.view_rect)
+            .unwrap_or_else(|| ctx.content_rect());
         // chừa chỗ cho thanh cuộn dọc
         let pos = Pos2::new(view.right() - 22.0, view.top() + 8.0);
         let (mut next, mut prev, mut close, mut ocr) = (false, false, false, false);

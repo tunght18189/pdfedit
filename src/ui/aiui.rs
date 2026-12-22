@@ -1,15 +1,15 @@
 //! Giao diện AI: Cài đặt AI (ngoại tuyến / Gemini / máy chủ khác), Trợ lý AI (tóm tắt, hỏi đáp, dịch),
 //! và AI trong ô sửa chữ.
 
-use super::i18n::tr;
 use super::App;
+use super::i18n::tr;
 use eframe::egui::{self, Color32, RichText};
 use pdfedit::ai::local::{self, PackRequest, Progress};
 use pdfedit::ai::tasks::{self, DocContext, DocTask, TextTask};
 use pdfedit::ai::{self, AiConfig, ChatOpts, Msg, Provider};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{channel, Receiver};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Receiver, channel};
 use std::time::Instant;
 
 const ORANGE: Color32 = Color32::from_rgb(230, 140, 30);
@@ -19,7 +19,15 @@ const GREEN: Color32 = Color32::from_rgb(70, 170, 90);
 /// Chạy việc ở luồng nền; nếu panic thì trả lỗi để giao diện nhận kết quả, không chờ mãi.
 /// (Chi tiết panic đã được ghi vào crash.log bởi panic hook.)
 fn guard_bg<T>(f: impl FnOnce() -> anyhow::Result<T>) -> anyhow::Result<T> {
-    std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).unwrap_or_else(|_| Err(anyhow::anyhow!("{}", tr("Lỗi nội bộ ở luồng AI (xem crash.log).", "Internal error in the AI thread (see crash.log)."))))
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).unwrap_or_else(|_| {
+        Err(anyhow::anyhow!(
+            "{}",
+            tr(
+                "Lỗi nội bộ ở luồng AI (xem crash.log).",
+                "Internal error in the AI thread (see crash.log)."
+            )
+        ))
+    })
 }
 
 enum Ev {
@@ -137,7 +145,10 @@ pub fn text_menu(ui: &mut egui::Ui, busy: bool) -> Option<TextTask> {
         }
     })
     .response
-    .on_hover_text(tr("Sửa chính tả, viết lại hoặc dịch đoạn chữ đang sửa bằng AI", "Fix, rewrite or translate the text being edited with AI"));
+    .on_hover_text(tr(
+        "Sửa chính tả, viết lại hoặc dịch đoạn chữ đang sửa bằng AI",
+        "Fix, rewrite or translate the text being edited with AI",
+    ));
     pick
 }
 
@@ -157,16 +168,44 @@ impl App {
 
     pub(super) fn ai_menu(&mut self, ui: &mut egui::Ui) {
         let has_doc = self.has_doc();
-        if ui.button(tr("💬 Trợ lý AI (hỏi, tóm tắt, dịch)...", "💬 AI assistant (ask, summarise, translate)...")).clicked() {
+        if ui
+            .button(tr(
+                "💬 Trợ lý AI (hỏi, tóm tắt, dịch)...",
+                "💬 AI assistant (ask, summarise, translate)...",
+            ))
+            .clicked()
+        {
             self.ai_open_assistant();
             ui.close();
         }
         ui.separator();
         let acts = [
-            (DocTask::Summary, true, tr("📝 Tóm tắt cả tài liệu", "📝 Summarise document")),
-            (DocTask::KeyPoints, true, tr("📌 Liệt kê ý chính, số liệu", "📌 Key points & figures")),
-            (DocTask::TranslateVi, false, tr("🌐 Dịch trang này sang tiếng Việt", "🌐 Translate this page to Vietnamese")),
-            (DocTask::TranslateEn, false, tr("🌐 Dịch trang này sang tiếng Anh", "🌐 Translate this page to English")),
+            (
+                DocTask::Summary,
+                true,
+                tr("📝 Tóm tắt cả tài liệu", "📝 Summarise document"),
+            ),
+            (
+                DocTask::KeyPoints,
+                true,
+                tr("📌 Liệt kê ý chính, số liệu", "📌 Key points & figures"),
+            ),
+            (
+                DocTask::TranslateVi,
+                false,
+                tr(
+                    "🌐 Dịch trang này sang tiếng Việt",
+                    "🌐 Translate this page to Vietnamese",
+                ),
+            ),
+            (
+                DocTask::TranslateEn,
+                false,
+                tr(
+                    "🌐 Dịch trang này sang tiếng Anh",
+                    "🌐 Translate this page to English",
+                ),
+            ),
         ];
         for (t, whole, label) in acts {
             if ui.add_enabled(has_doc, egui::Button::new(label)).clicked() {
@@ -174,13 +213,25 @@ impl App {
                 ui.close();
             }
         }
-        if ui.add_enabled(has_doc, egui::Button::new(tr("🔍 OCR + AI sửa dấu tiếng Việt...", "🔍 OCR + AI accent correction..."))).clicked() {
+        if ui
+            .add_enabled(
+                has_doc,
+                egui::Button::new(tr(
+                    "🔍 OCR + AI sửa dấu tiếng Việt...",
+                    "🔍 OCR + AI accent correction...",
+                )),
+            )
+            .clicked()
+        {
             self.ocr.ai_fix = true;
             self.open_ocr(false);
             ui.close();
         }
         ui.separator();
-        if ui.button(tr("⚙ Cài đặt AI...", "⚙ AI settings...")).clicked() {
+        if ui
+            .button(tr("⚙ Cài đặt AI...", "⚙ AI settings..."))
+            .clicked()
+        {
             self.ai.settings_open = true;
             ui.close();
         }
@@ -258,10 +309,16 @@ impl App {
                     st.ai_busy = false;
                     match r {
                         Ok(t) if !t.trim().is_empty() => {
-                            st.buf = if st.para.is_some() { t } else { t.split_whitespace().collect::<Vec<_>>().join(" ") };
+                            st.buf = if st.para.is_some() {
+                                t
+                            } else {
+                                t.split_whitespace().collect::<Vec<_>>().join(" ")
+                            };
                             self.status = tr("AI đã viết lại chữ. Kiểm tra rồi bấm ✔ (Enter) để áp dụng, hoặc ✖ (Esc) để giữ chữ cũ.", "AI rewrote the text. Check it, then press ✔ (Enter) to apply, or ✖ (Esc) to keep the old text.").into();
                         }
-                        Ok(_) => self.status = tr("AI không trả về chữ.", "AI returned no text.").into(),
+                        Ok(_) => {
+                            self.status = tr("AI không trả về chữ.", "AI returned no text.").into()
+                        }
                         Err(e) => self.status = format!("AI: {e:#}"),
                     }
                 }
@@ -277,14 +334,20 @@ impl App {
 
     /// Chạy một việc AI trên đoạn chữ của ô sửa chữ.
     fn ai_text_task(&mut self, task: TextTask) {
-        let Some(st) = self.text_edit.as_mut() else { return };
+        let Some(st) = self.text_edit.as_mut() else {
+            return;
+        };
         if st.buf.trim().is_empty() {
             self.status = tr("Ô sửa chưa có chữ.", "The edit box is empty.").into();
             return;
         }
         if !self.settings.ai.enabled() {
             self.ai.settings_open = true;
-            self.status = tr("Chưa bật AI: chọn nguồn AI trong Cài đặt AI.", "AI is not set up: choose an AI source in AI settings.").into();
+            self.status = tr(
+                "Chưa bật AI: chọn nguồn AI trong Cài đặt AI.",
+                "AI is not set up: choose an AI source in AI settings.",
+            )
+            .into();
             return;
         }
         st.ai_busy = true;
@@ -293,7 +356,10 @@ impl App {
         let cfg = self.settings.ai.clone();
         let (tx, rx) = channel();
         std::thread::spawn(move || {
-            let r = guard_bg(|| cfg.endpoint(false).and_then(|ep| tasks::transform_text(&ep, task, &text)));
+            let r = guard_bg(|| {
+                cfg.endpoint(false)
+                    .and_then(|ep| tasks::transform_text(&ep, task, &text))
+            });
             let _ = tx.send(r);
         });
         self.ai.text_job = Some((serial, rx));
@@ -317,7 +383,12 @@ impl App {
             _ => 20,
         };
         let mut total = 0;
-        let mut ctx = DocContext { name: doc.title().trim_end_matches('*').to_string(), pages: vec![], images: vec![], truncated: false };
+        let mut ctx = DocContext {
+            name: doc.title().trim_end_matches('*').to_string(),
+            pages: vec![],
+            images: vec![],
+            truncated: false,
+        };
         for p in pages {
             if total >= limit {
                 ctx.truncated = true;
@@ -327,11 +398,23 @@ impl App {
             let squashed = t.split_whitespace().count();
             if squashed < 3 && ed.page_is_scan(p) {
                 if vision && ctx.images.len() < max_images {
-                    let dpi = if cfg.provider == Provider::Local { 110.0 } else { 150.0 };
+                    let dpi = if cfg.provider == Provider::Local {
+                        110.0
+                    } else {
+                        150.0
+                    };
                     if let Ok(img) = ed.ocr_image(p, dpi)
-                        && let Ok(part) = ai::encode_image(&img, if cfg.provider == Provider::Local { 1280 } else { 2000 }) {
-                            ctx.images.push((p + 1, part));
-                        }
+                        && let Ok(part) = ai::encode_image(
+                            &img,
+                            if cfg.provider == Provider::Local {
+                                1280
+                            } else {
+                                2000
+                            },
+                        )
+                    {
+                        ctx.images.push((p + 1, part));
+                    }
                 }
                 continue;
             }
@@ -362,18 +445,45 @@ impl App {
             return;
         }
         let scope = self.ai.scope;
-        let key = cur_ref!(self).map(|(t, d)| (d.id, scope == Scope::Doc, if scope == Scope::Doc { 0 } else { t.page }));
+        let key = cur_ref!(self).map(|(t, d)| {
+            (
+                d.id,
+                scope == Scope::Doc,
+                if scope == Scope::Doc { 0 } else { t.page },
+            )
+        });
         if key != self.ai.ctx_key || self.ai.history.is_empty() {
             self.ai.history.clear();
             self.ai.ctx_key = None;
             match self.ai_doc_context(scope) {
                 Some((_, _, c)) if !c.is_empty() => {
                     let what = match scope {
-                        Scope::Page => format!("{} {}", tr("trang", "page"), c.pages.first().map(|p| p.0).or(c.images.first().map(|p| p.0)).unwrap_or(1)),
-                        Scope::Doc => format!("{} {} {}", c.pages.len() + c.images.len(), tr("trang", "pages"), if c.truncated { tr("(đã lược bớt phần cuối)", "(end truncated)") } else { "" }),
+                        Scope::Page => format!(
+                            "{} {}",
+                            tr("trang", "page"),
+                            c.pages
+                                .first()
+                                .map(|p| p.0)
+                                .or(c.images.first().map(|p| p.0))
+                                .unwrap_or(1)
+                        ),
+                        Scope::Doc => format!(
+                            "{} {} {}",
+                            c.pages.len() + c.images.len(),
+                            tr("trang", "pages"),
+                            if c.truncated {
+                                tr("(đã lược bớt phần cuối)", "(end truncated)")
+                            } else {
+                                ""
+                            }
+                        ),
                     };
                     if !self.ai.lines.is_empty() {
-                        self.ai.lines.push(Line { user: false, text: format!("— {} {what} —", tr("Ngữ cảnh mới:", "New context:")), error: false });
+                        self.ai.lines.push(Line {
+                            user: false,
+                            text: format!("— {} {what} —", tr("Ngữ cảnh mới:", "New context:")),
+                            error: false,
+                        });
                     }
                     self.ai.history.push(Msg::system(tasks::ASSISTANT_SYSTEM));
                     self.ai.history.push(tasks::first_message(&c, &question));
@@ -381,15 +491,26 @@ impl App {
                 }
                 Some(_) => {
                     let msg = if self.settings.ai.vision() {
-                        tr("Không lấy được nội dung trang.", "Could not read the page content.")
+                        tr(
+                            "Không lấy được nội dung trang.",
+                            "Could not read the page content.",
+                        )
                     } else {
                         tr(
                             "Trang này là ảnh scan chưa có chữ. Hãy chạy OCR (Công cụ → Nhận dạng chữ) trước, hoặc dùng Gemini / tải thêm phần đọc ảnh cho AI ngoại tuyến để AI đọc thẳng ảnh.",
                             "This page is a scan without text. Run OCR first, or use Gemini / download the image reader for offline AI so it can read the image directly.",
                         )
                     };
-                    self.ai.lines.push(Line { user: true, text: question, error: false });
-                    self.ai.lines.push(Line { user: false, text: msg.into(), error: true });
+                    self.ai.lines.push(Line {
+                        user: true,
+                        text: question,
+                        error: false,
+                    });
+                    self.ai.lines.push(Line {
+                        user: false,
+                        text: msg.into(),
+                        error: true,
+                    });
                     return;
                 }
                 None => {
@@ -401,11 +522,21 @@ impl App {
         } else {
             self.ai.history.push(Msg::user(question.clone()));
         }
-        self.ai.lines.push(Line { user: true, text: question, error: false });
-        self.ai.lines.push(Line { user: false, text: String::new(), error: false });
+        self.ai.lines.push(Line {
+            user: true,
+            text: question,
+            error: false,
+        });
+        self.ai.lines.push(Line {
+            user: false,
+            text: String::new(),
+            error: false,
+        });
         let cfg = self.settings.ai.clone();
         let msgs = self.ai.history.clone();
-        let want_vision = msgs.iter().any(|m| m.parts.iter().any(|p| matches!(p, ai::Part::Image { .. })));
+        let want_vision = msgs
+            .iter()
+            .any(|m| m.parts.iter().any(|p| matches!(p, ai::Part::Image { .. })));
         let (tx, rx) = channel();
         let cancel = Arc::new(AtomicBool::new(false));
         let c2 = cancel.clone();
@@ -420,7 +551,12 @@ impl App {
             });
             let _ = tx.send(Ev::Done(r));
         });
-        self.ai.job = Some(ChatJob { rx, cancel, started: Instant::now(), got_first: false });
+        self.ai.job = Some(ChatJob {
+            rx,
+            cancel,
+            started: Instant::now(),
+            got_first: false,
+        });
     }
 
     fn ai_panel(&mut self, ctx: &egui::Context) {
@@ -437,7 +573,9 @@ impl App {
         let enabled = self.settings.ai.enabled();
         let describe = self.settings.ai.describe();
         let local_starting = self.settings.ai.provider == Provider::Local && !local::is_running();
-        let preloading = self.settings.ai.provider == Provider::Local && local::is_starting() && self.ai.job.is_none();
+        let preloading = self.settings.ai.provider == Provider::Local
+            && local::is_starting()
+            && self.ai.job.is_none();
         if preloading {
             ctx.request_repaint_after(std::time::Duration::from_millis(250));
         }
@@ -561,10 +699,9 @@ impl App {
                     }
                 });
             });
-        if stop
-            && let Some(j) = &self.ai.job {
-                j.cancel.store(true, Ordering::Relaxed);
-            }
+        if stop && let Some(j) = &self.ai.job {
+            j.cancel.store(true, Ordering::Relaxed);
+        }
         if new_chat {
             if let Some(j) = self.ai.job.take() {
                 j.cancel.store(true, Ordering::Relaxed);
@@ -579,10 +716,9 @@ impl App {
         if let Some(q) = send {
             self.ai_send(q);
         }
-        if !open
-            && let Some(j) = self.ai.job.take() {
-                j.cancel.store(true, Ordering::Relaxed);
-            }
+        if !open && let Some(j) = self.ai.job.take() {
+            j.cancel.store(true, Ordering::Relaxed);
+        }
         self.ai.panel_open = open;
     }
 
@@ -592,37 +728,64 @@ impl App {
         }
         // kết quả tải gói / thử kết nối / danh sách mô hình
         if let Some(p) = &self.ai.dl
-            && p.finished.load(Ordering::Relaxed) {
-                self.ai.dl_msg = Some(match p.error.lock().unwrap_or_else(|e| e.into_inner()).take() {
+            && p.finished.load(Ordering::Relaxed)
+        {
+            self.ai.dl_msg = Some(
+                match p.error.lock().unwrap_or_else(|e| e.into_inner()).take() {
                     Some(e) => (false, e),
-                    None => (true, tr("Đã tải xong gói AI ngoại tuyến.", "Offline AI pack downloaded.").into()),
-                });
-                self.ai.dl = None;
-                if self.settings.ai.provider == Provider::Off {
-                    self.settings.ai.provider = Provider::Local;
-                }
-                local::reset_gpu_failed();
+                    None => (
+                        true,
+                        tr(
+                            "Đã tải xong gói AI ngoại tuyến.",
+                            "Offline AI pack downloaded.",
+                        )
+                        .into(),
+                    ),
+                },
+            );
+            self.ai.dl = None;
+            if self.settings.ai.provider == Provider::Off {
+                self.settings.ai.provider = Provider::Local;
             }
+            local::reset_gpu_failed();
+        }
         if let Some((t0, rx)) = &self.ai.test
-            && let Ok(r) = rx.try_recv() {
-                let secs = t0.elapsed().as_secs_f32();
-                self.ai.test_msg = Some(match r {
-                    Ok(a) => (true, format!("{} ({secs:.1}s): {}", tr("Kết nối tốt", "Connected"), a.chars().take(120).collect::<String>())),
-                    Err(e) => (false, format!("{e:#}")),
-                });
-                self.ai.test = None;
-            }
+            && let Ok(r) = rx.try_recv()
+        {
+            let secs = t0.elapsed().as_secs_f32();
+            self.ai.test_msg = Some(match r {
+                Ok(a) => (
+                    true,
+                    format!(
+                        "{} ({secs:.1}s): {}",
+                        tr("Kết nối tốt", "Connected"),
+                        a.chars().take(120).collect::<String>()
+                    ),
+                ),
+                Err(e) => (false, format!("{e:#}")),
+            });
+            self.ai.test = None;
+        }
         if let Some(rx) = &self.ai.models
-            && let Ok(r) = rx.try_recv() {
-                match r {
-                    Ok(v) => {
-                        self.ai.model_list = v;
-                        self.ai.test_msg = Some((true, format!("{} {} {}", tr("Có", "Found"), self.ai.model_list.len(), tr("mô hình.", "models."))));
-                    }
-                    Err(e) => self.ai.test_msg = Some((false, format!("{e:#}"))),
+            && let Ok(r) = rx.try_recv()
+        {
+            match r {
+                Ok(v) => {
+                    self.ai.model_list = v;
+                    self.ai.test_msg = Some((
+                        true,
+                        format!(
+                            "{} {} {}",
+                            tr("Có", "Found"),
+                            self.ai.model_list.len(),
+                            tr("mô hình.", "models.")
+                        ),
+                    ));
                 }
-                self.ai.models = None;
+                Err(e) => self.ai.test_msg = Some((false, format!("{e:#}"))),
             }
+            self.ai.models = None;
+        }
 
         let before = self.settings.ai.clone();
         let mut open = true;
@@ -725,7 +888,20 @@ impl App {
             let cfg = self.settings.ai.clone();
             let (tx, rx) = channel();
             std::thread::spawn(move || {
-                let r = guard_bg(|| cfg.endpoint(false).and_then(|ep| ai::ask(&ep, &[Msg::user("Trả lời đúng một câu ngắn bằng tiếng Việt: Xin chào, bạn là ai?")], &ChatOpts { temperature: 0.2, max_tokens: Some(60) })));
+                let r = guard_bg(|| {
+                    cfg.endpoint(false).and_then(|ep| {
+                        ai::ask(
+                            &ep,
+                            &[Msg::user(
+                                "Trả lời đúng một câu ngắn bằng tiếng Việt: Xin chào, bạn là ai?",
+                            )],
+                            &ChatOpts {
+                                temperature: 0.2,
+                                max_tokens: Some(60),
+                            },
+                        )
+                    })
+                });
                 let _ = tx.send(r);
             });
             self.ai.test = Some((Instant::now(), rx));
@@ -739,7 +915,24 @@ impl App {
                     cfg.gemini_model = ai::GEMINI_DEFAULT_MODEL.into();
                 }
                 let gem = cfg.provider == Provider::Gemini;
-                let r = guard_bg(|| cfg.endpoint(false).and_then(|ep| ai::list_models(&ep)).map(|v| if gem { v.into_iter().filter(|m| m.contains("gemini") && !m.contains("embedding") && !m.contains("tts") && !m.contains("image")).collect() } else { v }));
+                let r = guard_bg(|| {
+                    cfg.endpoint(false)
+                        .and_then(|ep| ai::list_models(&ep))
+                        .map(|v| {
+                            if gem {
+                                v.into_iter()
+                                    .filter(|m| {
+                                        m.contains("gemini")
+                                            && !m.contains("embedding")
+                                            && !m.contains("tts")
+                                            && !m.contains("image")
+                                    })
+                                    .collect()
+                            } else {
+                                v
+                            }
+                        })
+                });
                 let _ = tx.send(r);
             });
             self.ai.models = Some(rx);
@@ -751,13 +944,15 @@ impl App {
             self.ai.dl = Some(p);
             self.ai.dl_msg = None;
         }
-        if cancel_dl
-            && let Some(p) = &self.ai.dl {
-                p.cancel.store(true, Ordering::Relaxed);
-            }
+        if cancel_dl && let Some(p) = &self.ai.dl {
+            p.cancel.store(true, Ordering::Relaxed);
+        }
         if remove {
             self.ai.dl_msg = Some(match local::remove_pack() {
-                Ok(()) => (true, tr("Đã xoá gói AI ngoại tuyến.", "Offline AI pack removed.").into()),
+                Ok(()) => (
+                    true,
+                    tr("Đã xoá gói AI ngoại tuyến.", "Offline AI pack removed.").into(),
+                ),
                 Err(e) => (false, format!("{e:#}")),
             });
         }
@@ -782,27 +977,55 @@ fn doc_task_question(t: DocTask) -> String {
     t.prompt().to_string()
 }
 
-fn model_picker(ui: &mut egui::Ui, id: &str, model: &mut String, list: &[String], fetch: &mut bool, fetching: bool) {
+fn model_picker(
+    ui: &mut egui::Ui,
+    id: &str,
+    model: &mut String,
+    list: &[String],
+    fetch: &mut bool,
+    fetching: bool,
+) {
     ui.horizontal(|ui| {
-        ui.add(egui::TextEdit::singleline(model).desired_width(220.0).hint_text(tr("(mặc định)", "(default)")));
+        ui.add(
+            egui::TextEdit::singleline(model)
+                .desired_width(220.0)
+                .hint_text(tr("(mặc định)", "(default)")),
+        );
         if !list.is_empty() {
-            egui::ComboBox::from_id_salt(id).selected_text("▾").width(30.0).show_ui(ui, |ui| {
-                for m in list {
-                    if ui.selectable_label(model == m, m).clicked() {
-                        *model = m.clone();
+            egui::ComboBox::from_id_salt(id)
+                .selected_text("▾")
+                .width(30.0)
+                .show_ui(ui, |ui| {
+                    for m in list {
+                        if ui.selectable_label(model == m, m).clicked() {
+                            *model = m.clone();
+                        }
                     }
-                }
-            });
+                });
         }
         if fetching {
             ui.add(egui::Spinner::new());
-        } else if ui.small_button(tr("↻ Danh sách", "↻ List")).on_hover_text(tr("Lấy danh sách mô hình từ máy chủ", "Fetch the model list from the server")).clicked() {
+        } else if ui
+            .small_button(tr("↻ Danh sách", "↻ List"))
+            .on_hover_text(tr(
+                "Lấy danh sách mô hình từ máy chủ",
+                "Fetch the model list from the server",
+            ))
+            .clicked()
+        {
             *fetch = true;
         }
     });
 }
 
-fn local_section(ui: &mut egui::Ui, a: &mut AiUi, c: &mut AiConfig, start: &mut Option<PackRequest>, cancel: &mut bool, remove: &mut bool) {
+fn local_section(
+    ui: &mut egui::Ui,
+    a: &mut AiUi,
+    c: &mut AiConfig,
+    start: &mut Option<PackRequest>,
+    cancel: &mut bool,
+    remove: &mut bool,
+) {
     ui.label(tr(
         "Chạy AI ngay trên máy, không cần Internet, tài liệu không rời khỏi máy. Dùng llama-server (llama.cpp) với mô hình Qwen3.5-2B (~1,3 GB), chạy được trên máy văn phòng RAM 8 GB; có card đồ hoạ thì nhanh hơn.",
         "Runs AI on this computer, no Internet needed, documents never leave the machine. Uses llama-server (llama.cpp) with the Qwen3.5-2B model (~1.3 GB); runs on an 8 GB office PC, faster with a graphics card.",
@@ -810,35 +1033,81 @@ fn local_section(ui: &mut egui::Ui, a: &mut AiUi, c: &mut AiConfig, start: &mut 
     let server = local::server_exe();
     let model = local::model_path(c);
     let mmproj = local::mmproj_path(c);
-    let ok = |b: bool| if b { RichText::new("✔").color(GREEN) } else { RichText::new("✖").color(RED) };
-    egui::Grid::new("local_grid").num_columns(2).spacing([8.0, 4.0]).show(ui, |ui| {
-        ui.label(ok(server.is_some()));
-        ui.label(match &server {
-            Some(p) => {
-                let v = p.ancestors().find_map(|d| std::fs::read_to_string(d.join("VERSION.txt")).ok()).unwrap_or_default();
-                format!("llama-server {}", v.trim().trim_start_matches("llama-").split("-bin").next().unwrap_or(""))
-            }
-            None => tr("Chưa có llama-server", "llama-server missing").into(),
+    let ok = |b: bool| {
+        if b {
+            RichText::new("✔").color(GREEN)
+        } else {
+            RichText::new("✖").color(RED)
+        }
+    };
+    egui::Grid::new("local_grid")
+        .num_columns(2)
+        .spacing([8.0, 4.0])
+        .show(ui, |ui| {
+            ui.label(ok(server.is_some()));
+            ui.label(match &server {
+                Some(p) => {
+                    let v = p
+                        .ancestors()
+                        .find_map(|d| std::fs::read_to_string(d.join("VERSION.txt")).ok())
+                        .unwrap_or_default();
+                    format!(
+                        "llama-server {}",
+                        v.trim()
+                            .trim_start_matches("llama-")
+                            .split("-bin")
+                            .next()
+                            .unwrap_or("")
+                    )
+                }
+                None => tr("Chưa có llama-server", "llama-server missing").into(),
+            });
+            ui.end_row();
+            ui.label(ok(model.is_some()));
+            ui.label(match &model {
+                Some(p) => format!(
+                    "{} ({})",
+                    p.file_name()
+                        .map(|f| f.to_string_lossy().to_string())
+                        .unwrap_or_default(),
+                    gb(local::file_size(p))
+                ),
+                None => tr("Chưa có mô hình", "No model").into(),
+            });
+            ui.end_row();
+            ui.label(if mmproj.is_some() {
+                RichText::new("✔").color(GREEN)
+            } else {
+                RichText::new("–").weak()
+            });
+            ui.label(match &mmproj {
+                Some(p) => format!(
+                    "{} – {}",
+                    tr("Đọc được ảnh trang scan", "Can read scanned page images"),
+                    p.file_name()
+                        .map(|f| f.to_string_lossy().to_string())
+                        .unwrap_or_default()
+                ),
+                None => tr(
+                    "Chưa có phần đọc ảnh (tuỳ chọn)",
+                    "No image reader (optional)",
+                )
+                .into(),
+            });
+            ui.end_row();
         });
-        ui.end_row();
-        ui.label(ok(model.is_some()));
-        ui.label(match &model {
-            Some(p) => format!("{} ({})", p.file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_default(), gb(local::file_size(p))),
-            None => tr("Chưa có mô hình", "No model").into(),
-        });
-        ui.end_row();
-        ui.label(if mmproj.is_some() { RichText::new("✔").color(GREEN) } else { RichText::new("–").weak() });
-        ui.label(match &mmproj {
-            Some(p) => format!("{} – {}", tr("Đọc được ảnh trang scan", "Can read scanned page images"), p.file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_default()),
-            None => tr("Chưa có phần đọc ảnh (tuỳ chọn)", "No image reader (optional)").into(),
-        });
-        ui.end_row();
-    });
     if let Some(s) = local::status_line() {
         ui.label(RichText::new(s).small().color(GREEN));
     }
     if local::gpu_failed() && c.use_gpu {
-        ui.label(RichText::new(tr("Card đồ hoạ không chạy được AI, đang dùng CPU.", "The graphics card could not run the AI; using the CPU.")).small().color(ORANGE));
+        ui.label(
+            RichText::new(tr(
+                "Card đồ hoạ không chạy được AI, đang dùng CPU.",
+                "The graphics card could not run the AI; using the CPU.",
+            ))
+            .small()
+            .color(ORANGE),
+        );
     }
     ui.add_space(4.0);
     match &a.dl {
@@ -846,8 +1115,16 @@ fn local_section(ui: &mut egui::Ui, a: &mut AiUi, c: &mut AiConfig, start: &mut 
             let stage = p.stage();
             let done = p.done.load(Ordering::Relaxed);
             let total = p.total.load(Ordering::Relaxed);
-            let text = if total > 0 { format!("{stage}: {} / {}", gb(done), gb(total)) } else { stage };
-            ui.add(egui::ProgressBar::new(p.fraction().unwrap_or(0.0)).text(text).animate(true));
+            let text = if total > 0 {
+                format!("{stage}: {} / {}", gb(done), gb(total))
+            } else {
+                stage
+            };
+            ui.add(
+                egui::ProgressBar::new(p.fraction().unwrap_or(0.0))
+                    .text(text)
+                    .animate(true),
+            );
             if ui.button(tr("■ Huỷ tải", "■ Cancel")).clicked() {
                 *cancel = true;
             }
@@ -863,22 +1140,53 @@ fn local_section(ui: &mut egui::Ui, a: &mut AiUi, c: &mut AiConfig, start: &mut 
                     .on_hover_text(tr("Cho AI ngoại tuyến đọc thẳng ảnh trang scan (hỏi đáp trang scan chưa OCR, soát chữ OCR theo ảnh). Cần thêm RAM.", "Lets offline AI read scanned page images directly. Needs more RAM."));
             });
             ui.horizontal(|ui| {
-                if ui.button(tr("🔄 Cập nhật llama-server", "🔄 Update llama-server")).on_hover_text(tr("Tải bản llama-server mới nhất", "Download the latest llama-server")).clicked() {
-                    *start = Some(PackRequest { server: true, model: false, vision: false, gpu: c.use_gpu });
+                if ui
+                    .button(tr("🔄 Cập nhật llama-server", "🔄 Update llama-server"))
+                    .on_hover_text(tr(
+                        "Tải bản llama-server mới nhất",
+                        "Download the latest llama-server",
+                    ))
+                    .clicked()
+                {
+                    *start = Some(PackRequest {
+                        server: true,
+                        model: false,
+                        vision: false,
+                        gpu: c.use_gpu,
+                    });
                 }
-                if ui.button(tr("📂 Dùng file .gguf khác...", "📂 Use another .gguf file...")).clicked()
-                    && let Some(p) = rfd::FileDialog::new().add_filter("GGUF", &["gguf"]).pick_file() {
-                        c.local_model = p.to_string_lossy().to_string();
-                    }
-                if !c.local_model.is_empty() && ui.small_button(tr("↺ Mô hình mặc định", "↺ Default model")).clicked() {
+                if ui
+                    .button(tr(
+                        "📂 Dùng file .gguf khác...",
+                        "📂 Use another .gguf file...",
+                    ))
+                    .clicked()
+                    && let Some(p) = rfd::FileDialog::new()
+                        .add_filter("GGUF", &["gguf"])
+                        .pick_file()
+                {
+                    c.local_model = p.to_string_lossy().to_string();
+                }
+                if !c.local_model.is_empty()
+                    && ui
+                        .small_button(tr("↺ Mô hình mặc định", "↺ Default model"))
+                        .clicked()
+                {
                     c.local_model.clear();
                 }
-                if ui.small_button(tr("📁 Mở thư mục", "📁 Open folder")).clicked() {
+                if ui
+                    .small_button(tr("📁 Mở thư mục", "📁 Open folder"))
+                    .clicked()
+                {
                     let d = local::ai_dir();
                     let _ = std::fs::create_dir_all(&d);
                     let _ = open_folder(&d);
                 }
-                if (server.is_some() || model.is_some()) && ui.small_button(RichText::new(tr("🗑 Xoá gói", "🗑 Remove")).color(RED)).clicked() {
+                if (server.is_some() || model.is_some())
+                    && ui
+                        .small_button(RichText::new(tr("🗑 Xoá gói", "🗑 Remove")).color(RED))
+                        .clicked()
+                {
                     *remove = true;
                 }
             });

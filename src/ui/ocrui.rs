@@ -1,13 +1,13 @@
 //! Hộp thoại Nhận dạng chữ (OCR): chọn bộ OCR, ngôn ngữ, trang; chạy nền từng trang và ghi lớp chữ.
 
-use super::i18n::tr;
 use super::App;
+use super::i18n::tr;
 use eframe::egui::{self, Color32};
 use image::RgbaImage;
 use pdfedit::ocr::{self, OcrEngine, OcrResult};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Receiver, Sender, channel};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Scope {
@@ -51,7 +51,17 @@ pub struct OcrUi {
 
 impl Default for OcrUi {
     fn default() -> Self {
-        OcrUi { open: false, engines: None, engine: 0, lang: String::new(), scope: Scope::Current, range: String::new(), replace: true, ai_fix: false, job: None }
+        OcrUi {
+            open: false,
+            engines: None,
+            engine: 0,
+            lang: String::new(),
+            scope: Scope::Current,
+            range: String::new(),
+            replace: true,
+            ai_fix: false,
+            job: None,
+        }
     }
 }
 
@@ -70,7 +80,10 @@ fn parse_range(s: &str, n: usize) -> Vec<usize> {
             continue;
         }
         let (a, b) = match part.split_once('-') {
-            Some((a, b)) => (a.trim().parse::<usize>().ok(), b.trim().parse::<usize>().ok()),
+            Some((a, b)) => (
+                a.trim().parse::<usize>().ok(),
+                b.trim().parse::<usize>().ok(),
+            ),
             None => (part.parse().ok(), part.parse().ok()),
         };
         if let (Some(a), Some(b)) = (a, b) {
@@ -222,10 +235,9 @@ impl App {
         if open_ai {
             self.ai.settings_open = true;
         }
-        if cancel
-            && let Some(j) = &self.ocr.job {
-                j.cancel.store(true, Ordering::Relaxed);
-            }
+        if cancel && let Some(j) = &self.ocr.job {
+            j.cancel.store(true, Ordering::Relaxed);
+        }
         if start {
             let pages = match self.ocr.scope {
                 Scope::Current => vec![cur_page],
@@ -242,15 +254,26 @@ impl App {
     }
 
     fn start_ocr(&mut self, pages: Vec<usize>) {
-        let Some(engine) = self.ocr.engines.as_ref().and_then(|e| e.get(self.ocr.engine).or(e.first())).cloned() else { return };
-        let Some((_, doc)) = cur_ref!(self) else { return };
+        let Some(engine) = self
+            .ocr
+            .engines
+            .as_ref()
+            .and_then(|e| e.get(self.ocr.engine).or(e.first()))
+            .cloned()
+        else {
+            return;
+        };
+        let Some((_, doc)) = cur_ref!(self) else {
+            return;
+        };
         let doc_id = doc.id;
         let lang = self.ocr.lang.clone();
         let (tx, wrx) = channel::<(usize, RgbaImage)>();
         let (wtx, rx) = channel::<(usize, anyhow::Result<OcrResult>, AiNote)>();
         let cancel = Arc::new(AtomicBool::new(false));
         let c2 = cancel.clone();
-        let ai_cfg = (self.ocr.ai_fix && self.settings.ai.enabled()).then(|| self.settings.ai.clone());
+        let ai_cfg =
+            (self.ocr.ai_fix && self.settings.ai.enabled()).then(|| self.settings.ai.clone());
         let use_ai = ai_cfg.is_some();
         std::thread::spawn(move || {
             let mut ep: Option<pdfedit::ai::Endpoint> = None;
@@ -262,42 +285,74 @@ impl App {
                 let mut r = ocr::recognize(&engine, &img, &lang);
                 let mut note: AiNote = (0, None);
                 if let (Some(cfg), Ok(res)) = (&ai_cfg, r.as_mut())
-                    && !res.lines.is_empty() {
-                        if let Some(e) = &ai_dead {
-                            note.1 = Some(e.clone());
-                        } else {
-                            let vision = cfg.vision();
-                            if ep.is_none() {
-                                match cfg.endpoint(vision) {
-                                    Ok(e) => ep = Some(e),
-                                    Err(e) => {
-                                        ai_dead = Some(format!("{e:#}"));
-                                        note.1 = ai_dead.clone();
-                                    }
-                                }
-                            }
-                            if let Some(e) = &ep {
-                                let part = if e.vision { pdfedit::ai::encode_image(&img, if cfg.provider == pdfedit::ai::Provider::Local { 1280 } else { 2000 }).ok() } else { None };
-                                let c3 = c2.clone();
-                                match pdfedit::ai::tasks::fix_ocr(e, res, part.as_ref(), &move || c3.load(Ordering::Relaxed)) {
-                                    Ok(n) => note.0 = n,
-                                    Err(err) => note.1 = Some(format!("{err:#}")),
+                    && !res.lines.is_empty()
+                {
+                    if let Some(e) = &ai_dead {
+                        note.1 = Some(e.clone());
+                    } else {
+                        let vision = cfg.vision();
+                        if ep.is_none() {
+                            match cfg.endpoint(vision) {
+                                Ok(e) => ep = Some(e),
+                                Err(e) => {
+                                    ai_dead = Some(format!("{e:#}"));
+                                    note.1 = ai_dead.clone();
                                 }
                             }
                         }
+                        if let Some(e) = &ep {
+                            let part = if e.vision {
+                                pdfedit::ai::encode_image(
+                                    &img,
+                                    if cfg.provider == pdfedit::ai::Provider::Local {
+                                        1280
+                                    } else {
+                                        2000
+                                    },
+                                )
+                                .ok()
+                            } else {
+                                None
+                            };
+                            let c3 = c2.clone();
+                            match pdfedit::ai::tasks::fix_ocr(e, res, part.as_ref(), &move || {
+                                c3.load(Ordering::Relaxed)
+                            }) {
+                                Ok(n) => note.0 = n,
+                                Err(err) => note.1 = Some(format!("{err:#}")),
+                            }
+                        }
                     }
+                }
                 if wtx.send((page, r, note)).is_err() {
                     break;
                 }
             }
         });
-        self.ocr.job = Some(OcrJob { doc_id, pages, next: 0, inflight: 0, done: 0, lines: 0, tx: Some(tx), rx, cancel, errors: vec![], replace: self.ocr.replace, ai: use_ai, ai_fixed: 0, ai_errors: vec![] });
+        self.ocr.job = Some(OcrJob {
+            doc_id,
+            pages,
+            next: 0,
+            inflight: 0,
+            done: 0,
+            lines: 0,
+            tx: Some(tx),
+            rx,
+            cancel,
+            errors: vec![],
+            replace: self.ocr.replace,
+            ai: use_ai,
+            ai_fixed: 0,
+            ai_errors: vec![],
+        });
         self.status = tr("Đang nhận dạng chữ…", "Recognising text…").into();
     }
 
     /// Mỗi khung hình: gửi ảnh trang tiếp theo cho luồng OCR, ghi kết quả đã xong vào tài liệu.
     fn drive_ocr(&mut self, ctx: &egui::Context) {
-        let Some(job) = self.ocr.job.as_mut() else { return };
+        let Some(job) = self.ocr.job.as_mut() else {
+            return;
+        };
         let Some(doc) = self.docs.iter_mut().find(|d| d.id == job.doc_id) else {
             self.ocr.job = None;
             return;
@@ -319,7 +374,8 @@ impl App {
                     }
                 }
                 Err(e) => {
-                    job.errors.push(format!("{} {}: {e}", tr("trang", "page"), page + 1));
+                    job.errors
+                        .push(format!("{} {}: {e}", tr("trang", "page"), page + 1));
                     job.done += 1;
                 }
             }
@@ -331,7 +387,13 @@ impl App {
                 Err(std::sync::mpsc::TryRecvError::Disconnected) => {
                     // luồng OCR đã chết (panic hoặc thoát sớm): kết thúc việc, không để thanh tiến trình treo
                     if !cancelled && job.done < job.pages.len() {
-                        job.errors.push(tr("Luồng nhận dạng dừng đột ngột (xem crash.log)", "Recognition thread stopped unexpectedly (see crash.log)").into());
+                        job.errors.push(
+                            tr(
+                                "Luồng nhận dạng dừng đột ngột (xem crash.log)",
+                                "Recognition thread stopped unexpectedly (see crash.log)",
+                            )
+                            .into(),
+                        );
                         job.done = job.pages.len();
                     }
                     job.inflight = 0;
@@ -345,17 +407,22 @@ impl App {
             }
             job.ai_fixed += note.0;
             if let Some(e) = note.1
-                && !job.ai_errors.contains(&e) {
-                    job.ai_errors.push(e);
-                }
+                && !job.ai_errors.contains(&e)
+            {
+                job.ai_errors.push(e);
+            }
             match r.and_then(|res| doc.ed.apply_ocr(page, &res, job.replace)) {
                 Ok(n) => job.lines += n,
-                Err(e) => job.errors.push(format!("{} {}: {e}", tr("trang", "page"), page + 1)),
+                Err(e) => job
+                    .errors
+                    .push(format!("{} {}: {e}", tr("trang", "page"), page + 1)),
             }
         }
         let finished = job.done >= job.pages.len() || (cancelled && job.inflight == 0);
         if finished {
-            let Some(job) = self.ocr.job.take() else { return };
+            let Some(job) = self.ocr.job.take() else {
+                return;
+            };
             for p in &mut self.panes {
                 for t in &mut p.tabs {
                     if t.doc == job.doc_id {
@@ -367,14 +434,27 @@ impl App {
             self.status = if cancelled {
                 tr("Đã dừng nhận dạng chữ.", "Text recognition stopped.").into()
             } else if !job.errors.is_empty() {
-                format!("{}: {}", tr("Nhận dạng chữ có lỗi", "Text recognition errors"), job.errors.join("; "))
+                format!(
+                    "{}: {}",
+                    tr("Nhận dạng chữ có lỗi", "Text recognition errors"),
+                    job.errors.join("; ")
+                )
             } else {
                 let ai = if !job.ai {
                     String::new()
                 } else if !job.ai_errors.is_empty() {
-                    format!(" {} {}", tr("AI không sửa được:", "AI correction failed:"), job.ai_errors.join("; "))
+                    format!(
+                        " {} {}",
+                        tr("AI không sửa được:", "AI correction failed:"),
+                        job.ai_errors.join("; ")
+                    )
                 } else {
-                    format!(" {} {} {}.", tr("AI đã sửa", "AI corrected"), job.ai_fixed, tr("dòng", "lines"))
+                    format!(
+                        " {} {} {}.",
+                        tr("AI đã sửa", "AI corrected"),
+                        job.ai_fixed,
+                        tr("dòng", "lines")
+                    )
                 };
                 format!(
                     "{} {} {}, {} {}.{ai} {}",
@@ -383,7 +463,10 @@ impl App {
                     tr("trang", "pages"),
                     job.lines,
                     tr("dòng chữ", "text lines"),
-                    tr("Dùng công cụ Sửa chữ (T) để sửa chữ trên ảnh.", "Use the Edit Text tool (T) to edit the text on the image.")
+                    tr(
+                        "Dùng công cụ Sửa chữ (T) để sửa chữ trên ảnh.",
+                        "Use the Edit Text tool (T) to edit the text on the image."
+                    )
                 )
             };
             if !cancelled && job.errors.is_empty() {

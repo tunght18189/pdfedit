@@ -7,12 +7,23 @@ fn main() -> anyhow::Result<()> {
     let mut ed = Editor::open(p, std::path::Path::new(&src))?;
     ed.render(0, 1240)?.save(out.join("pa_before.png"))?;
     for p in ed.paragraphs_cached(0) {
-        println!("para {} dòng, {:?} justify={} indent={:.1} leading={:.1}: {:.60}", p.lines.len(), p.align, p.justify, p.indent, p.leading, p.text);
+        println!(
+            "para {} dòng, {:?} justify={} indent={:.1} leading={:.1}: {:.60}",
+            p.lines.len(),
+            p.align,
+            p.justify,
+            p.indent,
+            p.leading,
+            p.text
+        );
     }
     let opt = TextOptions::default();
     // 1: đoạn căn trái, viết dài hơn -> dòng mới đẩy xuống nhưng không đè đoạn dưới (co chữ)
     let p1 = ed.paragraph_at(0, 100.0, 706.0).unwrap();
-    let t1 = format!("{} Ngoài ra, các nhóm cần cập nhật kế hoạch tuần trên hệ thống trước chín giờ sáng thứ Hai và báo cho trưởng phòng nếu có thay đổi.", p1.text);
+    let t1 = format!(
+        "{} Ngoài ra, các nhóm cần cập nhật kế hoạch tuần trên hệ thống trước chín giờ sáng thứ Hai và báo cho trưởng phòng nếu có thay đổi.",
+        p1.text
+    );
     println!("[1] {:?}", ed.replace_paragraph(&p1, &t1, opt)?);
     // 2: đoạn căn đều, ngắn lại
     let p2 = ed.paragraph_at(0, 100.0, 651.0).unwrap();

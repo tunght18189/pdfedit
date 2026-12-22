@@ -9,7 +9,7 @@
 use super::Editor;
 use crate::fontmatch::{self, FontQuery};
 use crate::geom::{Affine, R};
-use anyhow::{anyhow, Result};
+use anyhow::{Result, anyhow};
 use pdfium_render::prelude::*;
 use pdfium_render::raw::*;
 use serde::{Deserialize, Serialize};
@@ -49,11 +49,17 @@ impl AnnotKind {
     ];
     /// tô sáng / gạch chân / gạch ngang: chọn theo dòng chữ
     pub fn is_markup(&self) -> bool {
-        matches!(self, AnnotKind::Highlight | AnnotKind::Underline | AnnotKind::StrikeOut)
+        matches!(
+            self,
+            AnnotKind::Highlight | AnnotKind::Underline | AnnotKind::StrikeOut
+        )
     }
     /// hình có vùng tô bên trong
     pub fn can_fill(&self) -> bool {
-        matches!(self, AnnotKind::Rect | AnnotKind::Ellipse | AnnotKind::Polygon | AnnotKind::TextBox)
+        matches!(
+            self,
+            AnnotKind::Rect | AnnotKind::Ellipse | AnnotKind::Polygon | AnnotKind::TextBox
+        )
     }
     pub fn has_text(&self) -> bool {
         matches!(self, AnnotKind::Note | AnnotKind::TextBox)
@@ -155,7 +161,11 @@ impl Default for AnnotSpec {
 
 impl AnnotSpec {
     pub fn new(kind: AnnotKind, style: AnnotStyle) -> Self {
-        Self { kind, style, ..Default::default() }
+        Self {
+            kind,
+            style,
+            ..Default::default()
+        }
     }
 
     /// Mọi điểm hình học (để tính khung, biến đổi).
@@ -176,7 +186,12 @@ impl AnnotSpec {
     pub fn bounds(&self) -> R {
         if self.kind == AnnotKind::Note {
             let p = self.pts.first().copied().unwrap_or([0.0, 0.0]);
-            return R { x0: p[0], y0: p[1] - NOTE_SIZE, x1: p[0] + NOTE_SIZE, y1: p[1] };
+            return R {
+                x0: p[0],
+                y0: p[1] - NOTE_SIZE,
+                x1: p[0] + NOTE_SIZE,
+                y1: p[1],
+            };
         }
         R::from_points(&self.all_points())
     }
@@ -229,7 +244,10 @@ pub struct AnnotInfo {
 impl AnnotInfo {
     /// có thể chọn, kéo, xoá trong PdfEdit (bỏ qua liên kết, ô form, popup)
     pub fn editable(&self) -> bool {
-        !matches!(self.subtype.as_str(), "Link" | "Widget" | "Popup" | "XFAWidget")
+        !matches!(
+            self.subtype.as_str(),
+            "Link" | "Widget" | "Popup" | "XFAWidget"
+        )
     }
 }
 
@@ -271,21 +289,39 @@ pub fn pdf_now() -> String {
     let off = now.offset().local_minus_utc();
     let sign = if off < 0 { '-' } else { '+' };
     let off = off.abs();
-    format!("{}{}{:02}'{:02}'", now.format("D:%Y%m%d%H%M%S"), sign, off / 3600, off % 3600 / 60)
+    format!(
+        "{}{}{:02}'{:02}'",
+        now.format("D:%Y%m%d%H%M%S"),
+        sign,
+        off / 3600,
+        off % 3600 / 60
+    )
 }
 
 /// "D:20261217..." -> "17/12/2026 02:58"
 pub fn pretty_date(s: &str) -> String {
     let s = s.trim_start_matches("D:");
     if s.len() >= 12 && s[..12].chars().all(|c| c.is_ascii_digit()) {
-        format!("{}/{}/{} {}:{}", &s[6..8], &s[4..6], &s[0..4], &s[8..10], &s[10..12])
+        format!(
+            "{}/{}/{} {}:{}",
+            &s[6..8],
+            &s[4..6],
+            &s[0..4],
+            &s[8..10],
+            &s[10..12]
+        )
     } else {
         s.to_string()
     }
 }
 
 fn rgb(c: [u8; 3]) -> String {
-    format!("{:.3} {:.3} {:.3}", c[0] as f32 / 255.0, c[1] as f32 / 255.0, c[2] as f32 / 255.0)
+    format!(
+        "{:.3} {:.3} {:.3}",
+        c[0] as f32 / 255.0,
+        c[1] as f32 / 255.0,
+        c[2] as f32 / 255.0
+    )
 }
 
 fn f(v: f32) -> String {
@@ -316,16 +352,59 @@ fn shape_ap(spec: &AnnotSpec) -> (String, R) {
     let pt = |p: &[f32; 2]| format!("{} {}", f(p[0]), f(p[1]));
     match spec.kind {
         AnnotKind::Rect => {
-            s.push_str(&format!("{} {} {} {} re {paint}\n", f(b.x0), f(b.y0), f(b.w()), f(b.h())));
+            s.push_str(&format!(
+                "{} {} {} {} re {paint}\n",
+                f(b.x0),
+                f(b.y0),
+                f(b.w()),
+                f(b.h())
+            ));
         }
         AnnotKind::Ellipse => {
-            let (cx, cy, rx, ry) = ((b.x0 + b.x1) / 2.0, (b.y0 + b.y1) / 2.0, b.w() / 2.0, b.h() / 2.0);
+            let (cx, cy, rx, ry) = (
+                (b.x0 + b.x1) / 2.0,
+                (b.y0 + b.y1) / 2.0,
+                b.w() / 2.0,
+                b.h() / 2.0,
+            );
             let k = 0.5523;
             s.push_str(&format!("{} {} m\n", f(cx + rx), f(cy)));
-            s.push_str(&format!("{} {} {} {} {} {} c\n", f(cx + rx), f(cy + ry * k), f(cx + rx * k), f(cy + ry), f(cx), f(cy + ry)));
-            s.push_str(&format!("{} {} {} {} {} {} c\n", f(cx - rx * k), f(cy + ry), f(cx - rx), f(cy + ry * k), f(cx - rx), f(cy)));
-            s.push_str(&format!("{} {} {} {} {} {} c\n", f(cx - rx), f(cy - ry * k), f(cx - rx * k), f(cy - ry), f(cx), f(cy - ry)));
-            s.push_str(&format!("{} {} {} {} {} {} c\n", f(cx + rx * k), f(cy - ry), f(cx + rx), f(cy - ry * k), f(cx + rx), f(cy)));
+            s.push_str(&format!(
+                "{} {} {} {} {} {} c\n",
+                f(cx + rx),
+                f(cy + ry * k),
+                f(cx + rx * k),
+                f(cy + ry),
+                f(cx),
+                f(cy + ry)
+            ));
+            s.push_str(&format!(
+                "{} {} {} {} {} {} c\n",
+                f(cx - rx * k),
+                f(cy + ry),
+                f(cx - rx),
+                f(cy + ry * k),
+                f(cx - rx),
+                f(cy)
+            ));
+            s.push_str(&format!(
+                "{} {} {} {} {} {} c\n",
+                f(cx - rx),
+                f(cy - ry * k),
+                f(cx - rx * k),
+                f(cy - ry),
+                f(cx),
+                f(cy - ry)
+            ));
+            s.push_str(&format!(
+                "{} {} {} {} {} {} c\n",
+                f(cx + rx * k),
+                f(cy - ry),
+                f(cx + rx),
+                f(cy - ry * k),
+                f(cx + rx),
+                f(cy)
+            ));
             s.push_str(&format!("h {paint}\n"));
         }
         AnnotKind::Line | AnnotKind::Arrow => {
@@ -341,7 +420,13 @@ fn shape_ap(spec: &AnnotSpec) -> (String, R) {
                     let base = [z[0] - ux * hl, z[1] - uy * hl];
                     let l = [base[0] - uy * hw, base[1] + ux * hw];
                     let r = [base[0] + uy * hw, base[1] - ux * hw];
-                    head = format!("[] 0 d {} rg {} m {} l {} l h f\n", rgb(st.stroke), pt(&z), pt(&l), pt(&r));
+                    head = format!(
+                        "[] 0 d {} rg {} m {} l {} l h f\n",
+                        rgb(st.stroke),
+                        pt(&z),
+                        pt(&l),
+                        pt(&r)
+                    );
                     z = [z[0] - ux * hl * 0.8, z[1] - uy * hl * 0.8];
                     extra = extra.max(hw + 1.0);
                 }
@@ -373,8 +458,17 @@ fn shape_ap(spec: &AnnotSpec) -> (String, R) {
                     let mut prev = *p0;
                     for (i, p) in rest.iter().enumerate() {
                         if i + 1 < rest.len() {
-                            let mid = [(p[0] + rest[i + 1][0]) / 2.0, (p[1] + rest[i + 1][1]) / 2.0];
-                            s.push_str(&format!("{} {} {} {} {} {} c\n", f(p[0]), f(p[1]), f(p[0]), f(p[1]), f(mid[0]), f(mid[1])));
+                            let mid =
+                                [(p[0] + rest[i + 1][0]) / 2.0, (p[1] + rest[i + 1][1]) / 2.0];
+                            s.push_str(&format!(
+                                "{} {} {} {} {} {} c\n",
+                                f(p[0]),
+                                f(p[1]),
+                                f(p[0]),
+                                f(p[1]),
+                                f(mid[0]),
+                                f(mid[1])
+                            ));
                             prev = mid;
                         } else {
                             s.push_str(&format!("{} l\n", pt(p)));
@@ -388,13 +482,22 @@ fn shape_ap(spec: &AnnotSpec) -> (String, R) {
         }
         _ => {}
     }
-    let r = R { x0: b.x0 - extra, y0: b.y0 - extra, x1: b.x1 + extra, y1: b.y1 + extra };
+    let r = R {
+        x0: b.x0 - extra,
+        y0: b.y0 - extra,
+        x1: b.x1 + extra,
+        y1: b.y1 + extra,
+    };
     (s, r)
 }
 
 impl Editor {
     /// Chạy `f` với trang PDFium thô (con trỏ FPDF_PAGE), đóng trang sau đó.
-    fn with_raw_page<T>(&self, page: usize, f: impl FnOnce(&dyn PdfiumLibraryBindings, FPDF_PAGE) -> T) -> Result<T> {
+    fn with_raw_page<T>(
+        &self,
+        page: usize,
+        f: impl FnOnce(&dyn PdfiumLibraryBindings, FPDF_PAGE) -> T,
+    ) -> Result<T> {
         let b = self.doc.raw_bindings();
         unsafe {
             let pg = b.FPDF_LoadPage(self.doc.raw_handle(), page as i32);
@@ -418,15 +521,36 @@ impl Editor {
                     continue;
                 }
                 let subtype = subtype_name(b.FPDFAnnot_GetSubtype(a)).to_string();
-                let mut rf = FS_RECTF { left: 0.0, bottom: 0.0, right: 0.0, top: 0.0 };
+                let mut rf = FS_RECTF {
+                    left: 0.0,
+                    bottom: 0.0,
+                    right: 0.0,
+                    top: 0.0,
+                };
                 b.FPDFAnnot_GetRect(a, &mut rf);
-                let rect = R { x0: rf.left.min(rf.right), y0: rf.bottom.min(rf.top), x1: rf.left.max(rf.right), y1: rf.bottom.max(rf.top) };
-                let spec = get_string(b, a, SPEC_KEY).and_then(|s| serde_json::from_str::<AnnotSpec>(&s).ok());
+                let rect = R {
+                    x0: rf.left.min(rf.right),
+                    y0: rf.bottom.min(rf.top),
+                    x1: rf.left.max(rf.right),
+                    y1: rf.bottom.max(rf.top),
+                };
+                let spec = get_string(b, a, SPEC_KEY)
+                    .and_then(|s| serde_json::from_str::<AnnotSpec>(&s).ok());
                 let contents = get_string(b, a, "Contents").unwrap_or_default();
                 let author = get_string(b, a, "T").unwrap_or_default();
-                let date = get_string(b, a, "M").or_else(|| get_string(b, a, "CreationDate")).unwrap_or_default();
+                let date = get_string(b, a, "M")
+                    .or_else(|| get_string(b, a, "CreationDate"))
+                    .unwrap_or_default();
                 b.FPDFPage_CloseAnnot(a);
-                v.push(AnnotInfo { index: i as usize, subtype, rect, contents, author, date, spec });
+                v.push(AnnotInfo {
+                    index: i as usize,
+                    subtype,
+                    rect,
+                    contents,
+                    author,
+                    date,
+                    spec,
+                });
             }
             v
         })
@@ -436,18 +560,24 @@ impl Editor {
     pub fn annots_cached(&self, page: usize) -> Vec<AnnotInfo> {
         let ver = self.page_versions.get(page).copied().unwrap_or(0);
         if let Some((v, a)) = self.annots_cache.borrow().get(&page)
-            && *v == ver {
-                return a.clone();
-            }
+            && *v == ver
+        {
+            return a.clone();
+        }
         let a = self.annots(page).unwrap_or_default();
-        self.annots_cache.borrow_mut().insert(page, (ver, a.clone()));
+        self.annots_cache
+            .borrow_mut()
+            .insert(page, (ver, a.clone()));
         a
     }
 
     /// Annotation trên cùng tại điểm (toạ độ trang), sai số `tol` pt.
     pub fn annot_at(&self, page: usize, x: f32, y: f32, tol: f32) -> Option<AnnotInfo> {
         let list = self.annots_cached(page);
-        list.into_iter().rev().filter(|a| a.editable()).find(|a| hit_annot(a, x, y, tol))
+        list.into_iter()
+            .rev()
+            .filter(|a| a.editable())
+            .find(|a| hit_annot(a, x, y, tol))
     }
 
     /// Thêm chú thích. Trả về chỉ số annotation mới.
@@ -480,7 +610,11 @@ impl Editor {
     /// Di chuyển / đổi kích thước theo biến đổi `m` (toạ độ trang). Chú thích của PdfEdit được vẽ lại;
     /// annotation khác chỉ đổi khung (hình hiển thị co giãn theo).
     pub fn transform_annot(&mut self, page: usize, index: usize, m: &Affine) -> Result<usize> {
-        let info = self.annots(page)?.into_iter().find(|a| a.index == index).ok_or_else(|| anyhow!("Không tìm thấy chú thích"))?;
+        let info = self
+            .annots(page)?
+            .into_iter()
+            .find(|a| a.index == index)
+            .ok_or_else(|| anyhow!("Không tìm thấy chú thích"))?;
         if let Some(mut spec) = info.spec {
             spec.transform(m);
             return self.update_annot(page, index, &spec);
@@ -492,7 +626,15 @@ impl Editor {
             if a.is_null() {
                 return false;
             }
-            let ok = b.FPDFAnnot_SetRect(a, &FS_RECTF { left: nr.x0, bottom: nr.y0, right: nr.x1, top: nr.y1 }) != 0;
+            let ok = b.FPDFAnnot_SetRect(
+                a,
+                &FS_RECTF {
+                    left: nr.x0,
+                    bottom: nr.y0,
+                    right: nr.x1,
+                    top: nr.y1,
+                },
+            ) != 0;
             b.FPDFPage_CloseAnnot(a);
             ok
         });
@@ -512,7 +654,11 @@ impl Editor {
 
     /// Đổi nội dung chữ (ghi chú, hộp chữ, hoặc phần "Contents" của annotation bất kỳ).
     pub fn set_annot_text(&mut self, page: usize, index: usize, text: &str) -> Result<usize> {
-        let info = self.annots(page)?.into_iter().find(|a| a.index == index).ok_or_else(|| anyhow!("Không tìm thấy chú thích"))?;
+        let info = self
+            .annots(page)?
+            .into_iter()
+            .find(|a| a.index == index)
+            .ok_or_else(|| anyhow!("Không tìm thấy chú thích"))?;
         if let Some(mut spec) = info.spec {
             spec.text = text.to_string();
             if spec.kind == AnnotKind::TextBox {
@@ -555,21 +701,37 @@ impl Editor {
     }
 
     fn remove_annot_raw(&mut self, page: usize, index: usize) -> Result<()> {
-        let ok = self.with_raw_page(page, |b, pg| unsafe { b.FPDFPage_RemoveAnnot(pg, index as i32) != 0 })?;
-        if ok { Ok(()) } else { Err(anyhow!("Không xoá được chú thích")) }
+        let ok = self.with_raw_page(page, |b, pg| unsafe {
+            b.FPDFPage_RemoveAnnot(pg, index as i32) != 0
+        })?;
+        if ok {
+            Ok(())
+        } else {
+            Err(anyhow!("Không xoá được chú thích"))
+        }
     }
 
     /// Các tứ giác tô sáng cho đoạn chữ từ điểm `a` tới điểm `b` (toạ độ trang). Rỗng nếu không có chữ.
     pub fn text_quads(&self, page: usize, a: (f32, f32), b: (f32, f32)) -> Vec<[f32; 8]> {
-        let Ok(p) = self.doc.pages().get(page as i32) else { return vec![] };
+        let Ok(p) = self.doc.pages().get(page as i32) else {
+            return vec![];
+        };
         let Ok(text) = p.text() else { return vec![] };
         let chars: Vec<(usize, R, bool)> = text
             .chars()
             .iter()
             .filter_map(|c| {
                 let r = c.loose_bounds().ok()?;
-                let r = R { x0: r.left().value, y0: r.bottom().value, x1: r.right().value, y1: r.top().value };
-                let ws = c.unicode_char().map(|ch| ch.is_whitespace()).unwrap_or(true);
+                let r = R {
+                    x0: r.left().value,
+                    y0: r.bottom().value,
+                    x1: r.right().value,
+                    y1: r.top().value,
+                };
+                let ws = c
+                    .unicode_char()
+                    .map(|ch| ch.is_whitespace())
+                    .unwrap_or(true);
                 (r.w() > 0.0 && r.h() > 0.0).then_some((c.index(), r, ws))
             })
             .collect();
@@ -593,7 +755,10 @@ impl Editor {
         let (Some(i), Some(j)) = (near(a.0, a.1), near(b.0, b.1)) else {
             // không bắt đầu / kết thúc trên chữ: lấy mọi ký tự nằm trong khung kéo
             let rr = R::from_points(&[a, b]);
-            let sel: Vec<&(usize, R, bool)> = chars.iter().filter(|(_, r, _)| rr.contains((r.x0 + r.x1) / 2.0, (r.y0 + r.y1) / 2.0)).collect();
+            let sel: Vec<&(usize, R, bool)> = chars
+                .iter()
+                .filter(|(_, r, _)| rr.contains((r.x0 + r.x1) / 2.0, (r.y0 + r.y1) / 2.0))
+                .collect();
             return lines_to_quads(&sel);
         };
         let (i, j) = if i <= j { (i, j) } else { (j, i) };
@@ -612,7 +777,7 @@ impl Editor {
         let js = serde_json::to_string(&spec)?;
         let st = spec.style.clone();
         let alpha = (st.opacity.clamp(0.05, 1.0) * 255.0).round() as u32;
-        
+
         self.with_raw_page(page, |b, pg| unsafe {
             let subtype = match spec.kind {
                 AnnotKind::Note => FPDF_ANNOT_TEXT,
@@ -629,9 +794,23 @@ impl Editor {
                 return Err(anyhow!("PDFium không tạo được chú thích"));
             }
             let c = st.stroke;
-            b.FPDFAnnot_SetColor(a, FPDFANNOT_COLORTYPE_FPDFANNOT_COLORTYPE_Color, c[0] as u32, c[1] as u32, c[2] as u32, alpha);
+            b.FPDFAnnot_SetColor(
+                a,
+                FPDFANNOT_COLORTYPE_FPDFANNOT_COLORTYPE_Color,
+                c[0] as u32,
+                c[1] as u32,
+                c[2] as u32,
+                alpha,
+            );
             if let Some(fc) = st.fill.filter(|_| spec.kind.can_fill()) {
-                b.FPDFAnnot_SetColor(a, FPDFANNOT_COLORTYPE_FPDFANNOT_COLORTYPE_InteriorColor, fc[0] as u32, fc[1] as u32, fc[2] as u32, alpha);
+                b.FPDFAnnot_SetColor(
+                    a,
+                    FPDFANNOT_COLORTYPE_FPDFANNOT_COLORTYPE_InteriorColor,
+                    fc[0] as u32,
+                    fc[1] as u32,
+                    fc[2] as u32,
+                    alpha,
+                );
             }
             b.FPDFAnnot_SetFlags(a, FPDF_ANNOT_FLAG_PRINT as i32);
             let rect = match spec.kind {
@@ -644,7 +823,16 @@ impl Editor {
                 }
                 AnnotKind::Highlight | AnnotKind::Underline | AnnotKind::StrikeOut => {
                     for q in &spec.quads {
-                        let qp = FS_QUADPOINTSF { x1: q[0], y1: q[1], x2: q[2], y2: q[3], x3: q[4], y3: q[5], x4: q[6], y4: q[7] };
+                        let qp = FS_QUADPOINTSF {
+                            x1: q[0],
+                            y1: q[1],
+                            x2: q[2],
+                            y2: q[3],
+                            x3: q[4],
+                            y3: q[5],
+                            x4: q[6],
+                            y4: q[7],
+                        };
                         b.FPDFAnnot_AppendAttachmentPoints(a, &qp);
                     }
                     if !spec.text.is_empty() {
@@ -655,21 +843,60 @@ impl Editor {
                 _ => {
                     b.FPDFAnnot_SetBorder(a, 0.0, 0.0, st.width);
                     if subtype == FPDF_ANNOT_INK {
-                        let strokes: Vec<Vec<[f32; 2]>> =
-                            if spec.kind == AnnotKind::Pencil { spec.strokes.clone() } else if spec.kind == AnnotKind::Polygon { let mut v = spec.pts.clone(); if let Some(p) = v.first().copied() { v.push(p) } vec![v] } else { vec![spec.pts.clone()] };
+                        let strokes: Vec<Vec<[f32; 2]>> = if spec.kind == AnnotKind::Pencil {
+                            spec.strokes.clone()
+                        } else if spec.kind == AnnotKind::Polygon {
+                            let mut v = spec.pts.clone();
+                            if let Some(p) = v.first().copied() {
+                                v.push(p)
+                            }
+                            vec![v]
+                        } else {
+                            vec![spec.pts.clone()]
+                        };
                         for s in strokes.iter().filter(|s| !s.is_empty()) {
-                            let pts: Vec<FS_POINTF> = s.iter().map(|p| FS_POINTF { x: p[0], y: p[1] }).collect();
+                            let pts: Vec<FS_POINTF> =
+                                s.iter().map(|p| FS_POINTF { x: p[0], y: p[1] }).collect();
                             b.FPDFAnnot_AddInkStroke(a, pts.as_ptr(), pts.len());
                         }
                     }
                     let (ap, r) = shape_ap(&spec);
-                    b.FPDFAnnot_SetRect(a, &FS_RECTF { left: r.x0, bottom: r.y0, right: r.x1, top: r.y1 });
-                    b.FPDFAnnot_SetAP(a, FPDF_ANNOT_APPEARANCEMODE_NORMAL as i32, wide(&ap).as_ptr());
+                    b.FPDFAnnot_SetRect(
+                        a,
+                        &FS_RECTF {
+                            left: r.x0,
+                            bottom: r.y0,
+                            right: r.x1,
+                            top: r.y1,
+                        },
+                    );
+                    b.FPDFAnnot_SetAP(
+                        a,
+                        FPDF_ANNOT_APPEARANCEMODE_NORMAL as i32,
+                        wide(&ap).as_ptr(),
+                    );
                     r
                 }
             };
-            if !matches!(spec.kind, AnnotKind::Rect | AnnotKind::Ellipse | AnnotKind::Line | AnnotKind::Arrow | AnnotKind::Polyline | AnnotKind::Polygon | AnnotKind::Pencil) {
-                b.FPDFAnnot_SetRect(a, &FS_RECTF { left: rect.x0, bottom: rect.y0, right: rect.x1, top: rect.y1 });
+            if !matches!(
+                spec.kind,
+                AnnotKind::Rect
+                    | AnnotKind::Ellipse
+                    | AnnotKind::Line
+                    | AnnotKind::Arrow
+                    | AnnotKind::Polyline
+                    | AnnotKind::Polygon
+                    | AnnotKind::Pencil
+            ) {
+                b.FPDFAnnot_SetRect(
+                    a,
+                    &FS_RECTF {
+                        left: rect.x0,
+                        bottom: rect.y0,
+                        right: rect.x1,
+                        top: rect.y1,
+                    },
+                );
             }
             set_meta(b, a, &spec, &js);
             let idx = b.FPDFPage_GetAnnotIndex(pg, a);
@@ -689,10 +916,13 @@ impl Editor {
             pdf_name: st.font.clone(),
             bold: st.bold,
             italic: st.italic,
-            serif: st.font.to_lowercase().contains("times") || st.font.to_lowercase().contains("serif"),
-            fixed: st.font.to_lowercase().contains("courier") || st.font.to_lowercase().contains("mono"),
+            serif: st.font.to_lowercase().contains("times")
+                || st.font.to_lowercase().contains("serif"),
+            fixed: st.font.to_lowercase().contains("courier")
+                || st.font.to_lowercase().contains("mono"),
         };
-        let (path, _) = fontmatch::find(&q).ok_or_else(|| anyhow!("Không tìm thấy font \"{}\" trên máy", st.font))?;
+        let (path, _) = fontmatch::find(&q)
+            .ok_or_else(|| anyhow!("Không tìm thấy font \"{}\" trên máy", st.font))?;
         let token = self.load_font(&path, &spec.text)?;
         let alpha = (st.opacity.clamp(0.05, 1.0) * 255.0).round() as u8;
         let size = st.font_size.max(2.0);
@@ -701,15 +931,26 @@ impl Editor {
         let border = if tw { 0.0 } else { st.width };
         let pad = 3.0 + border / 2.0;
         // ngắt dòng theo chiều rộng hộp
-        let maxw = if tw { f32::INFINITY } else { (d.w() - 2.0 * pad).max(size) };
+        let maxw = if tw {
+            f32::INFINITY
+        } else {
+            (d.w() - 2.0 * pad).max(size)
+        };
         let measure = |doc: &PdfDocument, s: &str| -> f32 {
-            PdfPageTextObject::new(doc, s, token, PdfPoints::new(size)).and_then(|o| o.width()).map(|w| w.value).unwrap_or(s.chars().count() as f32 * size * 0.5)
+            PdfPageTextObject::new(doc, s, token, PdfPoints::new(size))
+                .and_then(|o| o.width())
+                .map(|w| w.value)
+                .unwrap_or(s.chars().count() as f32 * size * 0.5)
         };
         let mut lines: Vec<String> = vec![];
         for para in spec.text.split('\n') {
             let mut cur = String::new();
             for word in para.split(' ') {
-                let cand = if cur.is_empty() { word.to_string() } else { format!("{cur} {word}") };
+                let cand = if cur.is_empty() {
+                    word.to_string()
+                } else {
+                    format!("{cur} {word}")
+                };
                 if !cur.is_empty() && measure(&self.doc, &cand) > maxw {
                     lines.push(std::mem::take(&mut cur));
                     cur = word.to_string();
@@ -724,10 +965,22 @@ impl Editor {
         let need_h = lines.len() as f32 * lh + 2.0 * pad;
         let dbox = if tw {
             // giữ góc trên-trái; rộng / cao đúng theo chữ (co cả khi sửa ngắn lại)
-            let w = lines.iter().map(|l| measure(&self.doc, l)).fold(0.0, f32::max).max(size);
-            R { x0: d.x0, y0: d.y0, x1: d.x0 + w + 2.0 * pad, y1: d.y0 + need_h }
+            let w = lines
+                .iter()
+                .map(|l| measure(&self.doc, l))
+                .fold(0.0, f32::max)
+                .max(size);
+            R {
+                x0: d.x0,
+                y0: d.y0,
+                x1: d.x0 + w + 2.0 * pad,
+                y1: d.y0 + need_h,
+            }
         } else if d.h() < need_h {
-            R { y1: d.y0 + need_h, ..d }
+            R {
+                y1: d.y0 + need_h,
+                ..d
+            }
         } else {
             d
         };
@@ -740,12 +993,23 @@ impl Editor {
             let mut p = self.doc.pages().get(page as i32)?;
             let mut ann = p.annotations_mut().create_stamp_annotation()?;
             let e = border / 2.0;
-            ann.set_bounds(PdfRect::new_from_values(bx.y0 - e, bx.x0 - e, bx.y1 + e, bx.x1 + e))?;
+            ann.set_bounds(PdfRect::new_from_values(
+                bx.y0 - e,
+                bx.x0 - e,
+                bx.y1 + e,
+                bx.x1 + e,
+            ))?;
             let col = |c: [u8; 3]| PdfColor::new(c[0], c[1], c[2], alpha);
             let stroke = (border > 0.05).then(|| col(st.stroke));
             let fill = st.fill.filter(|_| !tw).map(col);
             if stroke.is_some() || fill.is_some() {
-                let rect = PdfPagePathObject::new_rect(&self.doc, PdfRect::new_from_values(bx.y0, bx.x0, bx.y1, bx.x1), stroke, stroke.map(|_| PdfPoints::new(st.width)), fill)?;
+                let rect = PdfPagePathObject::new_rect(
+                    &self.doc,
+                    PdfRect::new_from_values(bx.y0, bx.x0, bx.y1, bx.x1),
+                    stroke,
+                    stroke.map(|_| PdfPoints::new(st.width)),
+                    fill,
+                )?;
                 ann.objects_mut().add_path_object(rect)?;
             }
             for (k, line) in lines.iter().enumerate() {
@@ -755,7 +1019,9 @@ impl Editor {
                 let mut t = PdfPageTextObject::new(&self.doc, line, token, PdfPoints::new(size))?;
                 t.set_fill_color(col(st.text_color))?;
                 // điểm đầu dòng (đường chân chữ) ở toạ độ hiển thị -> toạ độ trang
-                let (px, py) = g.to_page.apply(dbox.x0 + pad, dbox.y0 + pad + size * 0.9 + k as f32 * lh);
+                let (px, py) = g
+                    .to_page
+                    .apply(dbox.x0 + pad, dbox.y0 + pad + size * 0.9 + k as f32 * lh);
                 // hướng chữ ngang / hướng lên của màn hình, biểu diễn trong toạ độ trang
                 let m = g.to_page;
                 t.transform(m.a, m.b, -m.c, -m.d, px, py)?;
@@ -778,34 +1044,40 @@ impl Editor {
     }
 }
 
-unsafe fn set_meta(b: &dyn PdfiumLibraryBindings, a: FPDF_ANNOTATION, spec: &AnnotSpec, js: &str) { unsafe {
-    b.FPDFAnnot_SetStringValue(a, SPEC_KEY, wide(js).as_ptr());
-    if !spec.author.is_empty() {
-        b.FPDFAnnot_SetStringValue(a, "T", wide(&spec.author).as_ptr());
+unsafe fn set_meta(b: &dyn PdfiumLibraryBindings, a: FPDF_ANNOTATION, spec: &AnnotSpec, js: &str) {
+    unsafe {
+        b.FPDFAnnot_SetStringValue(a, SPEC_KEY, wide(js).as_ptr());
+        if !spec.author.is_empty() {
+            b.FPDFAnnot_SetStringValue(a, "T", wide(&spec.author).as_ptr());
+        }
+        if !spec.text.is_empty() {
+            b.FPDFAnnot_SetStringValue(a, "Contents", wide(&spec.text).as_ptr());
+        }
+        b.FPDFAnnot_SetStringValue(a, "M", wide(&pdf_now()).as_ptr());
+        b.FPDFAnnot_SetStringValue(a, "CreationDate", wide(&spec.date).as_ptr());
     }
-    if !spec.text.is_empty() {
-        b.FPDFAnnot_SetStringValue(a, "Contents", wide(&spec.text).as_ptr());
-    }
-    b.FPDFAnnot_SetStringValue(a, "M", wide(&pdf_now()).as_ptr());
-    b.FPDFAnnot_SetStringValue(a, "CreationDate", wide(&spec.date).as_ptr());
-}
 }
 
-unsafe fn get_string(b: &dyn PdfiumLibraryBindings, a: FPDF_ANNOTATION, key: &str) -> Option<String> { unsafe {
-    if b.FPDFAnnot_HasKey(a, key) == 0 {
-        return None;
+unsafe fn get_string(
+    b: &dyn PdfiumLibraryBindings,
+    a: FPDF_ANNOTATION,
+    key: &str,
+) -> Option<String> {
+    unsafe {
+        if b.FPDFAnnot_HasKey(a, key) == 0 {
+            return None;
+        }
+        let n = b.FPDFAnnot_GetStringValue(a, key, std::ptr::null_mut(), 0) as usize;
+        if n <= 2 {
+            return Some(String::new());
+        }
+        let mut buf = vec![0u16; n / 2];
+        b.FPDFAnnot_GetStringValue(a, key, buf.as_mut_ptr(), n as _);
+        while buf.last() == Some(&0) {
+            buf.pop();
+        }
+        Some(String::from_utf16_lossy(&buf))
     }
-    let n = b.FPDFAnnot_GetStringValue(a, key, std::ptr::null_mut(), 0) as usize;
-    if n <= 2 {
-        return Some(String::new());
-    }
-    let mut buf = vec![0u16; n / 2];
-    b.FPDFAnnot_GetStringValue(a, key, buf.as_mut_ptr(), n as _);
-    while buf.last() == Some(&0) {
-        buf.pop();
-    }
-    Some(String::from_utf16_lossy(&buf))
-}
 }
 
 /// Gom ký tự thành từng dòng, mỗi dòng một tứ giác.
@@ -823,7 +1095,12 @@ fn lines_to_quads(chars: &[&(usize, R, bool)]) -> Vec<[f32; 8]> {
                 let same_line = (cy - ry).abs() < c.h().max(r.h()) * 0.5 && r.x0 >= c.x0 - c.h();
                 if same_line {
                     if !*ws {
-                        cur = Some(R { x0: c.x0.min(r.x0), y0: c.y0.min(r.y0), x1: c.x1.max(r.x1), y1: c.y1.max(r.y1) });
+                        cur = Some(R {
+                            x0: c.x0.min(r.x0),
+                            y0: c.y0.min(r.y0),
+                            x1: c.x1.max(r.x1),
+                            y1: c.y1.max(r.y1),
+                        });
                     }
                 } else {
                     out.push(c);
@@ -836,12 +1113,19 @@ fn lines_to_quads(chars: &[&(usize, R, bool)]) -> Vec<[f32; 8]> {
     if let Some(c) = cur {
         out.push(c);
     }
-    out.iter().map(|r| [r.x0, r.y1, r.x1, r.y1, r.x0, r.y0, r.x1, r.y0]).collect()
+    out.iter()
+        .map(|r| [r.x0, r.y1, r.x1, r.y1, r.x0, r.y0, r.x1, r.y0])
+        .collect()
 }
 
 /// Điểm có chạm chú thích không.
 fn hit_annot(a: &AnnotInfo, x: f32, y: f32, tol: f32) -> bool {
-    let rr = R { x0: a.rect.x0 - tol, y0: a.rect.y0 - tol, x1: a.rect.x1 + tol, y1: a.rect.y1 + tol };
+    let rr = R {
+        x0: a.rect.x0 - tol,
+        y0: a.rect.y0 - tol,
+        x1: a.rect.x1 + tol,
+        y1: a.rect.y1 + tol,
+    };
     if !rr.contains(x, y) {
         return false;
     }
@@ -849,14 +1133,23 @@ fn hit_annot(a: &AnnotInfo, x: f32, y: f32, tol: f32) -> bool {
     let seg = |p: &[f32; 2], q: &[f32; 2]| -> f32 {
         let (dx, dy) = (q[0] - p[0], q[1] - p[1]);
         let l2 = dx * dx + dy * dy;
-        let t = if l2 > 0.0 { (((x - p[0]) * dx + (y - p[1]) * dy) / l2).clamp(0.0, 1.0) } else { 0.0 };
+        let t = if l2 > 0.0 {
+            (((x - p[0]) * dx + (y - p[1]) * dy) / l2).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
         let (px, py) = (p[0] + t * dx, p[1] + t * dy);
         ((x - px).powi(2) + (y - py).powi(2)).sqrt()
     };
     let near = tol + s.style.width / 2.0;
     match s.kind {
-        AnnotKind::Line | AnnotKind::Arrow | AnnotKind::Polyline => s.pts.windows(2).any(|w| seg(&w[0], &w[1]) <= near),
-        AnnotKind::Pencil => s.strokes.iter().any(|st| st.len() == 1 && seg(&st[0], &st[0]) <= near || st.windows(2).any(|w| seg(&w[0], &w[1]) <= near)),
+        AnnotKind::Line | AnnotKind::Arrow | AnnotKind::Polyline => {
+            s.pts.windows(2).any(|w| seg(&w[0], &w[1]) <= near)
+        }
+        AnnotKind::Pencil => s.strokes.iter().any(|st| {
+            st.len() == 1 && seg(&st[0], &st[0]) <= near
+                || st.windows(2).any(|w| seg(&w[0], &w[1]) <= near)
+        }),
         AnnotKind::Polygon if s.style.fill.is_none() => {
             let mut v = s.pts.clone();
             if let Some(p) = v.first().copied() {
@@ -867,7 +1160,12 @@ fn hit_annot(a: &AnnotInfo, x: f32, y: f32, tol: f32) -> bool {
         AnnotKind::Rect | AnnotKind::Ellipse if s.style.fill.is_none() => {
             // khung rỗng: chỉ bắt khi chạm viền
             let b = s.bounds();
-            let inner = R { x0: b.x0 + near, y0: b.y0 + near, x1: b.x1 - near, y1: b.y1 - near };
+            let inner = R {
+                x0: b.x0 + near,
+                y0: b.y0 + near,
+                x1: b.x1 - near,
+                y1: b.y1 - near,
+            };
             !(inner.w() > 0.0 && inner.h() > 0.0 && inner.contains(x, y))
         }
         _ => true,
@@ -877,7 +1175,7 @@ fn hit_annot(a: &AnnotInfo, x: f32, y: f32, tol: f32) -> bool {
 #[cfg(test)]
 mod rotate_tests {
     use super::*;
-    use crate::engine::{init_pdfium, Editor};
+    use crate::engine::{Editor, init_pdfium};
 
     /// Kích thước (rộng, cao) trên MÀN HÌNH của các dòng chữ trong chú thích cuối cùng.
     fn text_size_on_screen(ed: &Editor, page: usize) -> (f32, f32) {
@@ -891,9 +1189,20 @@ mod rotate_tests {
                 continue;
             }
             let b = o.bounds().expect("bounds");
-            let d = R { x0: b.left().value, y0: b.bottom().value, x1: b.right().value, y1: b.top().value }.transform(&g.to_disp);
+            let d = R {
+                x0: b.left().value,
+                y0: b.bottom().value,
+                x1: b.right().value,
+                y1: b.top().value,
+            }
+            .transform(&g.to_disp);
             r = Some(match r {
-                Some(a) => R { x0: a.x0.min(d.x0), y0: a.y0.min(d.y0), x1: a.x1.max(d.x1), y1: a.y1.max(d.y1) },
+                Some(a) => R {
+                    x0: a.x0.min(d.x0),
+                    y0: a.y0.min(d.y0),
+                    x1: a.x1.max(d.x1),
+                    y1: a.y1.max(d.y1),
+                },
                 None => d,
             });
         }
@@ -920,7 +1229,11 @@ mod rotate_tests {
                 spec.pts = vec![[100.0, 100.0], [400.0, 400.0]];
                 ed.add_annot(0, &spec).expect("add");
                 let (w, h) = text_size_on_screen(&ed, 0);
-                assert!(w > 2.0 * h, "xoay {} x90°, typewriter={typewriter}: chữ không nằm ngang (rộng {w}, cao {h})", clockwise_turns);
+                assert!(
+                    w > 2.0 * h,
+                    "xoay {} x90°, typewriter={typewriter}: chữ không nằm ngang (rộng {w}, cao {h})",
+                    clockwise_turns
+                );
             }
         }
     }

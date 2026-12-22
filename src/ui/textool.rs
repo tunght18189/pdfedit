@@ -3,7 +3,7 @@
 //! được co cho vừa khung (bảng, ô, form) thay vì tràn qua đường kẻ.
 
 use super::i18n::tr;
-use super::tab::{d2s, view_geom, Tab};
+use super::tab::{Tab, d2s, view_geom};
 use eframe::egui::{self, Color32, Key, Pos2, Rect, Stroke, StrokeKind, Vec2};
 use pdfedit::engine::{Editor, TextAlign, TextEditInfo, TextGroup, TextOptions, TextPara, TextRun};
 use pdfedit::geom::R;
@@ -61,8 +61,19 @@ impl TextEditState {
     }
     /// Mở ô sửa tại điểm (x, y) toạ độ trang: chữ có sẵn thì sửa, chỗ trống thì thêm chữ mới.
     /// `whole_para`: bấm vào đoạn nhiều dòng thì sửa cả đoạn (giữ Alt để chỉ sửa một dòng).
-    pub fn start(ed: &Editor, tab_id: u64, page: usize, x: f32, y: f32, fit: bool, whole_para: bool) -> TextEditState {
-        if let Some(p) = ed.paragraph_at(page, x, y).filter(|p| whole_para && p.lines.len() > 1) {
+    pub fn start(
+        ed: &Editor,
+        tab_id: u64,
+        page: usize,
+        x: f32,
+        y: f32,
+        fit: bool,
+        whole_para: bool,
+    ) -> TextEditState {
+        if let Some(p) = ed
+            .paragraph_at(page, x, y)
+            .filter(|p| whole_para && p.lines.len() > 1)
+        {
             let style = p.style.clone();
             return TextEditState {
                 tab_id,
@@ -110,7 +121,24 @@ impl TextEditState {
             (s, b)
         });
         let (ox, ob, align) = ed.suggest_text_origin(page, x, y, &style, base);
-        TextEditState { tab_id, page, group: None, para: None, origin: (ox, ob), size: style.size, style, align, buf: String::new(), fit, font: None, scan_hint: ed.page_is_scan(page) && !ed.has_ocr_layer(page), focus_once: true, ai_on: false, ai_busy: false, serial: next_serial() }
+        TextEditState {
+            tab_id,
+            page,
+            group: None,
+            para: None,
+            origin: (ox, ob),
+            size: style.size,
+            style,
+            align,
+            buf: String::new(),
+            fit,
+            font: None,
+            scan_hint: ed.page_is_scan(page) && !ed.has_ocr_layer(page),
+            focus_once: true,
+            ai_on: false,
+            ai_busy: false,
+            serial: next_serial(),
+        }
     }
 
     /// Khung (toạ độ trang) của ô sửa.
@@ -129,7 +157,12 @@ impl TextEditState {
                     Some(TextAlign::Center) => x - w / 2.0,
                     _ => x,
                 };
-                R { x0, y0: b - s * 0.25, x1: x0 + w, y1: b + s * 0.95 }
+                R {
+                    x0,
+                    y0: b - s * 0.25,
+                    x1: x0 + w,
+                    y1: b + s * 0.95,
+                }
             }
         }
     }
@@ -139,7 +172,8 @@ impl TextEditState {
             return true;
         }
         if let Some(p) = &self.para {
-            return self.buf.trim_end() != p.text.trim_end() || (self.size - p.style.size).abs() > 0.01;
+            return self.buf.trim_end() != p.text.trim_end()
+                || (self.size - p.style.size).abs() > 0.01;
         }
         match &self.group {
             Some(g) => self.buf != g.text.trim_end() || (self.size - g.style.size).abs() > 0.01,
@@ -152,35 +186,78 @@ impl TextEditState {
         if !self.changed() {
             return None;
         }
-        let opt = TextOptions { fit: self.fit, size: ((self.size - self.style.size).abs() > 0.01).then_some(self.size), align: self.align, font: self.font };
+        let opt = TextOptions {
+            fit: self.fit,
+            size: ((self.size - self.style.size).abs() > 0.01).then_some(self.size),
+            align: self.align,
+            font: self.font,
+        };
         let r = match (&self.para, &self.group) {
             (Some(p), _) => ed.replace_paragraph(p, self.buf.trim_end(), opt),
             (None, Some(g)) => ed.replace_text(g, &self.buf, opt),
-            (None, None) => ed.add_text(self.page, self.origin.0, self.origin.1, &self.style, &self.buf, opt),
+            (None, None) => ed.add_text(
+                self.page,
+                self.origin.0,
+                self.origin.1,
+                &self.style,
+                &self.buf,
+                opt,
+            ),
         };
         tab.sel = None;
         tab.after_doc_change(ed);
         Some(match r {
-            Ok(info) => describe(&info, (self.group.is_some() || self.para.is_some()) && self.buf.trim().is_empty()),
+            Ok(info) => describe(
+                &info,
+                (self.group.is_some() || self.para.is_some()) && self.buf.trim().is_empty(),
+            ),
             Err(e) => format!("{}: {e}", tr("Lỗi sửa chữ", "Text edit error")),
         })
     }
 
     /// Vẽ ô sửa chữ nổi trên trang. `page_screen` = khung màn hình của trang.
-    pub fn ui(&mut self, ctx: &egui::Context, ed: &Editor, rot: u8, page_screen: Rect, zoom: f32) -> Outcome {
-        let Ok(g) = view_geom(ed, self.page, rot) else { return Outcome::Cancel };
+    pub fn ui(
+        &mut self,
+        ctx: &egui::Context,
+        ed: &Editor,
+        rot: u8,
+        page_screen: Rect,
+        zoom: f32,
+    ) -> Outcome {
+        let Ok(g) = view_geom(ed, self.page, rot) else {
+            return Outcome::Cancel;
+        };
         let b = self.page_rect().transform(&g.to_disp);
-        let r = Rect::from_two_pos(d2s(page_screen, zoom, Pos2::new(b.x0, b.y0)), d2s(page_screen, zoom, Pos2::new(b.x1, b.y1)));
+        let r = Rect::from_two_pos(
+            d2s(page_screen, zoom, Pos2::new(b.x0, b.y0)),
+            d2s(page_screen, zoom, Pos2::new(b.x1, b.y1)),
+        );
         let font_px = (self.size * zoom).clamp(6.0, 200.0);
         let c = self.style.color;
         let color = Color32::from_rgba_unmultiplied(c[0], c[1], c[2], 255);
-        let font = if self.style.fixed { egui::FontId::monospace(font_px) } else { egui::FontId::proportional(font_px) };
+        let font = if self.style.fixed {
+            egui::FontId::monospace(font_px)
+        } else {
+            egui::FontId::proportional(font_px)
+        };
         let mut out = Outcome::None;
         // ô sửa bám theo mép căn lề của chữ (trái / giữa / phải), không bị đẩy vào trong màn hình
         let (pivot, anchor, align) = match self.align {
-            Some(TextAlign::Right) => (egui::Align2::RIGHT_TOP, r.right_top() + Vec2::new(3.0, -3.0), egui::Align2::RIGHT_CENTER),
-            Some(TextAlign::Center) => (egui::Align2::CENTER_TOP, r.center_top() - Vec2::new(0.0, 3.0), egui::Align2::CENTER_CENTER),
-            _ => (egui::Align2::LEFT_TOP, r.left_top() - Vec2::new(3.0, 3.0), egui::Align2::LEFT_CENTER),
+            Some(TextAlign::Right) => (
+                egui::Align2::RIGHT_TOP,
+                r.right_top() + Vec2::new(3.0, -3.0),
+                egui::Align2::RIGHT_CENTER,
+            ),
+            Some(TextAlign::Center) => (
+                egui::Align2::CENTER_TOP,
+                r.center_top() - Vec2::new(0.0, 3.0),
+                egui::Align2::CENTER_CENTER,
+            ),
+            _ => (
+                egui::Align2::LEFT_TOP,
+                r.left_top() - Vec2::new(3.0, 3.0),
+                egui::Align2::LEFT_CENTER,
+            ),
         };
         let edit = egui::Area::new(egui::Id::unique(("textedit", self.tab_id, self.serial)))
             .fixed_pos(anchor)
@@ -199,7 +276,9 @@ impl TextEditState {
                         }
                         let te = if multi {
                             let rows = self.para.as_ref().map(|p| p.lines.len()).unwrap_or(2);
-                            egui::TextEdit::multiline(&mut self.buf).desired_rows(rows).align(egui::Align2([align.x(), egui::Align::TOP]))
+                            egui::TextEdit::multiline(&mut self.buf)
+                                .desired_rows(rows)
+                                .align(egui::Align2([align.x(), egui::Align::TOP]))
                         } else {
                             egui::TextEdit::singleline(&mut self.buf).align(align)
                         };
@@ -214,14 +293,22 @@ impl TextEditState {
                             resp.request_focus();
                             if let Some(mut st) = egui::TextEdit::load_state(ctx, resp.id) {
                                 let n = self.buf.chars().count();
-                                st.cursor.set_char_range(Some(egui::text::CCursorRange::two(egui::text::CCursor::new(0), egui::text::CCursor::new(n))));
+                                st.cursor.set_char_range(Some(egui::text::CCursorRange::two(
+                                    egui::text::CCursor::new(0),
+                                    egui::text::CCursor::new(n),
+                                )));
                                 st.store(ctx, resp.id);
                             }
                             self.focus_once = false;
                         }
                         if ctx.input(|i| i.key_pressed(Key::Escape)) {
                             out = Outcome::Cancel;
-                        } else if (multi && ctx.input(|i| i.key_pressed(Key::Enter) && i.modifiers.command)) || (!multi && resp.lost_focus() && ctx.input(|i| i.key_pressed(Key::Enter))) {
+                        } else if (multi
+                            && ctx.input(|i| i.key_pressed(Key::Enter) && i.modifiers.command))
+                            || (!multi
+                                && resp.lost_focus()
+                                && ctx.input(|i| i.key_pressed(Key::Enter)))
+                        {
                             out = Outcome::Commit;
                         }
                     });
@@ -303,16 +390,27 @@ fn describe(info: &TextEditInfo, deleted: bool) -> String {
         s.push_str(&format!(" — {} {f}", tr("font", "font")));
     }
     if info.hscale < 0.999 {
-        s.push_str(&format!(" — {} {:.0}%", tr("co ngang", "condensed"), info.hscale * 100.0));
+        s.push_str(&format!(
+            " — {} {:.0}%",
+            tr("co ngang", "condensed"),
+            info.hscale * 100.0
+        ));
     }
     if info.shrink < 0.999 {
-        s.push_str(&format!(" — {} {:.0}%", tr("thu nhỏ", "shrunk"), info.shrink * 100.0));
+        s.push_str(&format!(
+            " — {} {:.0}%",
+            tr("thu nhỏ", "shrunk"),
+            info.shrink * 100.0
+        ));
     }
     if info.lines > 1 {
         s.push_str(&format!(" — {} {}", info.lines, tr("dòng", "lines")));
     }
     if info.overflow {
-        s.push_str(tr(" — đoạn vẫn dài hơn chỗ trống", " — paragraph still longer than the free space"));
+        s.push_str(tr(
+            " — đoạn vẫn dài hơn chỗ trống",
+            " — paragraph still longer than the free space",
+        ));
     }
     if let Some(a) = info.align {
         let t = match a {
@@ -337,11 +435,24 @@ fn ctx_alt() -> bool {
 }
 
 /// Tô sáng dòng chữ dưới con trỏ khi dùng công cụ Sửa chữ.
-pub fn hover_highlight(painter: &egui::Painter, ed: &Editor, rot: u8, page: usize, disp: Pos2, page_screen: Rect, zoom: f32) -> bool {
-    let Ok(g) = view_geom(ed, page, rot) else { return false };
+pub fn hover_highlight(
+    painter: &egui::Painter,
+    ed: &Editor,
+    rot: u8,
+    page: usize,
+    disp: Pos2,
+    page_screen: Rect,
+    zoom: f32,
+) -> bool {
+    let Ok(g) = view_geom(ed, page, rot) else {
+        return false;
+    };
     let (px, py) = g.to_page.apply(disp.x, disp.y);
     let whole = !ctx_alt();
-    let bounds = match ed.paragraph_hover(page, px, py).filter(|p| whole && p.lines.len() > 1) {
+    let bounds = match ed
+        .paragraph_hover(page, px, py)
+        .filter(|p| whole && p.lines.len() > 1)
+    {
         Some(p) => p.bounds,
         None => match ed.text_group_hover(page, px, py) {
             Some(gr) => gr.bounds,
@@ -349,7 +460,11 @@ pub fn hover_highlight(painter: &egui::Painter, ed: &Editor, rot: u8, page: usiz
         },
     };
     let b = bounds.transform(&g.to_disp);
-    let r = Rect::from_two_pos(d2s(page_screen, zoom, Pos2::new(b.x0, b.y0)), d2s(page_screen, zoom, Pos2::new(b.x1, b.y1))).expand(2.0);
+    let r = Rect::from_two_pos(
+        d2s(page_screen, zoom, Pos2::new(b.x0, b.y0)),
+        d2s(page_screen, zoom, Pos2::new(b.x1, b.y1)),
+    )
+    .expand(2.0);
     painter.rect_filled(r, 2.0, Color32::from_rgba_unmultiplied(40, 120, 230, 30));
     painter.rect_stroke(r, 2.0, Stroke::new(1.0, BLUE), StrokeKind::Outside);
     true

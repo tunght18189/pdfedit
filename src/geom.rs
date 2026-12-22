@@ -12,7 +12,14 @@ pub struct Affine {
 }
 
 impl Affine {
-    pub const IDENTITY: Affine = Affine { a: 1.0, b: 0.0, c: 0.0, d: 1.0, e: 0.0, f: 0.0 };
+    pub const IDENTITY: Affine = Affine {
+        a: 1.0,
+        b: 0.0,
+        c: 0.0,
+        d: 1.0,
+        e: 0.0,
+        f: 0.0,
+    };
 
     pub fn new(a: f32, b: f32, c: f32, d: f32, e: f32, f: f32) -> Self {
         Self { a, b, c, d, e, f }
@@ -29,7 +36,10 @@ impl Affine {
         Self::new(c, s, -s, c, cx - c * cx + s * cy, cy - s * cx - c * cy)
     }
     pub fn apply(&self, x: f32, y: f32) -> (f32, f32) {
-        (self.a * x + self.c * y + self.e, self.b * x + self.d * y + self.f)
+        (
+            self.a * x + self.c * y + self.e,
+            self.b * x + self.d * y + self.f,
+        )
     }
     /// self rồi tới other  (p -> other(self(p)))
     pub fn then(&self, o: &Affine) -> Affine {
@@ -66,7 +76,12 @@ pub struct R {
 
 impl R {
     pub fn from_points(p: &[(f32, f32)]) -> R {
-        let mut r = R { x0: f32::MAX, y0: f32::MAX, x1: f32::MIN, y1: f32::MIN };
+        let mut r = R {
+            x0: f32::MAX,
+            y0: f32::MAX,
+            x1: f32::MIN,
+            y1: f32::MIN,
+        };
         for &(x, y) in p {
             r.x0 = r.x0.min(x);
             r.y0 = r.y0.min(y);
@@ -91,7 +106,12 @@ impl R {
         self.x0 >= o.x0 && self.x1 <= o.x1 && self.y0 >= o.y0 && self.y1 <= o.y1
     }
     pub fn corners(&self) -> [(f32, f32); 4] {
-        [(self.x0, self.y0), (self.x1, self.y0), (self.x1, self.y1), (self.x0, self.y1)]
+        [
+            (self.x0, self.y0),
+            (self.x1, self.y0),
+            (self.x1, self.y1),
+            (self.x0, self.y1),
+        ]
     }
     pub fn transform(&self, m: &Affine) -> R {
         let c = self.corners().map(|(x, y)| m.apply(x, y));
