@@ -82,6 +82,33 @@ use std::time::Instant;
 use tab::{DocSlot, Tab, view_geom};
 use util::*;
 
+/// Cách lưu một tài liệu.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum SaveMode {
+    /// lưu vào đường dẫn hiện tại (file có chữ ký số thì hỏi trước)
+    Normal,
+    /// hỏi đường dẫn mới
+    SaveAs,
+    /// file gốc có chữ ký số: lưu thành bản sao, gợi ý tên khác
+    SignedCopy,
+    /// file gốc có chữ ký số: người dùng chấp nhận ghi đè, làm hỏng chữ ký
+    SignedOverwrite,
+}
+
+/// Việc làm tiếp sau khi đã lưu xong file có chữ ký số.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum AfterSave {
+    Nothing,
+    CloseTab(usize, usize),
+    CloseApp,
+}
+
+/// Hộp hỏi cách lưu file gốc có chữ ký số.
+pub(super) struct SignedSavePrompt {
+    pub doc: u64,
+    pub after: AfterSave,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Tool {
     Pan,
@@ -206,6 +233,10 @@ pub struct App {
     allow_close: bool,
     /// (khung, tab) đang hỏi lưu trước khi đóng
     close_tab_req: Option<(usize, usize)>,
+    /// đang hỏi cách lưu file gốc có chữ ký số
+    signed_prompt: Option<SignedSavePrompt>,
+    /// tài liệu đã được đồng ý ghi đè (chữ ký đã mất hiệu lực) -> đường dẫn được phép ghi
+    signed_overwrite_ok: HashMap<u64, PathBuf>,
     goto_open: bool,
     goto_page: usize,
     install_desktop: bool,
@@ -284,6 +315,8 @@ impl App {
             confirm_close_app: false,
             allow_close: false,
             close_tab_req: None,
+            signed_prompt: None,
+            signed_overwrite_ok: HashMap::new(),
             goto_open: false,
             goto_page: 1,
             install_desktop: true,
@@ -603,20 +636,59 @@ impl App {
     }
 
     /// Lưu tài liệu `id`. `save_as`: hỏi đường dẫn mới. Trả về true nếu đã lưu.
+    /// File gốc có chữ ký số: không lưu ngay mà mở hộp hỏi (`signed_prompt`), trả về false.
     pub(super) fn save_doc(&mut self, id: u64, save_as: bool) -> bool {
+        let mode = if save_as {
+            SaveMode::SaveAs
+        } else {
+            SaveMode::Normal
+        };
+        self.save_doc_ex(id, mode)
+    }
+
+    pub(super) fn save_doc_ex(&mut self, id: u64, mode: SaveMode) -> bool {
         let Some(d) = self.docs.iter_mut().find(|d| d.id == id) else {
             return false;
         };
         let hint = d.source_hint.clone();
         let ed = &mut d.ed;
-        let path = if save_as || ed.path.is_none() {
+        // người dùng đã đồng ý ghi đè (làm hỏng chữ ký) lên đúng đường dẫn hiện tại
+        let consented = mode == SaveMode::SignedOverwrite
+            || (ed.path.is_some() && self.signed_overwrite_ok.get(&id) == ed.path.as_ref());
+        if mode == SaveMode::Normal
+            && !consented
+            && let Some(p) = ed.path.as_deref()
+            && signui::signed_file_block_msg(p).is_some()
+        {
+            if self.signed_prompt.is_none() {
+                self.signed_prompt = Some(SignedSavePrompt {
+                    doc: id,
+                    after: AfterSave::Nothing,
+                });
+            }
+            return false;
+        }
+        let signed_src = mode == SaveMode::SignedCopy;
+        let path = if matches!(mode, SaveMode::SaveAs | SaveMode::SignedCopy) || ed.path.is_none() {
             let mut dlg = rfd::FileDialog::new().add_filter("PDF", &["pdf"]);
+            if signed_src {
+                dlg = dlg.set_title(tr(
+                    "File gốc có chữ ký số — lưu thành bản sao",
+                    "Original file is digitally signed — save as a copy",
+                ));
+            }
             if let Some(p) = ed.path.as_ref().or(hint.as_ref()) {
                 if let Some(dir) = p.parent() {
                     dlg = dlg.set_directory(dir);
                 }
                 if let Some(n) = p.file_stem() {
-                    dlg = dlg.set_file_name(format!("{}.pdf", n.to_string_lossy()));
+                    let n = n.to_string_lossy();
+                    let name = if signed_src {
+                        format!("{n} {}.pdf", tr("(bản sửa)", "(edited)"))
+                    } else {
+                        format!("{n}.pdf")
+                    };
+                    dlg = dlg.set_file_name(name);
                 }
             }
             match dlg.save_file() {
@@ -632,7 +704,9 @@ impl App {
             None
         };
         // không ghi đè lên file đã có chữ ký số (sẽ làm hỏng chữ ký)
+        // (trừ khi người dùng đã đồng ý ghi đè đúng file đang mở)
         if let Some(target) = path.as_deref().or(ed.path.as_deref())
+            && !(consented && Some(target) == ed.path.as_deref())
             && let Some(msg) = signui::signed_file_block_msg(target)
         {
             self.status = msg.into();
@@ -648,6 +722,11 @@ impl App {
             let Some(p) = d.ed.path.clone() else {
                 return true;
             };
+            // file vừa lưu (bản sao hoặc file gốc đã ghi đè) vẫn còn vết chữ ký nhưng đã mất hiệu lực:
+            // các lần lưu sau ghi thẳng, không hỏi lại
+            if matches!(mode, SaveMode::SignedCopy | SaveMode::SignedOverwrite) {
+                self.signed_overwrite_ok.insert(id, p.clone());
+            }
             self.settings.add_recent(&p);
             self.status = format!("{} {}", tr("Đã lưu", "Saved"), p.display());
             true
@@ -1566,6 +1645,7 @@ impl App {
         self.page_dialog(&ctx);
         self.close_tab_dialog(&ctx);
         self.close_app_dialog(&ctx);
+        self.signed_save_dialog(&ctx);
 
         let v: u64 = self.docs.iter().map(|d| d.ed.version()).sum::<u64>()
             + self.panes.iter().map(|p| p.tabs.len() as u64).sum::<u64>();
