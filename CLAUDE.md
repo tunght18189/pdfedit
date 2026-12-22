@@ -27,7 +27,8 @@ Máy phát triển: Windows (VS Code). Có thể tự chạy và test cả nhán
 - Clipboard: `clipboard_shortcuts: false` (main.rs) tắt Ctrl+C/X/V mặc định của egui; `ui::util::text_clipboard` xử lý thay. Đừng gỡ.
 - AI trong UI: không gọi trực tiếp `ai_text_task` ở `view.rs` (lỗi borrow E0499); đẩy qua hàng đợi `ai.pending_text`.
 - Đã xử lý, không làm lại: `-ctk q8_0` lỗi với model nhỏ (tự thử lại không cờ); TLS `UnknownIssuer` (dùng `PlatformVerifier`).
-- Sửa dấu OCR bằng AI: chỉ nhận dòng có Levenshtein (không dấu) <= max(2, len/4).
+- Sửa dấu OCR bằng AI (`ai::tasks`): chỉ nhận dòng có Levenshtein (không dấu, kể cả ä/å/ö/ü của OCR en-US) <= max(2, len/4). Nguồn đọc được ảnh thì thêm: dòng bị chặn được cắt ảnh cho AI đọc lại, chỉ nhận khi khớp lần sửa đầu và dài 0,6–1,6 lần gốc (`reread_ok`); ô bảng có mực mà OCR đọc rỗng cho AI đọc ảnh ô, chữ phải hợp bề rộng vùng mực (`cell_text_ok`). Gọi AI tự thử lại khi 429/5xx.
+- Chuyển đổi docx: không đặt `trHeight` cho hàng nhiều dòng (Word đẩy cả hàng sang trang → phình trang); ngắt trang dùng đoạn 1 pt thay đoạn sau bảng (tránh trang trắng). Biểu mẫu khung 1 cột có hàng tô màu / ≥4 hàng vẫn là bảng.
 - Linux/CI: UI test bằng Xvfb + python-xlib và server OpenAI giả. Chỉ áp dụng khi chạy trên Linux.
 - Giao việc theo lát nhỏ: dùng mẫu `docs/work-order-template.md`.
 - Bảo mật: không đụng `PdfEdit-data`; không đọc/commit `.env`, `settings.json`; không in API key ra log.
@@ -39,9 +40,9 @@ Máy phát triển: Windows (VS Code). Có thể tự chạy và test cả nhán
 
 ## Tiến độ bàn giao hiện tại
 - **Tech stack & thư viện thực tế đang dùng:** xem mục "Tech stack" ở trên.
-- **Đã hoàn thành:** v0.1.0 → v0.10.0. Chú thích, sửa chữ, OCR, thumbnail, zoom/fit, nhớ cửa sổ, app PDF mặc định, trợ lý AI, gói AI offline, WO-1→WO-7 (crash.log, Undo/Typewriter, tab/phiên, tìm kiếm, Ribbon, ký số, mật khẩu AES-256), WO-8 chuyển đổi (`src/convert/`: extract → layout/tables/scan → IR → writers docx/xlsx/md/txt/image; OCR trang scan; AI sửa OCR opt-in).
-- **Đang làm dở:** không có. v0.10.0 phát hành sau PR #15–#19 (WO-8a→8e). Chờ phản hồi dùng thật với PDF thật (hoá đơn, COA, bảng kê, scan); file hay phải chỉnh: `src/convert/layout.rs`, `src/convert/tables.rs`, `src/convert/writers/{docx,xlsx}.rs`. Thử tay: test `manual_convert` (`PDFEDIT_CONVERT_IN/OUT`, `--ignored`), mở kết quả bằng Word/Excel qua COM.
+- **Đã hoàn thành:** v0.1.0 → v0.10.1 (v0.10.1: sửa vỡ khung khi chuyển đổi biểu mẫu SDS / phiếu scan, AI đọc lại dòng & ô OCR bỏ sót, sửa crash GPU). Chú thích, sửa chữ, OCR, thumbnail, zoom/fit, nhớ cửa sổ, app PDF mặc định, trợ lý AI, gói AI offline, WO-1→WO-7 (crash.log, Undo/Typewriter, tab/phiên, tìm kiếm, Ribbon, ký số, mật khẩu AES-256), WO-8 chuyển đổi (`src/convert/`: extract → layout/tables/scan → IR → writers docx/xlsx/md/txt/image; OCR trang scan; AI sửa OCR opt-in).
+- **Đang làm dở:** không có. Chờ phản hồi dùng thật với PDF thật (hoá đơn, COA, bảng kê, scan); file hay phải chỉnh: `src/convert/layout.rs`, `src/convert/tables.rs`, `src/convert/writers/{docx,xlsx}.rs`. Thử tay: test `manual_convert` (`PDFEDIT_CONVERT_IN/OUT`, `--ignored`; `PDFEDIT_CONVERT_FMT=md,docx` chọn định dạng; `PDFEDIT_CONVERT_AI=1` hoặc `=<settings.json>` bật AI), xuất docx → PDF bằng Word COM rồi render PNG để so với bản gốc (đếm trang bằng `ComputeStatistics(2)`).
 - **Lỗi tồn đọng & Hướng đã thử nhưng chưa được:**
   - Chưa đánh giá chất lượng thật của Qwen3.5-2B khi sửa OCR; Gemini và GPU Vulkan trên Windows mới được người dùng thử kết nối, chưa đo kỹ.
-  - WO-8 mới thử bằng PDF mẫu do Word/PDFium tạo, chưa có bộ regression PDF thật. Windows OCR en-US (máy dev chưa có Tesseract `vie`) đọc sai dấu và bỏ sót số ngắn trong ô bảng — giới hạn của bộ OCR. HTML/PPTX để sau.
+  - WO-8 đã thử với 3 PDF thật (2 phiếu SDS Word, 1 phiếu xuất kho scan), chưa có bộ regression PDF thật trong repo. Windows OCR en-US (máy dev chưa có Tesseract `vie`) đọc sai dấu, bỏ sót chữ ngắn — bật AI Gemini sửa gần hết. Còn lại: phần đầu trang scan có con dấu đè (chữ con dấu lẫn vào, bố cục đầu trang lộn), chữ nghiêng nhạt ngoài bảng bị sót, chưa giữ chỉ số dưới (K₄P₂O₇). HTML/PPTX để sau.
   - Không còn bug mở. Các lỗi đã giải quyết nằm ở mục "Quy ước & cạm bẫy"; đừng thử lại hướng cũ.

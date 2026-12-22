@@ -8,8 +8,9 @@
 use super::ooxml::{encode_embedded, esc, hex, zip};
 use crate::convert::ir::{
     Align, Block, Cell, Document, Heading, ImageBlock, List, Page, Paragraph, Span, Table,
-    TextLine, reflow,
+    TextLine, VAlign, reflow,
 };
+use crate::convert::layout::list_marker;
 use anyhow::Result;
 use std::fmt::Write as _;
 
@@ -33,6 +34,11 @@ impl Default for DocxOptions {
 const NS: &str = r#"xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture""#;
 const W_NS: &str = r#"xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main""#;
 const XML_HEAD: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n";
+
+/// Đoạn trống thấp sau mỗi bảng.
+const TABLE_TRAILER: &str = r#"<w:p><w:pPr><w:spacing w:before="0" w:after="0" w:line="120" w:lineRule="exact"/></w:pPr></w:p>"#;
+/// Đoạn ngắt trang cao 1 pt (vừa khe dưới cùng của trang đầy).
+const PAGE_BREAK: &str = r#"<w:p><w:pPr><w:spacing w:before="0" w:after="0" w:line="20" w:lineRule="exact"/><w:rPr><w:sz w:val="2"/><w:szCs w:val="2"/></w:rPr></w:pPr><w:r><w:rPr><w:sz w:val="2"/><w:szCs w:val="2"/></w:rPr><w:br w:type="page"/></w:r></w:p>"#;
 
 fn tw(pt: f32) -> i64 {
     (pt * 20.0).round() as i64
@@ -76,7 +82,9 @@ impl PageSetup {
                 left: m(b.x0),
                 right: m(w - b.x1),
                 top: m(b.y0),
-                bottom: m(h - b.y1),
+                // chừa thêm chỗ ở lề dưới: chữ Word dàn dòng hơi khác PDF, trang PDF đầy kín thì
+                // một dòng dư cũng tràn sang trang mới (ngắt trang cố định nên không lệch trang)
+                bottom: (m(h - b.y1) - 14.0).max(20.0),
             },
             None => PageSetup {
                 w,
@@ -188,6 +196,25 @@ fn bullet_char(marker: &str) -> String {
     }
 }
 
+/// Font ký hiệu (Wingdings, Symbol…) chỉ vẽ đúng mã riêng của nó; PDFium thường đã đổi ký hiệu
+/// sang Unicode thật (✓ U+2713, ● …) — ghi bằng font đó thì Word hiện ô trống. Khi đó dùng font
+/// Unicode có ký hiệu.
+fn unicode_symbol_font(fam: String, text: &str) -> String {
+    let f = fam.to_ascii_lowercase();
+    let symbol_font = ["wingdings", "webdings", "zapf", "dingbats"]
+        .iter()
+        .any(|k| f.contains(k))
+        || f == "symbol";
+    let unicode = text
+        .chars()
+        .any(|c| c as u32 > 0xff && !('\u{f000}'..='\u{f0ff}').contains(&c));
+    if symbol_font && unicode {
+        "Segoe UI Symbol".into()
+    } else {
+        fam
+    }
+}
+
 /// Màu chữ đáng ghi (bỏ đen; chữ trắng ngoài ô có nền thì đổi về mặc định để không bị "mất").
 fn color_attr(c: [u8; 3], dark_bg: bool) -> Option<String> {
     let sum: u32 = c.iter().map(|&v| v as u32).sum();
@@ -205,7 +232,7 @@ impl Writer<'_> {
         if s.text.is_empty() {
             return;
         }
-        let fam = esc(&(self.family)(s));
+        let fam = esc(&unicode_symbol_font((self.family)(s), &s.text));
         out.push_str("<w:r><w:rPr>");
         let _ = write!(
             out,
@@ -410,30 +437,43 @@ impl Writer<'_> {
     }
 
     fn image(&mut self, im: &ImageBlock) {
-        let Some(img) = &im.data else { return };
-        let Ok((bytes, ext)) = encode_embedded(img) else {
-            return;
-        };
+        let max_w = self.setup.text_width();
+        let centered = (im.bbox.cx() - self.setup.w / 2.0).abs() < self.setup.w * 0.06;
+        let left = self.setup.left;
+        if let Some(x) = self.image_xml(im, max_w, left, centered) {
+            self.body.push_str(&x);
+        }
+    }
+
+    /// Đoạn chứa ảnh, rộng tối đa `max_w`, thụt lề theo vị trí ảnh so với mép trái `left`.
+    fn image_xml(
+        &mut self,
+        im: &ImageBlock,
+        max_w: f32,
+        left: f32,
+        centered: bool,
+    ) -> Option<String> {
+        let img = im.data.as_ref()?;
+        let (bytes, ext) = encode_embedded(img).ok()?;
         self.doc_pr += 1;
         let id = self.doc_pr;
         let name = format!("image{id}.{ext}");
         self.media.push((name.clone(), bytes));
-        let max_w = self.setup.text_width();
         let max_h = (self.setup.h - self.setup.top - self.setup.bottom).max(72.0);
         let (mut w, mut h) = (im.bbox.w().max(4.0), im.bbox.h().max(4.0));
         let k = (max_w / w).min(max_h / h).min(1.0);
         w *= k;
         h *= k;
-        let centered =
-            (im.bbox.cx() - self.setup.w / 2.0).abs() < self.setup.w * 0.06 && w < max_w * 0.9;
+        let centered = centered && w < max_w * 0.9;
         let indent = if centered {
             0.0
         } else {
-            (im.bbox.x0 - self.setup.left).clamp(0.0, (max_w - w).max(0.0))
+            (im.bbox.x0 - left).clamp(0.0, (max_w - w).max(0.0))
         };
         let (cx, cy) = (emu(w), emu(h));
+        let mut out = String::new();
         let _ = write!(
-            self.body,
+            out,
             r#"<w:p><w:pPr>{}{}{}</w:pPr><w:r><w:drawing><wp:inline distT="0" distB="0" distL="0" distR="0"><wp:extent cx="{cx}" cy="{cy}"/><wp:docPr id="{id}" name="Picture {id}" descr="{}"/><wp:cNvGraphicFramePr><a:graphicFrameLocks noChangeAspect="1"/></wp:cNvGraphicFramePr><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic><pic:nvPicPr><pic:cNvPr id="{id}" name="{name}"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed="rIdImg{id}"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="{cx}" cy="{cy}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>"#,
             Self::spacing(im.space_before, 0.0),
             if indent > 1.0 {
@@ -448,15 +488,121 @@ impl Writer<'_> {
             },
             esc(&im.alt)
         );
+        Some(out)
+    }
+
+    /// Giãn dòng (đơn vị 1/240) của chữ trong ô theo khoảng cách đường chân trên trang.
+    fn cell_line(c: &Cell) -> Option<i64> {
+        let mut r: Vec<f32> = c
+            .lines
+            .windows(2)
+            .filter_map(|w| {
+                let s = w[0].size().max(w[1].size());
+                let d = w[1].bbox.y1 - w[0].bbox.y1;
+                ((w[0].size() - w[1].size()).abs() < s * 0.15 && d > s * 0.9 && d < s * 2.0)
+                    .then(|| d / s)
+            })
+            .collect();
+        if r.is_empty() {
+            return None;
+        }
+        // phân vị thấp: khoảng cách giữa các mục làm trung vị bị đội lên
+        r.sort_by(f32::total_cmp);
+        let pitch = r[r.len() / 4];
+        Some(((pitch / 1.17) * 240.0).round().clamp(240.0, 480.0) as i64)
+    }
+
+    /// Một đoạn chữ trong ô. `text_left`: mép trái vùng chữ của ô trên trang (point). Ô căn trái
+    /// thì giữ thụt lề như trên trang; dòng "nhãn ⇥ giá trị" giữ tab (điểm dừng tab theo vị trí
+    /// cột giá trị, phần giá trị xuống dòng thụt treo thẳng cột).
+    fn cell_paragraph(
+        &mut self,
+        g: &[TextLine],
+        c: &Cell,
+        spacing: &str,
+        text_left: f32,
+        inner_w: f32,
+        dark: bool,
+    ) -> String {
+        let mut out = format!(r#"<w:p><w:pPr>{spacing}"#);
+        let mut spans = vec![];
+        let left_aligned = c.align == Align::Left;
+        let first = &g[0];
+        let pos = |x: f32| (x - text_left).clamp(0.0, inner_w);
+        if left_aligned && !first.tabs.is_empty() {
+            out.push_str("<w:tabs>");
+            for &x in &first.tabs {
+                let _ = write!(out, r#"<w:tab w:val="left" w:pos="{}"/>"#, tw(pos(x)));
+            }
+            out.push_str("</w:tabs>");
+            let fi = pos(first.bbox.x0);
+            let hang = first.tabs.last().map_or(fi, |&x| pos(x));
+            let _ = write!(
+                out,
+                r#"<w:ind w:left="{}" w:hanging="{}"/>"#,
+                tw(hang),
+                tw(hang - fi)
+            );
+            spans.extend(first.spans.iter().cloned());
+            if let Some(s) = spans.first_mut() {
+                s.text = s.text.trim_start().to_string();
+            }
+            if let Some(s) = spans.last_mut() {
+                s.text = s.text.trim_end().to_string();
+            }
+            let mut rest = reflow(&g[1..]);
+            if let Some(s) = rest.first_mut() {
+                s.text.insert(0, ' ');
+            }
+            spans.extend(rest);
+        } else {
+            if left_aligned {
+                let fi = pos(first.bbox.x0);
+                let left = g[1..].iter().map(|l| pos(l.bbox.x0)).fold(fi, f32::min);
+                if fi > 3.0 || left > 3.0 {
+                    let d = fi - left;
+                    let fl = if d.abs() < 2.0 {
+                        String::new()
+                    } else if d > 0.0 {
+                        format!(r#" w:firstLine="{}""#, tw(d))
+                    } else {
+                        format!(r#" w:hanging="{}""#, tw(-d))
+                    };
+                    let _ = write!(out, r#"<w:ind w:left="{}"{fl}/>"#, tw(left));
+                }
+            }
+            spans = reflow(g);
+        }
+        out.push_str(Self::jc(c.align));
+        out.push_str("</w:pPr>");
+        for s in &spans {
+            self.run(s, dark, &mut out);
+        }
+        out.push_str("</w:p>");
+        out
     }
 
     /// Chữ trong ô: tách thành nhiều đoạn ở chỗ dòng kết thúc sớm (không phải chữ tràn dòng).
     fn cell_paragraphs(c: &Cell, width: f32) -> Vec<Vec<TextLine>> {
         let mut groups: Vec<Vec<TextLine>> = vec![];
+        // mép phải chữ trong ô: dòng tràn chạm gần mép này
+        let right = c.lines.iter().map(|l| l.bbox.x1).fold(f32::MIN, f32::max);
         for (i, l) in c.lines.iter().enumerate() {
             let wrapped = i > 0 && {
                 let prev = &c.lines[i - 1];
-                prev.bbox.w() > width * 0.7 && !prev.text().trim_end().ends_with([':', '.', ';'])
+                let text = l.text();
+                let mut ws = text.split_whitespace();
+                let first = ws.next().unwrap_or("");
+                // dòng sau bắt đầu bằng ký hiệu đầu mục ("- ", "1.", "✓") là mục mới
+                let marker = list_marker(first, ws.next().is_some()).is_some();
+                // từ đầu dòng sau vừa chỗ trống cuối dòng trước → dòng trước kết thúc sớm
+                let fw = first.chars().count() as f32 * l.size().max(4.0) * 0.45;
+                let fits = prev.bbox.x1 + l.size() * 0.3 + fw < right;
+                prev.bbox.w() > width * 0.7
+                    && !prev.text().trim_end().ends_with([':', '.', ';'])
+                    && !marker
+                    && l.tabs.is_empty()
+                    && !fits
             };
             match groups.last_mut() {
                 Some(g) if wrapped => g.push(l.clone()),
@@ -525,7 +671,12 @@ impl Writer<'_> {
         let empty = Cell::default();
         for r in 0..t.rows.len() {
             out.push_str("<w:tr>");
-            let height = t.row_heights.get(r).copied().filter(|h| *h > 6.0);
+            // chiều cao tối thiểu chỉ cho hàng ngắn: hàng nhiều dòng để chữ tự quyết (Word không
+            // tách hàng có chiều cao tối thiểu lớn sang trang sau gọn gàng → trang bị đẩy, phình)
+            let short = t.rows[r]
+                .iter()
+                .all(|c| c.covered || (c.lines.len() <= 2 && c.images.is_empty()));
+            let height = t.row_heights.get(r).copied().filter(|h| *h > 6.0 && short);
             if r < t.header_rows || height.is_some() {
                 out.push_str("<w:trPr>");
                 if let Some(h) = height {
@@ -579,20 +730,38 @@ impl Writer<'_> {
                         hex(f)
                     );
                 }
-                out.push_str(r#"<w:vAlign w:val="center"/></w:tcPr>"#);
-                let jc = Self::jc(origin.align);
+                let va = match origin.valign {
+                    VAlign::Top => "top",
+                    VAlign::Center => "center",
+                    VAlign::Bottom => "bottom",
+                };
+                let _ = write!(out, r#"<w:vAlign w:val="{va}"/></w:tcPr>"#);
+                let line = Self::cell_line(origin)
+                    .map(|l| format!(r#" w:line="{l}" w:lineRule="auto""#))
+                    .unwrap_or_default();
+                let spacing = format!(r#"<w:spacing w:before="0" w:after="0"{line}/>"#);
                 let mut wrote = false;
                 if first_row && ocol == c {
-                    for g in Self::cell_paragraphs(origin, w) {
-                        let _ = write!(
-                            out,
-                            r#"<w:p><w:pPr><w:spacing w:before="0" w:after="0"/>{jc}</w:pPr>"#
-                        );
-                        for s in reflow(&g) {
-                            self.run(&s, dark, &mut out);
+                    // đoạn chữ và ảnh trong ô theo thứ tự trên → dưới
+                    let groups = Self::cell_paragraphs(origin, w);
+                    let mut imgs = origin.images.iter().peekable();
+                    let x0 = t.bbox.x0 + widths[..c].iter().sum::<f32>();
+                    for g in groups {
+                        let gy = g.first().map_or(f32::MAX, |l| l.bbox.y0);
+                        while let Some(im) = imgs.next_if(|im| im.bbox.y0 < gy) {
+                            if let Some(x) = self.image_xml(im, w - 6.0, x0 + 3.0, false) {
+                                out.push_str(&x);
+                            }
                         }
-                        out.push_str("</w:p>");
+                        let p = self.cell_paragraph(&g, origin, &spacing, x0 + 2.85, w - 5.7, dark);
+                        out.push_str(&p);
                         wrote = true;
+                    }
+                    for im in imgs {
+                        if let Some(x) = self.image_xml(im, w - 6.0, x0 + 3.0, false) {
+                            out.push_str(&x);
+                            wrote = true;
+                        }
                     }
                 }
                 if !wrote {
@@ -605,13 +774,18 @@ impl Writer<'_> {
         }
         out.push_str("</w:tbl>");
         // Word cần một đoạn sau bảng (để hai bảng liền nhau không dính vào nhau)
-        out.push_str(r#"<w:p><w:pPr><w:spacing w:before="0" w:after="0" w:line="120" w:lineRule="exact"/></w:pPr></w:p>"#);
+        out.push_str(TABLE_TRAILER);
         self.body.push_str(&out);
     }
 
+    /// Ngắt trang bằng một đoạn cao 1 pt; nếu trang kết thúc bằng bảng thì dùng luôn đoạn sau bảng.
+    /// Trang PDF đầy kín (khung bảng tới sát lề dưới) mà thêm một đoạn thường để ngắt thì đoạn đó
+    /// tràn sang trang mới rồi mới ngắt → sinh trang trắng.
     fn page_break(&mut self) {
-        self.body
-            .push_str(r#"<w:p><w:r><w:br w:type="page"/></w:r></w:p>"#);
+        if self.body.ends_with(TABLE_TRAILER) {
+            self.body.truncate(self.body.len() - TABLE_TRAILER.len());
+        }
+        self.body.push_str(PAGE_BREAK);
     }
 }
 
@@ -1018,6 +1192,104 @@ mod tests {
         assert_eq!(numbering_of("iv."), Some(("lowerRoman", "%.".into(), 4)));
         assert_eq!(numbering_of("IX."), Some(("upperRoman", "%.".into(), 9)));
         assert_eq!(numbering_of("1.2."), None);
+    }
+
+    fn line(spans: &[&str], x0: f32, y0: f32, x1: f32) -> TextLine {
+        TextLine {
+            spans: spans.iter().map(|s| Span::plain(*s)).collect(),
+            bbox: BBox::new(x0, y0, x1, y0 + 12.0),
+            tabs: vec![],
+        }
+    }
+
+    /// Trang biểu mẫu khung (phiếu an toàn hoá chất): một cột, hàng tiêu đề tô xám, ô thân dài.
+    fn form_page() -> Page {
+        let mut kv = line(&["Màu sắc\t", "Trắng"], 60.0, 86.0, 340.0);
+        kv.tabs = vec![300.0];
+        let body = Cell {
+            lines: vec![
+                line(&["Dòng dài chạm mép phải"], 53.0, 30.0, 538.0),
+                line(&["tiếp theo"], 53.0, 44.0, 120.0),
+                line(&["Dùng trong phân tích"], 53.0, 58.0, 450.0),
+                line(&["Tên: KANTO"], 53.0, 72.0, 150.0),
+                kv,
+            ],
+            valign: VAlign::Top,
+            images: vec![ImageBlock {
+                bbox: BBox::new(60.0, 100.0, 120.0, 130.0),
+                data: Some(image::RgbaImage::from_pixel(
+                    6,
+                    3,
+                    image::Rgba([255, 0, 0, 255]),
+                )),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let head = Cell {
+            lines: vec![line(&["Phần I"], 53.0, 4.0, 100.0)],
+            fill: Some([217, 217, 217]),
+            ..Default::default()
+        };
+        Page {
+            width: 595.0,
+            height: 842.0,
+            blocks: vec![Block::Table(Table {
+                rows: vec![vec![head], vec![body]],
+                bordered: true,
+                bbox: BBox::new(50.0, 0.0, 550.0, 140.0),
+                col_widths: vec![500.0],
+                row_heights: vec![20.0, 120.0],
+                ..Default::default()
+            })],
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn form_table_cells_keep_breaks_tabs_images() {
+        let doc = Document {
+            pages: vec![form_page(), form_page()],
+        };
+        let bytes = write(&doc, &DocxOptions::default(), &fam).expect("docx");
+        let d = read(&bytes, "word/document.xml");
+        assert!(super::super::xmlcheck::well_formed(&d));
+        // dòng tràn được nối, dòng kết thúc sớm thì thành đoạn mới
+        assert!(d.contains("Dòng dài chạm mép phải tiếp theo"), "{d}");
+        assert!(!d.contains("phân tích Tên"), "dòng kết thúc sớm: {d}");
+        // nhãn ⇥ giá trị: giữ tab, điểm dừng tab ở cột giá trị
+        assert!(d.contains("Màu sắc</w:t><w:tab/>"), "{d}");
+        assert!(d.contains(r#"<w:tab w:val="left" w:pos="#));
+        // chỉ hàng ngắn có chiều cao tối thiểu (mỗi trang một hàng)
+        assert_eq!(d.matches("<w:trHeight").count(), 2, "{d}");
+        assert!(d.contains(r#"<w:vAlign w:val="top"/>"#));
+        // ảnh nằm trong bảng, sau chữ của ô
+        let (t0, t1) = (
+            d.find("<w:tbl>").unwrap_or(0),
+            d.find("</w:tbl>").unwrap_or(0),
+        );
+        let img = d.find("<w:drawing>").unwrap_or(usize::MAX);
+        assert!(t0 < img && img < t1, "ảnh trong ô");
+        assert!(d.find("Trắng").unwrap_or(usize::MAX) < img);
+        // ngắt trang thay cho đoạn sau bảng (trang đầy không sinh trang trắng)
+        assert_eq!(d.matches(r#"<w:br w:type="page"/>"#).count(), 1);
+        assert!(!d.contains(&format!("{TABLE_TRAILER}{PAGE_BREAK}")));
+        assert!(d.contains(&format!("</w:tbl>{PAGE_BREAK}")));
+    }
+
+    #[test]
+    fn symbol_fonts_fall_back_for_unicode_symbols() {
+        assert_eq!(
+            unicode_symbol_font("Wingdings".into(), "✓ "),
+            "Segoe UI Symbol"
+        );
+        assert_eq!(unicode_symbol_font("Symbol".into(), "≥"), "Segoe UI Symbol");
+        // mã riêng của font ký hiệu: giữ font gốc
+        assert_eq!(
+            unicode_symbol_font("Wingdings".into(), "\u{f0fc}"),
+            "Wingdings"
+        );
+        assert_eq!(unicode_symbol_font("Arial".into(), "✓"), "Arial");
     }
 
     #[test]

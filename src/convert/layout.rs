@@ -891,6 +891,8 @@ pub fn layout_page(raw: RawPage, opt: &LayoutOptions) -> Page {
     } else {
         vec![]
     };
+    // ảnh trong ô bảng (hình đồ cảnh báo…) đi cùng ô chứ không đứng riêng trước / sau bảng
+    let images = tables::place_images(&mut found_tables, images);
     items.extend(images.iter().map(|i| Item {
         bbox: i.bbox,
         chars: 200,

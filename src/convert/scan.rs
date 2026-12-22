@@ -7,11 +7,15 @@
 use super::extract::{RawWord, Seg};
 use super::ir::BBox;
 use super::layout::Word;
-use crate::ocr::OcrResult;
+use crate::ocr::{OcrLine, OcrResult, OcrWord};
 use image::RgbaImage;
 
-/// Ngưỡng độ sáng coi là điểm tối.
+/// Ngưỡng độ sáng coi là điểm tối (có mực trong ô).
 const DARK: u32 = 140;
+/// Ngưỡng độ sáng của điểm thuộc đường kẻ: nét kẻ scan mảnh hay nhạt hơn chữ (đo trên phiếu
+/// xuất kho scan 300 dpi: nét đậm trung vị ~105, nét nhạt ~135 với 1/3 số điểm > 140, giấy ~240).
+/// Nền ô tô xám đậm hơn ngưỡng này thành mảng dày, bị loại theo `MAX_THICK`.
+const LINE_DARK: u32 = 175;
 /// nét dày hơn (điểm ảnh) thì là mảng tối, không phải đường kẻ
 const MAX_THICK: usize = 8;
 
@@ -21,7 +25,7 @@ fn dark(img: &RgbaImage, x: u32, y: u32) -> bool {
     // nền trong suốt coi như trắng
     let lum = (p[0] as u32 * 299 + p[1] as u32 * 587 + p[2] as u32 * 114) / 1000;
     let lum = (lum * a + 255 * (255 - a)) / 255;
-    lum < DARK
+    lum < LINE_DARK
 }
 
 /// Đoạn tối theo một trục: (vị trí trên trục kia, đầu, cuối) — dài ít nhất `min_len`.
@@ -161,14 +165,16 @@ pub fn rules_from_image(img: &RgbaImage, k: f32) -> Vec<Seg> {
 
 /// Ô trống của bảng kẻ trên trang scan: bộ OCR cả trang hay bỏ sót chữ ngắn sát đường kẻ, nên cắt
 /// riêng từng ô (bỏ viền, phóng to, thêm lề trắng) và nhận dạng lại. Tối đa `MAX_CELLS` ô / trang (giữ thời gian chạy).
+/// Toạ độ trả về theo điểm ảnh của `img` (để gộp vào kết quả OCR cả trang và cùng đi qua bước AI).
 pub fn ocr_empty_cells(
     img: &RgbaImage,
     k: f32,
     segs: &[Seg],
-    words: &mut Vec<RawWord>,
+    words: &[RawWord],
     recognize: &dyn Fn(&RgbaImage) -> Option<OcrResult>,
-) {
+) -> CellOcr {
     const MAX_CELLS: usize = 30;
+    let mut out = CellOcr::default();
     let mut lw: Vec<Word> = words
         .iter()
         .map(|w| Word {
@@ -213,13 +219,16 @@ pub fn ocr_empty_cells(
                 }
                 let crop = image::imageops::crop_imm(img, x0, y0, x1 - x0, y1 - y0).to_image();
                 // ô không có điểm tối nào: trống thật, khỏi OCR
-                if !crop
-                    .pixels()
-                    .any(|p| (p.0[0] as u32 + p.0[1] as u32 + p.0[2] as u32) < 3 * DARK)
-                {
+                let Some(ink) = ink_box(&crop) else {
                     continue;
-                }
+                };
                 done += 1;
+                let ink = [
+                    ink[0] + x0 as f32,
+                    ink[1] + y0 as f32,
+                    ink[2] + x0 as f32,
+                    ink[3] + y0 as f32,
+                ];
                 let scale = if crop.height() < 80 { 2 } else { 1 };
                 let big = image::imageops::resize(
                     &crop,
@@ -234,30 +243,70 @@ pub fn ocr_empty_cells(
                     image::Rgba([255, 255, 255, 255]),
                 );
                 image::imageops::overlay(&mut canvas, &big, m as i64, m as i64);
-                let Some(res) = recognize(&canvas) else {
+                let res = recognize(&canvas).filter(|r| {
+                    r.lines
+                        .iter()
+                        .flat_map(|l| &l.words)
+                        .any(|w| !w.text.trim().is_empty())
+                });
+                let Some(res) = res else {
+                    out.unread.push(ink);
                     continue;
                 };
-                let f = k / scale as f32;
+                // ảnh ô (phóng to, có lề) → điểm ảnh trang
+                let s = scale as f32;
+                let map = |v: f32, o: u32| (v - m as f32).max(0.0) / s + o as f32;
+                let to_page =
+                    |b: [f32; 4]| [map(b[0], x0), map(b[1], y0), map(b[2], x0), map(b[3], y0)];
                 for l in &res.lines {
-                    for w in &l.words {
-                        let t = w.text.trim();
-                        if t.is_empty() {
-                            continue;
-                        }
-                        let [a, b, c2, d] = w.bbox;
-                        let map = |v: f32, o: u32| (v - m as f32).max(0.0) * f + o as f32 * k;
-                        words.push(RawWord {
-                            text: t.to_string(),
-                            bbox: BBox::new(map(a, x0), map(b, y0), map(c2, x0), map(d, y0)),
-                            size: (l.size * f).clamp(4.0, 72.0),
-                            font: 0,
-                            color: [0, 0, 0],
-                        });
+                    let words: Vec<OcrWord> = l
+                        .words
+                        .iter()
+                        .filter(|w| !w.text.trim().is_empty())
+                        .map(|w| OcrWord {
+                            text: w.text.trim().to_string(),
+                            bbox: to_page(w.bbox),
+                            conf: w.conf,
+                        })
+                        .collect();
+                    if words.is_empty() {
+                        continue;
                     }
+                    out.lines.push(OcrLine {
+                        bbox: to_page(l.bbox),
+                        baseline: map(l.baseline, y0),
+                        size: l.size / s,
+                        words,
+                    });
                 }
             }
         }
     }
+    out
+}
+
+/// Kết quả đọc lại các ô bảng trống của trang scan (toạ độ điểm ảnh ảnh trang).
+#[derive(Debug, Default)]
+pub struct CellOcr {
+    /// dòng chữ đọc được trong ô
+    pub lines: Vec<OcrLine>,
+    /// khung vùng mực của các ô có mực mà bộ OCR vẫn không đọc ra chữ (chữ số đơn, chữ nhạt…)
+    pub unread: Vec<[f32; 4]>,
+}
+
+/// Khung vùng mực trong ảnh ô (bỏ ô chỉ có vài chấm bẩn).
+fn ink_box(crop: &RgbaImage) -> Option<[f32; 4]> {
+    let (mut x0, mut y0, mut x1, mut y1, mut n) = (u32::MAX, u32::MAX, 0, 0, 0usize);
+    for (x, y, p) in crop.enumerate_pixels() {
+        if (p.0[0] as u32 + p.0[1] as u32 + p.0[2] as u32) < 3 * DARK {
+            x0 = x0.min(x);
+            y0 = y0.min(y);
+            x1 = x1.max(x + 1);
+            y1 = y1.max(y + 1);
+            n += 1;
+        }
+    }
+    (n >= 8 && x1 >= x0 + 2 && y1 >= y0 + 3).then_some([x0 as f32, y0 as f32, x1 as f32, y1 as f32])
 }
 
 /// Từ OCR (điểm ảnh) → từ thô (point). Bỏ từ rỗng và từ độ tin cậy rất thấp (nhiễu).
@@ -332,6 +381,42 @@ mod tests {
         assert_eq!(v.len(), 3, "{v:?}");
         assert!((h[0].y0 - 50.5).abs() < 0.6, "{:?}", h[0]);
         assert!((h[0].x0 - 50.0).abs() < 1.0 && (h[0].x1 - 250.0).abs() < 1.0);
+    }
+
+    #[test]
+    fn inked_cells_ocr_cannot_read_are_reported() {
+        let img = page_with_grid();
+        let k = 0.5;
+        let segs = rules_from_image(&img, k);
+        // chữ đã có ở cột phải; ô trái trên có mực (chấm giả) nhưng bộ OCR không đọc ra gì,
+        // ô trái dưới trống thật
+        let w = |t: &str, x: f32, y: f32| RawWord {
+            text: t.into(),
+            bbox: BBox::new(x, y, x + 20.0, y + 8.0),
+            size: 8.0,
+            font: 0,
+            color: [0, 0, 0],
+        };
+        let words = vec![w("A1", 170.0, 60.0), w("B2", 170.0, 90.0)];
+        let calls = std::cell::Cell::new(0);
+        let none = |_: &RgbaImage| {
+            calls.set(calls.get() + 1);
+            Some(OcrResult {
+                width: 10,
+                height: 10,
+                lines: vec![],
+            })
+        };
+        let r = ocr_empty_cells(&img, k, &segs, &words, &none);
+        assert!(r.lines.is_empty());
+        assert_eq!(calls.get(), 1, "chỉ OCR ô có mực");
+        assert_eq!(r.unread.len(), 1, "{:?}", r.unread);
+        let b = r.unread[0];
+        assert!(
+            (b[0] - 120.0).abs() < 2.0 && (b[1] - 120.0).abs() < 2.0,
+            "{b:?}"
+        );
+        assert!((b[3] - 130.0).abs() < 2.0, "{b:?}");
     }
 
     #[test]
