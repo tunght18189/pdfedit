@@ -167,6 +167,8 @@ pub struct Summary {
     pub tables: usize,
     /// lỗi không chặn việc chuyển đổi (ví dụ OCR một trang lỗi)
     pub warnings: Vec<String>,
+    /// số dòng OCR được AI sửa (WO-8e, chỉ khi người dùng bật)
+    pub ai_fixed: usize,
 }
 
 /// "1-3, 5" → [0, 1, 2, 4] (bỏ trùng, bỏ số ngoài 1..=n, giữ thứ tự người dùng nhập).
@@ -335,6 +337,17 @@ pub struct Converter {
     doc: Document,
     summary: Summary,
     ocr: Option<Recognizer>,
+    ai: Option<AiFix>,
+}
+
+/// AI sửa chữ OCR của trang scan (WO-8e, mặc định tắt). Đi qua `ai::tasks::fix_ocr`: chỉ nhận
+/// dòng sửa gần giống dòng gốc (bỏ dấu), tránh AI bịa chữ. Lỗi AI không làm hỏng việc chuyển đổi:
+/// báo một lần rồi tiếp tục bằng kết quả OCR thường.
+struct AiFix {
+    cfg: crate::ai::AiConfig,
+    ep: Option<crate::ai::Endpoint>,
+    dead: bool,
+    cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
 /// Bộ nhận dạng chữ cho ảnh trang: (tên để báo lỗi, hàm nhận dạng).
@@ -353,6 +366,61 @@ impl Converter {
         ));
     }
 
+    /// Bật AI sửa chữ OCR (người dùng đã đồng ý gửi nội dung trang tới nguồn AI này).
+    pub fn set_ai(
+        &mut self,
+        cfg: crate::ai::AiConfig,
+        cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    ) {
+        self.ai = Some(AiFix {
+            cfg,
+            ep: None,
+            dead: false,
+            cancel,
+        });
+    }
+
+    /// AI soát các dòng OCR (kèm ảnh trang nếu nguồn đọc được ảnh).
+    fn ai_fix(&mut self, page: usize, img: &image::RgbaImage, res: &mut crate::ocr::OcrResult) {
+        let Some(ai) = self.ai.as_mut() else { return };
+        if ai.dead || res.lines.is_empty() || ai.cancel.load(std::sync::atomic::Ordering::Relaxed) {
+            return;
+        }
+        if ai.ep.is_none() {
+            match ai.cfg.endpoint(ai.cfg.vision()) {
+                Ok(e) => ai.ep = Some(e),
+                Err(e) => {
+                    ai.dead = true;
+                    self.summary.warnings.push(format!("AI: {e:#}"));
+                    return;
+                }
+            }
+        }
+        let Some(ep) = &ai.ep else { return };
+        let side = if ai.cfg.provider == crate::ai::Provider::Local {
+            1280
+        } else {
+            2000
+        };
+        let part = if ep.vision {
+            crate::ai::encode_image(img, side).ok()
+        } else {
+            None
+        };
+        let cancel = ai.cancel.clone();
+        match crate::ai::tasks::fix_ocr(ep, res, part.as_ref(), &move || {
+            cancel.load(std::sync::atomic::Ordering::Relaxed)
+        }) {
+            Ok(n) => self.summary.ai_fixed += n,
+            Err(e) => {
+                ai.dead = true;
+                self.summary
+                    .warnings
+                    .push(format!("AI ({} {}): {e:#}", "trang", page + 1));
+            }
+        }
+    }
+
     #[cfg(test)]
     fn set_recognizer(
         &mut self,
@@ -366,10 +434,13 @@ impl Converter {
         let Some(img) = raw.ocr_image.take() else {
             return;
         };
-        let Some((name, rec)) = &self.ocr else { return };
+        // lấy tạm bộ OCR ra để còn gọi được `self.ai_fix` (mượn `self` khả biến)
+        let Some(ocr) = self.ocr.take() else { return };
+        let (name, rec) = (&ocr.0, &ocr.1);
         let k = raw.width / img.width().max(1) as f32;
         match rec(&img) {
-            Ok(res) => {
+            Ok(mut res) => {
+                self.ai_fix(raw.index, &img, &mut res);
                 raw.words = scan::words_from_ocr(&res, k);
                 if self.opt.tables && !raw.words.is_empty() {
                     raw.segs.extend(scan::rules_from_image(&img, k));
@@ -382,6 +453,7 @@ impl Converter {
                 .warnings
                 .push(format!("OCR {} {}: {e:#}", raw.index + 1, name)),
         }
+        self.ocr = Some(ocr);
     }
 
     /// `source`: file PDF gốc (để chắc chắn không ghi đè lên nó).
@@ -406,6 +478,7 @@ impl Converter {
             doc: Document::default(),
             summary: Summary::default(),
             ocr: None,
+            ai: None,
         })
     }
 
@@ -775,6 +848,8 @@ mod tests {
         };
         let mut c = Converter::new(opt, Output::File(out.clone()), None).expect("tạo");
         c.set_recognizer(move |_| Ok(res.clone()));
+        // AI bật nhưng không dùng được: báo một cảnh báo, vẫn ra kết quả OCR như thường
+        c.set_ai(crate::ai::AiConfig::default(), Default::default());
         let raw = RawPage {
             index: 0,
             width: 300.0,
@@ -794,6 +869,7 @@ mod tests {
             (vec![0], vec![], 1),
             "{s:?}"
         );
+        assert_eq!((s.ai_fixed, s.warnings.len()), (0, 1), "{:?}", s.warnings);
         let md = std::fs::read_to_string(&out).expect("đọc");
         assert!(
             md.starts_with("Xin chào\n\n| Tên | Giá |\n| --- | ---: |\n| Táo | 5 |"),
