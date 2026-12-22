@@ -53,6 +53,12 @@ pub struct ConvertUi {
     job: Option<ConvertJob>,
     /// bộ OCR có trên máy (dò khi cần lần đầu)
     engines: Option<Vec<pdfedit::ocr::OcrEngine>>,
+    /// ✨ AI sửa chữ OCR (WO-8e): mặc định tắt
+    ai_fix: bool,
+    /// người dùng đã đồng ý gửi nội dung trang ra nguồn AI ngoài máy (trong phiên này)
+    ai_agreed: bool,
+    /// đang hỏi đồng ý
+    ai_confirm: bool,
 }
 
 impl Default for ConvertUi {
@@ -64,6 +70,9 @@ impl Default for ConvertUi {
             range: String::new(),
             job: None,
             engines: None,
+            ai_fix: false,
+            ai_agreed: false,
+            ai_confirm: false,
         }
     }
 }
@@ -139,6 +148,10 @@ impl App {
         let mut start = false;
         let mut cancel = false;
         let mut open_ocr = false;
+        let mut open_ai = false;
+        let ai_on = self.settings.ai.enabled();
+        let ai_desc = self.settings.ai.describe();
+        let ai_remote = self.settings.ai.provider != pdfedit::ai::Provider::Local;
         egui::Window::new(tr("Chuyển đổi PDF", "Convert PDF"))
             .open(&mut open)
             .collapsible(false)
@@ -228,6 +241,26 @@ impl App {
                             Some(e) => {
                                 let label = format!("{} ({}, {})", tr("Nhận dạng chữ (OCR) cho trang scan", "Recognise text (OCR) on scanned pages"), e.name(), e.default_lang());
                                 ui.checkbox(&mut c.opt.ocr, label);
+                                ui.horizontal(|ui| {
+                                    ui.add_enabled_ui(ai_on && c.opt.ocr, |ui| {
+                                        let r = ui.checkbox(&mut c.ai_fix, tr("✨ AI sửa dấu, chữ nhận nhầm của trang scan", "✨ AI fixes accents and misread text on scanned pages")).on_hover_text(tr(
+                                            "Mặc định tắt. AI soát từng dòng chữ OCR (kèm ảnh trang nếu nguồn AI đọc được ảnh). Dòng AI sửa khác quá nhiều so với chữ gốc thì giữ nguyên để tránh AI bịa chữ. Không bật thì mọi xử lý chạy trên máy.",
+                                            "Off by default. The AI checks each OCR line (with the page image if supported). Lines changed too much are kept as recognised. When off, everything runs on this computer.",
+                                        ));
+                                        // nguồn AI ngoài máy: hỏi đồng ý trước khi bật
+                                        if r.changed() && c.ai_fix && ai_remote && !c.ai_agreed {
+                                            c.ai_fix = false;
+                                            c.ai_confirm = true;
+                                        }
+                                    });
+                                    if !ai_on && ui.small_button(tr("Cài đặt AI…", "AI settings…")).clicked() {
+                                        open_ai = true;
+                                    }
+                                });
+                                if c.ai_fix && ai_on && c.opt.ocr {
+                                    let warn = if ai_remote { tr("⚠ Ảnh và chữ của trang scan sẽ rời khỏi máy, gửi tới:", "⚠ Scanned page images and text leave this computer, sent to:") } else { tr("Chạy trên máy:", "Runs on this computer:") };
+                                    ui.label(egui::RichText::new(format!("{warn} {ai_desc}")).small().weak());
+                                }
                                 if !e.has_vietnamese() {
                                     ui.label(egui::RichText::new(tr("Bộ OCR chưa có tiếng Việt: chữ có dấu có thể sai. Cài Tesseract với gói “vie” để đọc tốt hơn.", "The OCR engine has no Vietnamese: accented text may be wrong. Install Tesseract with the “vie” pack for better results.")).small().weak());
                                 }
@@ -263,6 +296,37 @@ impl App {
                     }
                 }
             });
+        if open_ai {
+            self.ai.settings_open = true;
+        }
+        if self.convert.ai_confirm {
+            let mut yes = false;
+            let mut no = false;
+            egui::Window::new(tr("Gửi nội dung trang tới AI?", "Send page content to the AI?"))
+                .collapsible(false)
+                .resizable(false)
+                .pivot(egui::Align2::CENTER_CENTER)
+                .default_pos(ctx.content_rect().center())
+                .show(ctx, |ui| {
+                    ui.label(format!(
+                        "{}\n\n{ai_desc}\n\n{}",
+                        tr(
+                            "Khi bật, ảnh và chữ nhận dạng của các trang scan sẽ được gửi tới nguồn AI sau — nội dung trang rời khỏi máy:",
+                            "When enabled, images and recognised text of scanned pages are sent to this AI provider — page content leaves this computer:"
+                        ),
+                        tr("Chỉ bật với tài liệu được phép chia sẻ. Trang có sẵn chữ (không phải scan) không bị gửi.", "Only enable for documents you may share. Pages that already have text (not scans) are not sent.")
+                    ));
+                    ui.horizontal(|ui| {
+                        yes = ui.button(tr("Đồng ý, bật AI", "Agree, enable AI")).clicked();
+                        no = ui.button(tr("Không", "No")).clicked();
+                    });
+                });
+            if yes || no {
+                self.convert.ai_confirm = false;
+                self.convert.ai_agreed |= yes;
+                self.convert.ai_fix = yes;
+            }
+        }
         if open_ocr {
             self.open_ocr(false);
         }
@@ -340,6 +404,12 @@ impl App {
         let (wtx, rx) = channel::<Event>();
         let cancel = Arc::new(AtomicBool::new(false));
         let c2 = cancel.clone();
+        let ai_cfg = (self.convert.ai_fix
+            && opt.ocr
+            && self.settings.ai.enabled()
+            && (self.convert.ai_agreed
+                || self.settings.ai.provider == pdfedit::ai::Provider::Local))
+            .then(|| self.settings.ai.clone());
         std::thread::spawn(move || {
             let mut conv = match Converter::new(opt, out, src.as_deref()) {
                 Ok(c) => c,
@@ -353,6 +423,9 @@ impl App {
             {
                 let lang = e.default_lang();
                 conv.set_ocr(e, lang);
+                if let Some(cfg) = ai_cfg {
+                    conv.set_ai(cfg, c2.clone());
+                }
             }
             while let Ok(raw) = wrx.recv() {
                 if c2.load(Ordering::Relaxed) {
@@ -496,6 +569,13 @@ impl App {
                     tr("trang", "pages"),
                     target
                 );
+                if s.ai_fixed > 0 {
+                    msg.push_str(&format!(
+                        " {} {}.",
+                        tr("AI đã sửa dòng:", "AI fixed lines:"),
+                        s.ai_fixed
+                    ));
+                }
                 if !s.ocr_pages.is_empty() {
                     msg.push_str(&format!(
                         " {} {}.",
