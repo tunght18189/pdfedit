@@ -298,6 +298,19 @@ pub struct Cell {
     pub align: Align,
     /// màu nền ô (nếu có)
     pub fill: Option<[u8; 3]>,
+    /// căn dọc chữ trong ô
+    pub valign: VAlign,
+    /// ảnh nằm trong ô (hình đồ cảnh báo, logo…), xếp theo vị trí trên trang
+    pub images: Vec<ImageBlock>,
+}
+
+/// Căn dọc chữ trong ô bảng.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum VAlign {
+    Top,
+    #[default]
+    Center,
+    Bottom,
 }
 
 impl Default for Cell {
@@ -309,6 +322,8 @@ impl Default for Cell {
             covered: false,
             align: Align::Left,
             fill: None,
+            valign: VAlign::Center,
+            images: vec![],
         }
     }
 }
@@ -353,7 +368,7 @@ impl Table {
     }
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct ImageBlock {
     pub bbox: BBox,
     /// mô tả ngắn (có thể rỗng)

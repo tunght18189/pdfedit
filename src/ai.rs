@@ -298,6 +298,12 @@ fn server_error(status: u16, body: &str) -> anyhow::Error {
     anyhow!("Máy chủ AI báo lỗi {status}: {msg}{hint}")
 }
 
+/// Thời gian chờ (ms) trước mỗi lần thử lại khi máy chủ AI quá tải tạm thời.
+#[cfg(not(test))]
+const RETRY_DELAYS: [u64; 3] = [2_000, 5_000, 12_000];
+#[cfg(test)]
+const RETRY_DELAYS: [u64; 3] = [10, 10, 10];
+
 /// Gửi hội thoại, nhận câu trả lời từng đoạn (`on_delta` trả false để dừng).
 /// Trả về toàn bộ câu trả lời (đã bỏ phần suy nghĩ `<think>…</think>` nếu có).
 pub fn chat(
@@ -329,15 +335,29 @@ pub fn chat(
         _ => {}
     }
     let url = format!("{}/chat/completions", ep.base);
-    let mut req = agent(Duration::from_secs(600))
-        .post(&url)
-        .header("Content-Type", "application/json");
-    if !ep.key.is_empty() {
-        req = req.header("Authorization", &format!("Bearer {}", ep.key));
-    }
-    let resp = req
-        .send(body.to_string())
-        .map_err(|e| anyhow!("Không kết nối được máy chủ AI ({url}): {e}"))?;
+    let payload = body.to_string();
+    // máy chủ quá tải / giới hạn tần suất tạm thời (Gemini hay trả 503 "high demand"): thử lại
+    // sau vài giây, trước khi nhận chữ nên không lặp nội dung
+    let mut attempt = 0;
+    let resp = loop {
+        let mut req = agent(Duration::from_secs(600))
+            .post(&url)
+            .header("Content-Type", "application/json");
+        if !ep.key.is_empty() {
+            req = req.header("Authorization", &format!("Bearer {}", ep.key));
+        }
+        let resp = req
+            .send(&payload)
+            .map_err(|e| anyhow!("Không kết nối được máy chủ AI ({url}): {e}"))?;
+        let s = resp.status().as_u16();
+        match RETRY_DELAYS.get(attempt) {
+            Some(&d) if [429, 500, 502, 503, 504].contains(&s) => {
+                attempt += 1;
+                std::thread::sleep(Duration::from_millis(d));
+            }
+            _ => break resp,
+        }
+    };
     let status = resp.status().as_u16();
     let mut body = resp.into_body();
     if status >= 400 {

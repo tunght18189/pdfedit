@@ -232,7 +232,16 @@ impl Ctx<'_> {
                     .collect();
                 let mut out = vec![row_md(&t.rows[0]), format!("|{sep}")];
                 out.extend(t.rows[1..].iter().map(row_md));
-                out.join("\n")
+                let mut s = out.join("\n");
+                // ảnh trong ô: bảng Markdown không chứa được khối ảnh, ghi ngay sau bảng
+                for im in t.rows.iter().flatten().flat_map(|c| &c.images) {
+                    let m = self.block(&Block::Image(im.clone()));
+                    if !m.is_empty() {
+                        s.push_str("\n\n");
+                        s.push_str(&m);
+                    }
+                }
+                s
             }
             Block::Image(im) => {
                 let alt = im.alt.replace(['[', ']'], "");

@@ -380,8 +380,15 @@ impl Converter {
         });
     }
 
-    /// AI soát các dòng OCR (kèm ảnh trang nếu nguồn đọc được ảnh).
-    fn ai_fix(&mut self, page: usize, img: &image::RgbaImage, res: &mut crate::ocr::OcrResult) {
+    /// AI soát các dòng OCR (kèm ảnh trang nếu nguồn đọc được ảnh), rồi đọc từ ảnh các ô bảng có
+    /// mực mà bộ OCR không đọc ra (`unread`, khung vùng mực theo điểm ảnh `img`).
+    fn ai_fix(
+        &mut self,
+        page: usize,
+        img: &image::RgbaImage,
+        res: &mut crate::ocr::OcrResult,
+        unread: &[[f32; 4]],
+    ) {
         let Some(ai) = self.ai.as_mut() else { return };
         if ai.dead || res.lines.is_empty() || ai.cancel.load(std::sync::atomic::Ordering::Relaxed) {
             return;
@@ -397,20 +404,37 @@ impl Converter {
             }
         }
         let Some(ep) = &ai.ep else { return };
-        let side = if ai.cfg.provider == crate::ai::Provider::Local {
-            1280
-        } else {
-            2000
-        };
-        let part = if ep.vision {
-            crate::ai::encode_image(img, side).ok()
-        } else {
-            None
-        };
+        let side = crate::ai::tasks::page_image_side(ai.cfg.provider);
         let cancel = ai.cancel.clone();
-        match crate::ai::tasks::fix_ocr(ep, res, part.as_ref(), &move || {
-            cancel.load(std::sync::atomic::Ordering::Relaxed)
-        }) {
+        let c2 = cancel.clone();
+        let fixed = crate::ai::tasks::fix_ocr(ep, res, Some(img), side, &move || {
+            c2.load(std::sync::atomic::Ordering::Relaxed)
+        })
+        .and_then(|n| {
+            if unread.is_empty() || cancel.load(std::sync::atomic::Ordering::Relaxed) {
+                return Ok(n);
+            }
+            let got = crate::ai::tasks::read_cells(ep, img, unread)?;
+            let mut added = 0;
+            for (b, t) in unread.iter().zip(got) {
+                let Some(t) = t else { continue };
+                let mut words = vec![crate::ocr::OcrWord {
+                    text: t.clone(),
+                    bbox: *b,
+                    conf: -1.0,
+                }];
+                crate::ai::tasks::set_line_text(&mut words, &t);
+                res.lines.push(crate::ocr::OcrLine {
+                    bbox: *b,
+                    baseline: b[3],
+                    size: b[3] - b[1],
+                    words,
+                });
+                added += 1;
+            }
+            Ok(n + added)
+        });
+        match fixed {
             Ok(n) => self.summary.ai_fixed += n,
             Err(e) => {
                 ai.dead = true;
@@ -440,13 +464,18 @@ impl Converter {
         let k = raw.width / img.width().max(1) as f32;
         match rec(&img) {
             Ok(mut res) => {
-                self.ai_fix(raw.index, &img, &mut res);
-                raw.words = scan::words_from_ocr(&res, k);
-                if self.opt.tables && !raw.words.is_empty() {
+                let words = scan::words_from_ocr(&res, k);
+                let mut unread = vec![];
+                if self.opt.tables && !words.is_empty() {
                     raw.segs.extend(scan::rules_from_image(&img, k));
+                    // chữ đọc lại trong ô bảng trống gộp vào kết quả trang để cùng qua bước AI
                     let cell = |im: &image::RgbaImage| rec(im).ok();
-                    scan::ocr_empty_cells(&img, k, &raw.segs, &mut raw.words, &cell);
+                    let cells = scan::ocr_empty_cells(&img, k, &raw.segs, &words, &cell);
+                    res.lines.extend(cells.lines);
+                    unread = cells.unread;
                 }
+                self.ai_fix(raw.index, &img, &mut res, &unread);
+                raw.words = scan::words_from_ocr(&res, k);
             }
             Err(e) => self
                 .summary
@@ -1001,12 +1030,44 @@ mod tests {
             .map(|s| s.to_string_lossy().into_owned())
             .unwrap_or_default();
         let png = std::env::var("PDFEDIT_CONVERT_PNG").is_ok();
-        let formats: &[Format] = if png {
-            &[Format::Png]
+        let all = [Format::Docx, Format::Xlsx, Format::Markdown, Format::Txt];
+        // PDFEDIT_CONVERT_FMT=md,docx: chỉ xuất các định dạng này (bật AI thì mỗi định dạng gọi AI lại)
+        let pick = std::env::var("PDFEDIT_CONVERT_FMT").unwrap_or_default();
+        let formats: Vec<Format> = if png {
+            vec![Format::Png]
+        } else if pick.is_empty() {
+            all.to_vec()
         } else {
-            &[Format::Docx, Format::Xlsx, Format::Markdown, Format::Txt]
+            all.into_iter()
+                .filter(|f| pick.split(',').any(|p| p.trim() == f.ext()))
+                .collect()
         };
-        for &f in formats {
+        // PDFEDIT_CONVERT_AI=1: AI sửa chữ OCR theo mục `ai` trong settings.json của PdfEdit
+        // (thư mục dữ liệu mặc định); PDFEDIT_CONVERT_AI=<đường dẫn settings.json>: file khác.
+        // Không in key ra log.
+        let ai_cfg = std::env::var("PDFEDIT_CONVERT_AI").ok().map(|v| {
+            let f = if v.ends_with(".json") {
+                PathBuf::from(v)
+            } else {
+                crate::paths::paths().data_dir.join("settings.json")
+            };
+            let v: serde_json::Value = std::fs::read_to_string(f)
+                .ok()
+                .and_then(|s| serde_json::from_str(&s).ok())
+                .expect("đọc settings.json");
+            let cfg: crate::ai::AiConfig =
+                serde_json::from_value(v["ai"].clone()).expect("mục ai trong settings.json");
+            assert!(
+                cfg.enabled(),
+                "AI chưa được cấu hình trong PdfEdit: nguồn {:?}, có key Gemini: {}, có mô hình ngoại tuyến: {}",
+                cfg.provider,
+                !cfg.gemini_key.trim().is_empty(),
+                crate::ai::local::model_path(&cfg).is_some()
+            );
+            eprintln!("AI: {:?}, đọc ảnh: {}", cfg.provider, cfg.vision());
+            cfg
+        });
+        for f in formats {
             let opt = Options {
                 format: f,
                 dpi: std::env::var("PDFEDIT_CONVERT_DPI")
@@ -1026,13 +1087,19 @@ mod tests {
             let mut c = Converter::new(opt, target, Some(Path::new(&inp))).expect("tạo");
             if let Some(e) = &engine {
                 c.set_ocr(e.clone(), e.default_lang());
+                if let Some(cfg) = &ai_cfg {
+                    c.set_ai(cfg.clone(), Default::default());
+                }
             }
             for i in 0..ed.page_count() {
                 c.push(extract_page(&ed, i, &opt.extract_options()).expect("trích"))
                     .expect("trang");
             }
             let s = c.finish().expect("ghi");
-            eprintln!("OCR trang {:?}, cảnh báo {:?}", s.ocr_pages, s.warnings);
+            eprintln!(
+                "OCR trang {:?}, AI sửa {} dòng, cảnh báo {:?}",
+                s.ocr_pages, s.ai_fixed, s.warnings
+            );
             eprintln!(
                 "{:?}: {} trang, {} bảng, {:?}",
                 f, s.pages, s.tables, s.files

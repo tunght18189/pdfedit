@@ -7,7 +7,7 @@
 //!   danh sách gạch đầu dòng và cặp "nhãn: giá trị".
 
 use super::extract::{Fill, FontInfo, Seg};
-use super::ir::{Align, BBox, Cell, Table, TextLine};
+use super::ir::{Align, BBox, Cell, ImageBlock, Table, TextLine, VAlign};
 use super::layout::{LineSeg, Word, list_marker, seg_line, words_to_lines};
 
 /// sai số gộp nét thẳng hàng (point)
@@ -172,6 +172,27 @@ fn cell_align(lines: &[TextLine], b: &BBox) -> Align {
         Align::Right
     } else {
         Align::Left
+    }
+}
+
+/// Căn dọc chữ trong ô theo khoảng trống trên / dưới (ô cao hơn chữ rõ rệt mới tính).
+fn cell_valign(lines: &[TextLine], b: &BBox) -> VAlign {
+    let (Some(first), Some(last)) = (lines.first(), lines.last()) else {
+        return VAlign::Center;
+    };
+    let size = lines
+        .iter()
+        .map(TextLine::size)
+        .fold(0.0, f32::max)
+        .max(4.0);
+    let top = first.bbox.y0 - b.y0;
+    let bottom = b.y1 - last.bbox.y1;
+    if (top - bottom).abs() < size * 0.6 {
+        VAlign::Center
+    } else if top < bottom {
+        VAlign::Top
+    } else {
+        VAlign::Bottom
     }
 }
 
@@ -367,16 +388,21 @@ fn grid_table(
                 .map(|f| f.color);
             rows[r][c] = Cell {
                 align: cell_align(&lines, &b),
+                valign: cell_valign(&lines, &b),
                 lines,
                 row_span: (o.2 - o.0 + 1) as u16,
                 col_span: (o.3 - o.1 + 1) as u16,
                 covered: false,
                 fill,
+                images: vec![],
             };
         }
     }
-    // khung bao văn bản (viền trang, hộp ghi chú) chứ không phải bảng
-    if filled < 2 || (nc <= 2 && max_lines > 12) {
+    // khung bao văn bản (viền trang, hộp ghi chú) chứ không phải bảng. Biểu mẫu khung (phiếu an
+    // toàn hoá chất…: hàng tiêu đề tô màu, nhiều mục kẻ ngang) vẫn là bảng dù ô dài.
+    let any_fill = rows.iter().flatten().any(|c| c.fill.is_some());
+    let form = any_fill || nr >= 4;
+    if filled < 2 || (nc <= 2 && max_lines > 12 && !form) {
         return None;
     }
     let mut k = 0;
@@ -393,6 +419,56 @@ fn grid_table(
         row_heights: ys.windows(2).map(|w| w[1] - w[0]).collect(),
         space_before: 0.0,
     })
+}
+
+/// Đưa ảnh nằm trong ô bảng có kẻ (tâm ảnh trong ô) vào ô đó để ảnh không bị đẩy ra trước / sau
+/// bảng. Trả về các ảnh còn lại.
+pub fn place_images(tables: &mut [Table], images: Vec<ImageBlock>) -> Vec<ImageBlock> {
+    let mut rest = vec![];
+    'img: for im in images {
+        let (cx, cy) = (im.bbox.cx(), im.bbox.cy());
+        for t in tables.iter_mut() {
+            let nc = t.columns();
+            if !t.bordered
+                || !t.bbox.contains_pt(cx, cy)
+                || t.col_widths.len() != nc
+                || t.row_heights.len() != t.rows.len()
+            {
+                continue;
+            }
+            let edges = |start: f32, sizes: &[f32]| -> Vec<f32> {
+                std::iter::once(start)
+                    .chain(sizes.iter().scan(start, |acc, s| {
+                        *acc += s;
+                        Some(*acc)
+                    }))
+                    .collect()
+            };
+            let xs = edges(t.bbox.x0, &t.col_widths);
+            let ys = edges(t.bbox.y0, &t.row_heights);
+            let locate = |v: f32, e: &[f32]| e.windows(2).position(|w| v >= w[0] && v < w[1]);
+            let (Some(r), Some(c)) = (locate(cy, &ys), locate(cx, &xs)) else {
+                continue;
+            };
+            // ô gốc phủ (r, c)
+            for orow in (0..=r).rev() {
+                for ocol in (0..=c).rev() {
+                    let cell = &t.rows[orow][ocol];
+                    if !cell.covered
+                        && orow + cell.row_span.max(1) as usize > r
+                        && ocol + cell.col_span.max(1) as usize > c
+                    {
+                        let cell = &mut t.rows[orow][ocol];
+                        cell.images.push(im);
+                        cell.images.sort_by(|a, b| a.bbox.y0.total_cmp(&b.bbox.y0));
+                        continue 'img;
+                    }
+                }
+            }
+        }
+        rest.push(im);
+    }
+    rest
 }
 
 // ------------------------------------------------------------------ bảng không kẻ
@@ -842,6 +918,41 @@ mod tests {
         words.push(word("x", 50.0, 500.0));
         assert!(ruled(&segs, &[], &mut words, &[]).is_empty());
         assert_eq!(words.len(), 21);
+    }
+
+    #[test]
+    fn framed_form_with_shaded_headings_is_a_table() {
+        // phiếu an toàn hoá chất: khung một cột, hàng tiêu đề tô xám, ô thân hơn 12 dòng
+        let segs = grid(&[30.0, 565.0], &[30.0, 50.0, 400.0, 420.0, 812.0]);
+        let mut words: Vec<Word> = (0..20)
+            .map(|i| word("chu", 50.0, 55.0 + i as f32 * 15.0))
+            .collect();
+        words.push(word("Phan", 50.0, 35.0));
+        words.push(word("Phan", 50.0, 405.0));
+        let fills = vec![Fill {
+            bbox: BBox::new(30.0, 30.0, 565.0, 50.0),
+            color: [217, 217, 217],
+        }];
+        let t = ruled(&segs, &fills, &mut words, &[]);
+        assert_eq!(t.len(), 1);
+        assert_eq!(t[0].rows.len(), 4);
+        assert_eq!(t[0].rows[1][0].valign, VAlign::Top);
+        assert!(words.is_empty());
+    }
+
+    #[test]
+    fn images_inside_cells_move_into_the_cell() {
+        let segs = grid(&[50.0, 150.0, 250.0], &[100.0, 120.0, 200.0]);
+        let mut words = vec![word("a", 55.0, 105.0), word("b", 155.0, 125.0)];
+        let mut t = ruled(&segs, &[], &mut words, &[]);
+        let im = |x: f32, y: f32| ImageBlock {
+            bbox: BBox::new(x, y, x + 30.0, y + 30.0),
+            ..Default::default()
+        };
+        let rest = place_images(&mut t, vec![im(160.0, 140.0), im(400.0, 400.0)]);
+        assert_eq!(rest.len(), 1, "ảnh ngoài bảng giữ nguyên");
+        assert_eq!(t[0].rows[1][1].images.len(), 1);
+        assert!(t[0].rows[1][0].images.is_empty());
     }
 
     fn seg(t: &str, x: f32, y: f32) -> LineSeg {

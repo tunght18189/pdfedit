@@ -301,23 +301,15 @@ impl App {
                             }
                         }
                         if let Some(e) = &ep {
-                            let part = if e.vision {
-                                pdfedit::ai::encode_image(
-                                    &img,
-                                    if cfg.provider == pdfedit::ai::Provider::Local {
-                                        1280
-                                    } else {
-                                        2000
-                                    },
-                                )
-                                .ok()
-                            } else {
-                                None
-                            };
+                            let side = pdfedit::ai::tasks::page_image_side(cfg.provider);
                             let c3 = c2.clone();
-                            match pdfedit::ai::tasks::fix_ocr(e, res, part.as_ref(), &move || {
-                                c3.load(Ordering::Relaxed)
-                            }) {
+                            match pdfedit::ai::tasks::fix_ocr(
+                                e,
+                                res,
+                                Some(&img),
+                                side,
+                                &move || c3.load(Ordering::Relaxed),
+                            ) {
                                 Ok(n) => note.0 = n,
                                 Err(err) => note.1 = Some(format!("{err:#}")),
                             }
