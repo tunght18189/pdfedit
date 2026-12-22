@@ -39,8 +39,9 @@ Máy phát triển: Windows (VS Code). Có thể tự chạy và test cả nhán
 
 ## Tiến độ bàn giao hiện tại
 - **Tech stack & thư viện thực tế đang dùng:** xem mục "Tech stack" ở trên.
-- **Đã hoàn thành:** v0.1.0 → v0.9.0. Chú thích, sửa chữ, OCR, thumbnail, zoom/fit, nhớ cửa sổ, app PDF mặc định, trợ lý AI (hỏi đáp/tóm tắt/dịch/✨ AI khi sửa chữ), OCR + AI sửa dấu, gói AI offline (tải resume, tự tắt server khi thoát, "Không nhả RAM", tự nạp trước), sửa lỗi dán chữ.
-- **Đang làm dở:** không có. v0.9.0 vừa phát hành (commit 9c71d12), CI xanh. Chờ phản hồi dùng thật; file hay phải sửa: `src/ui/aiui.rs`, `src/ai/local.rs`, `src/ai/tasks.rs`.
+- **Đã hoàn thành:** v0.1.0 → v0.10.0. Chú thích, sửa chữ, OCR, thumbnail, zoom/fit, nhớ cửa sổ, app PDF mặc định, trợ lý AI, gói AI offline, WO-1→WO-7 (crash.log, Undo/Typewriter, tab/phiên, tìm kiếm, Ribbon, ký số, mật khẩu AES-256), WO-8 chuyển đổi (`src/convert/`: extract → layout/tables/scan → IR → writers docx/xlsx/md/txt/image; OCR trang scan; AI sửa OCR opt-in).
+- **Đang làm dở:** không có. v0.10.0 phát hành sau PR #15–#19 (WO-8a→8e). Chờ phản hồi dùng thật với PDF thật (hoá đơn, COA, bảng kê, scan); file hay phải chỉnh: `src/convert/layout.rs`, `src/convert/tables.rs`, `src/convert/writers/{docx,xlsx}.rs`. Thử tay: test `manual_convert` (`PDFEDIT_CONVERT_IN/OUT`, `--ignored`), mở kết quả bằng Word/Excel qua COM.
 - **Lỗi tồn đọng & Hướng đã thử nhưng chưa được:**
   - Chưa đánh giá chất lượng thật của Qwen3.5-2B khi sửa OCR; Gemini và GPU Vulkan trên Windows mới được người dùng thử kết nối, chưa đo kỹ.
+  - WO-8 mới thử bằng PDF mẫu do Word/PDFium tạo, chưa có bộ regression PDF thật. Windows OCR en-US (máy dev chưa có Tesseract `vie`) đọc sai dấu và bỏ sót số ngắn trong ô bảng — giới hạn của bộ OCR. HTML/PPTX để sau.
   - Không còn bug mở. Các lỗi đã giải quyết nằm ở mục "Quy ước & cạm bẫy"; đừng thử lại hướng cũ.
