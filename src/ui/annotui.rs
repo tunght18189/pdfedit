@@ -1601,16 +1601,44 @@ impl App {
     }
 
     /// Thanh chú thích dọc bên phải (chế độ Ribbon, kiểu Bluebeam Revu).
+    /// Gọn 1 cột icon; thuộc tính (màu, nét, phông…) mở trong cửa sổ nổi bằng nút 🎨.
     pub(super) fn annot_side(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        let open_id = egui::Id::unique("annot_props_open");
+        let mut open = ctx.data(|d| d.get_temp::<bool>(open_id)).unwrap_or(false);
         egui::ScrollArea::vertical()
             .id_salt("annot_side")
             .show(ui, |ui| {
-                ui.strong(tr("Chú thích", "Comment"));
-                ui.horizontal_wrapped(|ui| self.annot_tool_buttons(ui, ctx));
+                ui.spacing_mut().item_spacing = Vec2::splat(2.0);
+                ui.vertical(|ui| self.annot_tool_buttons(ui, ctx));
                 ui.separator();
-                ui.strong(tr("Thuộc tính", "Properties"));
-                ui.horizontal_wrapped(|ui| self.annot_style_section(ui));
+                let btn = egui::Button::selectable(open, egui::RichText::new("🎨").size(18.0))
+                    .min_size(Vec2::splat(26.0));
+                if ui
+                    .add(btn)
+                    .on_hover_text(tr(
+                        "Thuộc tính chú thích (màu, nét, độ đậm, phông chữ)",
+                        "Comment properties (colour, width, opacity, font)",
+                    ))
+                    .clicked()
+                {
+                    open = !open;
+                }
             });
+        if open {
+            let panel_left = ui.max_rect().left();
+            egui::Window::new(tr("Thuộc tính chú thích", "Comment properties"))
+                .open(&mut open)
+                .collapsible(true)
+                .resizable(false)
+                .default_width(300.0)
+                .pivot(egui::Align2::RIGHT_TOP)
+                .default_pos(egui::pos2(panel_left - 8.0, ui.max_rect().top() + 8.0))
+                .show(ctx, |ui| {
+                    ui.set_max_width(300.0);
+                    ui.horizontal_wrapped(|ui| self.annot_style_section(ui));
+                });
+        }
+        ctx.data_mut(|d| d.insert_temp(open_id, open));
     }
 
     /// Menu Chú thích.

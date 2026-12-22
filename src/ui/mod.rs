@@ -1554,10 +1554,10 @@ impl App {
         }
         if self.settings.show_annot_bar && !self.fullscreen {
             if self.settings.ribbon {
-                // chế độ Ribbon: thanh chú thích dọc bên phải, không tốn chiều cao
+                // chế độ Ribbon: thanh chú thích dọc bên phải, gọn 1 cột icon (26 px + lề)
                 egui::Panel::right("annotside")
-                    .resizable(true)
-                    .default_size(230.0)
+                    .resizable(false)
+                    .exact_size(42.0)
                     .show(ui, |ui| self.annot_side(ui, &ctx));
             } else {
                 egui::Panel::top("annotbar").show(ui, |ui| self.annot_bar(ui, &ctx));
