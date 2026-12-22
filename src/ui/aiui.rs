@@ -890,6 +890,9 @@ fn local_section(ui: &mut egui::Ui, a: &mut AiUi, c: &mut AiConfig, start: &mut 
     ui.collapsing(tr("Tuỳ chọn nâng cao", "Advanced"), |ui| {
         ui.checkbox(&mut c.use_gpu, tr("Dùng card đồ hoạ (Vulkan) nếu có", "Use the graphics card (Vulkan) if available"))
             .on_hover_text(tr("Bỏ chọn nếu máy bị treo hoặc lỗi khi chạy AI. Đổi lựa chọn này cần tải lại llama-server (🔄 Cập nhật).", "Untick if the computer hangs or errors when running AI."));
+        if c.use_gpu {
+            ui.colored_label(RED, tr("⚠ Cần card từ 4 GB VRAM trở lên. Card yếu (ví dụ 2 GB) có thể làm PdfEdit đóng đột ngột.", "⚠ Needs a graphics card with 4 GB+ VRAM. Weaker cards (e.g. 2 GB) can make PdfEdit close suddenly."));
+        }
         let mut keep = c.idle_min == 0;
         if ui
             .checkbox(&mut keep, tr("Không nhả RAM: giữ mô hình luôn sẵn sàng (máy nhiều RAM)", "Never free RAM: keep the model loaded (plenty of RAM)"))

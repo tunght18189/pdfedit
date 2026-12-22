@@ -58,7 +58,7 @@ impl Default for AiConfig {
             custom_model: String::new(),
             custom_vision: false,
             local_model: String::new(),
-            use_gpu: true,
+            use_gpu: false,
             idle_min: 3,
             ctx: 8192,
         }

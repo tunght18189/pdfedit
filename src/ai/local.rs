@@ -475,6 +475,10 @@ fn start_with(exe: &Path, model: &Path, mmproj: Option<&Path>, gpu: bool, cfg: &
     }
     if !gpu {
         cmd.args(["-dev", "none"]);
+    } else if cfg.ctx > 8192 {
+        // GPU dùng chung với giao diện (egui-wgpu): ngữ cảnh lớn mà để KV-cache trong VRAM sẽ
+        // chiếm hết bộ nhớ đồ hoạ, wgpu không cấp được buffer và app panic. Giữ KV-cache ở RAM.
+        cmd.arg("-nkvo");
     }
     if let Some(d) = exe.parent() {
         cmd.current_dir(d);
