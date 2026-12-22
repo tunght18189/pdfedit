@@ -25,6 +25,7 @@ Máy phát triển: Windows (VS Code). Có thể tự chạy và test cả nhán
 - `cargo fmt` trước khi commit. Không `unwrap()` trong code UI. Chữ giao diện: tiếng Việt có dấu.
 - Tìm hàm bằng Grep trước, chỉ đọc đúng vùng cần sửa. Bỏ qua `third_party/`, `target/`.
 - Clipboard: `clipboard_shortcuts: false` (main.rs) tắt Ctrl+C/X/V mặc định của egui; `ui::util::text_clipboard` xử lý thay. Đừng gỡ.
+- Lưu file có chữ ký số (`/ByteRange`, vd. giấy phép Sở ký CAdES): `save_doc_ex` không ghi đè ngay mà mở `signed_save_dialog` (bản sao / ghi đè hỏng chữ ký / huỷ), nhớ đồng ý theo tài liệu ở `signed_overwrite_ok`. "Không lưu được" trên file ký số là do chặn này, không phải file bị khóa.
 - AI trong UI: không gọi trực tiếp `ai_text_task` ở `view.rs` (lỗi borrow E0499); đẩy qua hàng đợi `ai.pending_text`.
 - Đã xử lý, không làm lại: `-ctk q8_0` lỗi với model nhỏ (tự thử lại không cờ); TLS `UnknownIssuer` (dùng `PlatformVerifier`).
 - Sửa dấu OCR bằng AI (`ai::tasks`): chỉ nhận dòng có Levenshtein (không dấu, kể cả ä/å/ö/ü của OCR en-US) <= max(2, len/4). Nguồn đọc được ảnh thì thêm: dòng bị chặn được cắt ảnh cho AI đọc lại, chỉ nhận khi khớp lần sửa đầu và dài 0,6–1,6 lần gốc (`reread_ok`); ô bảng có mực mà OCR đọc rỗng cho AI đọc ảnh ô, chữ phải hợp bề rộng vùng mực (`cell_text_ok`). Gọi AI tự thử lại khi 429/5xx.
@@ -40,7 +41,7 @@ Máy phát triển: Windows (VS Code). Có thể tự chạy và test cả nhán
 
 ## Tiến độ bàn giao hiện tại
 - **Tech stack & thư viện thực tế đang dùng:** xem mục "Tech stack" ở trên.
-- **Đã hoàn thành:** v0.1.0 → v0.10.1 (v0.10.1: sửa vỡ khung khi chuyển đổi biểu mẫu SDS / phiếu scan, AI đọc lại dòng & ô OCR bỏ sót, sửa crash GPU). Chú thích, sửa chữ, OCR, thumbnail, zoom/fit, nhớ cửa sổ, app PDF mặc định, trợ lý AI, gói AI offline, WO-1→WO-7 (crash.log, Undo/Typewriter, tab/phiên, tìm kiếm, Ribbon, ký số, mật khẩu AES-256), WO-8 chuyển đổi (`src/convert/`: extract → layout/tables/scan → IR → writers docx/xlsx/md/txt/image; OCR trang scan; AI sửa OCR opt-in).
+- **Đã hoàn thành:** v0.1.0 → v0.10.2 (v0.10.1: sửa vỡ khung khi chuyển đổi biểu mẫu SDS / phiếu scan, AI đọc lại dòng & ô OCR bỏ sót, sửa crash GPU; v0.10.2: hộp chọn lưu bản sao / ghi đè khi file có chữ ký số). Chú thích, sửa chữ, OCR, thumbnail, zoom/fit, nhớ cửa sổ, app PDF mặc định, trợ lý AI, gói AI offline, WO-1→WO-7 (crash.log, Undo/Typewriter, tab/phiên, tìm kiếm, Ribbon, ký số, mật khẩu AES-256), WO-8 chuyển đổi (`src/convert/`: extract → layout/tables/scan → IR → writers docx/xlsx/md/txt/image; OCR trang scan; AI sửa OCR opt-in).
 - **Đang làm dở:** không có. Chờ phản hồi dùng thật với PDF thật (hoá đơn, COA, bảng kê, scan); file hay phải chỉnh: `src/convert/layout.rs`, `src/convert/tables.rs`, `src/convert/writers/{docx,xlsx}.rs`. Thử tay: test `manual_convert` (`PDFEDIT_CONVERT_IN/OUT`, `--ignored`; `PDFEDIT_CONVERT_FMT=md,docx` chọn định dạng; `PDFEDIT_CONVERT_AI=1` hoặc `=<settings.json>` bật AI), xuất docx → PDF bằng Word COM rồi render PNG để so với bản gốc (đếm trang bằng `ComputeStatistics(2)`).
 - **Lỗi tồn đọng & Hướng đã thử nhưng chưa được:**
   - Chưa đánh giá chất lượng thật của Qwen3.5-2B khi sửa OCR; Gemini và GPU Vulkan trên Windows mới được người dùng thử kết nối, chưa đo kỹ.
