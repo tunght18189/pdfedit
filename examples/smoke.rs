@@ -18,30 +18,68 @@ fn main() -> anyhow::Result<()> {
     println!("geom {:?}", g);
     // vùng hình vuông đỏ: pixel (300..600, 1000..1300) trên ảnh 1654x2339 -> point
     let s = g.disp_w / 1654.0;
-    let red = R { x0: 300.0 * s, x1: 600.0 * s, y0: g.disp_h - 1300.0 * s, y1: g.disp_h - 1000.0 * s };
+    let red = R {
+        x0: 300.0 * s,
+        x1: 600.0 * s,
+        y0: g.disp_h - 1300.0 * s,
+        y1: g.disp_h - 1000.0 * s,
+    };
     let clip = ed.cut(0, &Region::Rect(red), [255, 255, 255])?;
-    println!("clip {}x{} rect {:?}", clip.image.width(), clip.image.height(), clip.rect);
+    println!(
+        "clip {}x{} rect {:?}",
+        clip.image.width(),
+        clip.image.height(),
+        clip.rect
+    );
     clip.image.save(dir.join("clip.png"))?;
-    let dst = R { x0: red.x0 + 200.0, x1: red.x1 + 200.0, y0: red.y0, y1: red.y1 };
+    let dst = R {
+        x0: red.x0 + 200.0,
+        x1: red.x1 + 200.0,
+        y0: red.y0,
+        y1: red.y1,
+    };
     let idx = ed.paste(0, &clip, dst)?;
-    println!("pasted idx {idx}, objects {:?}", ed.objects(0)?.iter().map(|o| (o.index, o.kind)).collect::<Vec<_>>());
+    println!(
+        "pasted idx {idx}, objects {:?}",
+        ed.objects(0)?
+            .iter()
+            .map(|o| (o.index, o.kind))
+            .collect::<Vec<_>>()
+    );
     ed.transform_object(0, idx, Affine::translate(0.0, -100.0))?;
 
     // lasso erase
-    ed.erase(0, &Region::Poly(vec![(60.0, 700.0), (300.0, 760.0), (200.0, 650.0)]), [255, 255, 255])?;
+    ed.erase(
+        0,
+        &Region::Poly(vec![(60.0, 700.0), (300.0, 760.0), (200.0, 650.0)]),
+        [255, 255, 255],
+    )?;
 
     // chữ ký
     let sig = image::open(dir.join("sig.jpg"))?.to_rgba8();
     let clean = remove_background(&sig, &SigParams::default());
     clean.save(dir.join("sig_clean.png"))?;
-    let sidx = ed.add_image(0, &clean, R { x0: 300.0, y0: 100.0, x1: 300.0 + clean.width() as f32 * 0.3, y1: 100.0 + clean.height() as f32 * 0.3 })?;
+    let sidx = ed.add_image(
+        0,
+        &clean,
+        R {
+            x0: 300.0,
+            y0: 100.0,
+            x1: 300.0 + clean.width() as f32 * 0.3,
+            y1: 100.0 + clean.height() as f32 * 0.3,
+        },
+    )?;
     println!("sig idx {sidx}");
     ed.render(0, 800)?.save(dir.join("r_edit.png"))?;
     ed.save(Some(&dir.join("t1.pdf")))?;
     println!("t1 size = {}", std::fs::metadata(dir.join("t1.pdf"))?.len());
 
     // undo hết các bước trang 0 -> phải giống ban đầu
-    ed.undo()?; ed.undo()?; ed.undo()?; ed.undo()?; ed.undo()?;
+    ed.undo()?;
+    ed.undo()?;
+    ed.undo()?;
+    ed.undo()?;
+    ed.undo()?;
     ed.render(0, 800)?.save(dir.join("r_undo.png"))?;
     ed.redo()?;
     ed.render(0, 800)?.save(dir.join("r_redo1.png"))?;

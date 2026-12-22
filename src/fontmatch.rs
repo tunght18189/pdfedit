@@ -32,8 +32,14 @@ pub struct FontQuery {
 
 /// Chuẩn hoá tên họ font để so sánh.
 pub fn normalize(name: &str) -> String {
-    let mut s: String = name.chars().filter(|c| c.is_ascii_alphanumeric()).collect::<String>().to_lowercase();
-    for suf in ["psmt", "mt", "ps", "std", "pro", "regular", "normal", "book"] {
+    let mut s: String = name
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .collect::<String>()
+        .to_lowercase();
+    for suf in [
+        "psmt", "mt", "ps", "std", "pro", "regular", "normal", "book",
+    ] {
         if s.len() > suf.len() + 2 && s.ends_with(suf) {
             s.truncate(s.len() - suf.len());
         }
@@ -50,14 +56,21 @@ pub fn split_pdf_name(name: &str) -> (String, String) {
     }
     let cut = n.find([',', '-']).unwrap_or(n.len());
     let (fam, style) = n.split_at(cut);
-    (fam.to_string(), style.trim_start_matches([',', '-']).to_string())
+    (
+        fam.to_string(),
+        style.trim_start_matches([',', '-']).to_string(),
+    )
 }
 
 /// Đoán đậm / nghiêng từ tên font PDF.
 pub fn style_from_name(name: &str) -> (bool, bool) {
     let l = name.to_lowercase();
-    let bold = ["bold", "black", "heavy", "semibold", "demi", ",bd", "-bd"].iter().any(|k| l.contains(k));
-    let italic = ["italic", "oblique", ",it", "-it"].iter().any(|k| l.contains(k));
+    let bold = ["bold", "black", "heavy", "semibold", "demi", ",bd", "-bd"]
+        .iter()
+        .any(|k| l.contains(k));
+    let italic = ["italic", "oblique", ",it", "-it"]
+        .iter()
+        .any(|k| l.contains(k));
     (bold, italic)
 }
 
@@ -65,8 +78,12 @@ pub fn style_from_name(name: &str) -> (bool, bool) {
 fn aliases(key: &str) -> Vec<&'static str> {
     match key {
         "helvetica" | "arialmt" | "helveticaneue" => vec!["arial", "liberationsans", "dejavusans"],
-        "times" | "timesroman" | "timesnewroman" | "timesnewromanps" => vec!["timesnewroman", "liberationserif", "dejavuserif"],
-        "courier" | "couriernew" | "couriernewps" => vec!["couriernew", "liberationmono", "dejavusansmono"],
+        "times" | "timesroman" | "timesnewroman" | "timesnewromanps" => {
+            vec!["timesnewroman", "liberationserif", "dejavuserif"]
+        }
+        "courier" | "couriernew" | "couriernewps" => {
+            vec!["couriernew", "liberationmono", "dejavusansmono"]
+        }
         "arial" => vec!["arial", "liberationsans", "dejavusans"],
         "calibri" => vec!["calibri", "carlito"],
         "cambria" => vec!["cambria", "caladea"],
@@ -80,9 +97,19 @@ fn font_dirs() -> Vec<PathBuf> {
         v.push(PathBuf::from(w).join("Fonts"));
     }
     if let Some(l) = std::env::var_os("LOCALAPPDATA") {
-        v.push(PathBuf::from(l).join("Microsoft").join("Windows").join("Fonts"));
+        v.push(
+            PathBuf::from(l)
+                .join("Microsoft")
+                .join("Windows")
+                .join("Fonts"),
+        );
     }
-    for d in ["/usr/share/fonts", "/usr/local/share/fonts", "/System/Library/Fonts", "/Library/Fonts"] {
+    for d in [
+        "/usr/share/fonts",
+        "/usr/local/share/fonts",
+        "/System/Library/Fonts",
+        "/Library/Fonts",
+    ] {
         v.push(PathBuf::from(d));
     }
     if let Some(h) = std::env::var_os("HOME") {
@@ -93,14 +120,22 @@ fn font_dirs() -> Vec<PathBuf> {
 }
 
 fn walk(dir: &Path, depth: u32, out: &mut Vec<PathBuf>) {
-    let Ok(rd) = std::fs::read_dir(dir) else { return };
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return;
+    };
     for e in rd.flatten() {
         let p = e.path();
         if p.is_dir() {
             if depth < 4 {
                 walk(&p, depth + 1, out);
             }
-        } else if matches!(p.extension().and_then(|e| e.to_str()).map(|e| e.to_lowercase()).as_deref(), Some("ttf")) {
+        } else if matches!(
+            p.extension()
+                .and_then(|e| e.to_str())
+                .map(|e| e.to_lowercase())
+                .as_deref(),
+            Some("ttf")
+        ) {
             out.push(p);
         }
     }
@@ -111,8 +146,16 @@ fn read_face(path: &Path) -> Option<FontFace> {
     let face = ttf_parser::Face::parse(&data, 0).ok()?;
     // họ font: ưu tiên "typographic family" (16), sau đó "family" (1)
     let mut family = None;
-    for id in [ttf_parser::name_id::TYPOGRAPHIC_FAMILY, ttf_parser::name_id::FAMILY] {
-        if let Some(n) = face.names().into_iter().find(|n| n.name_id == id && n.is_unicode()).and_then(|n| n.to_string()) {
+    for id in [
+        ttf_parser::name_id::TYPOGRAPHIC_FAMILY,
+        ttf_parser::name_id::FAMILY,
+    ] {
+        if let Some(n) = face
+            .names()
+            .into_iter()
+            .find(|n| n.name_id == id && n.is_unicode())
+            .and_then(|n| n.to_string())
+        {
             family = Some(n);
             break;
         }
@@ -121,8 +164,19 @@ fn read_face(path: &Path) -> Option<FontFace> {
     let bold = face.is_bold() || face.weight().to_number() >= 600;
     let italic = face.is_italic() || face.is_oblique();
     let condensed = face.width() != ttf_parser::Width::Normal
-        || path.file_name().map(|n| n.to_string_lossy().to_lowercase()).map(|n| n.contains("condensed") || n.contains("narrow")).unwrap_or(false);
-    Some(FontFace { path: path.to_path_buf(), key: normalize(&family), family, bold, italic, condensed })
+        || path
+            .file_name()
+            .map(|n| n.to_string_lossy().to_lowercase())
+            .map(|n| n.contains("condensed") || n.contains("narrow"))
+            .unwrap_or(false);
+    Some(FontFace {
+        path: path.to_path_buf(),
+        key: normalize(&family),
+        family,
+        bold,
+        italic,
+        condensed,
+    })
 }
 
 /// Danh sách font TrueType trên máy (đọc một lần).
@@ -145,11 +199,18 @@ pub fn find(q: &FontQuery) -> Option<(PathBuf, String)> {
     let bold = q.bold || nb;
     let italic = q.italic || ni;
     let lname = q.pdf_name.to_lowercase();
-    let condensed = lname.contains("condensed") || lname.contains("narrow") || lname.contains("cond");
-    let key = normalize(&fam.to_lowercase().replace("condensed", "").replace("narrow", ""));
+    let condensed =
+        lname.contains("condensed") || lname.contains("narrow") || lname.contains("cond");
+    let key = normalize(
+        &fam.to_lowercase()
+            .replace("condensed", "")
+            .replace("narrow", ""),
+    );
     // cùng độ rộng (thường / hẹp) quan trọng nhất, sau đó đậm, rồi nghiêng
     let score_style = |f: &FontFace| -> i32 {
-        (if f.condensed == condensed { 4 } else { 0 }) + (if f.bold == bold { 2 } else { 0 }) + (if f.italic == italic { 1 } else { 0 })
+        (if f.condensed == condensed { 4 } else { 0 })
+            + (if f.bold == bold { 2 } else { 0 })
+            + (if f.italic == italic { 1 } else { 0 })
     };
     let best_of = |keys: &[String]| -> Option<&FontFace> {
         for k in keys {
@@ -167,8 +228,14 @@ pub fn find(q: &FontQuery) -> Option<(PathBuf, String)> {
     }
     // họ font gần giống (ví dụ "TimesNewRomanPSMT" ~ "timesnewroman")
     if key.len() >= 4 {
-        let cands: Vec<&FontFace> = idx.iter().filter(|f| f.key.len() >= 4 && (key.starts_with(&f.key) || f.key.starts_with(&key))).collect();
-        if let Some(f) = cands.into_iter().max_by_key(|f| (score_style(f), f.key.len() as i32)) {
+        let cands: Vec<&FontFace> = idx
+            .iter()
+            .filter(|f| f.key.len() >= 4 && (key.starts_with(&f.key) || f.key.starts_with(&key)))
+            .collect();
+        if let Some(f) = cands
+            .into_iter()
+            .max_by_key(|f| (score_style(f), f.key.len() as i32))
+        {
             return Some((f.path.clone(), f.family.clone()));
         }
     }
@@ -191,11 +258,17 @@ mod tests {
     use super::*;
     #[test]
     fn names() {
-        assert_eq!(split_pdf_name("ABCDEF+TimesNewRomanPS-BoldMT"), ("TimesNewRomanPS".into(), "BoldMT".into()));
+        assert_eq!(
+            split_pdf_name("ABCDEF+TimesNewRomanPS-BoldMT"),
+            ("TimesNewRomanPS".into(), "BoldMT".into())
+        );
         assert_eq!(normalize("TimesNewRomanPS"), "timesnewroman");
         assert_eq!(normalize("Times New Roman"), "timesnewroman");
         assert_eq!(normalize("ArialMT"), "arial");
         assert_eq!(style_from_name("BoldMT"), (true, false));
-        assert_eq!(split_pdf_name("Arial,BoldItalic"), ("Arial".into(), "BoldItalic".into()));
+        assert_eq!(
+            split_pdf_name("Arial,BoldItalic"),
+            ("Arial".into(), "BoldItalic".into())
+        );
     }
 }

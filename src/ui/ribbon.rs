@@ -735,7 +735,9 @@ mod tests {
         let names: Vec<_> = TABS.iter().map(|t| t.en).collect();
         assert_eq!(
             names,
-            ["Home", "Comment", "Edit", "Pages", "View", "AI", "Protect", "Convert"]
+            [
+                "Home", "Comment", "Edit", "Pages", "View", "AI", "Protect", "Convert"
+            ]
         );
     }
 

@@ -34,7 +34,9 @@ fn kill_process(pid: u32) {
     #[cfg(windows)]
     unsafe {
         use windows_sys::Win32::Foundation::CloseHandle;
-        use windows_sys::Win32::System::Threading::{OpenProcess, TerminateProcess, PROCESS_TERMINATE};
+        use windows_sys::Win32::System::Threading::{
+            OpenProcess, PROCESS_TERMINATE, TerminateProcess,
+        };
         let h = OpenProcess(PROCESS_TERMINATE, 0, pid);
         if !h.is_null() {
             TerminateProcess(h, 0);
@@ -43,7 +45,9 @@ fn kill_process(pid: u32) {
     }
     #[cfg(not(windows))]
     {
-        let _ = std::process::Command::new("kill").args(["-9", &pid.to_string()]).status();
+        let _ = std::process::Command::new("kill")
+            .args(["-9", &pid.to_string()])
+            .status();
     }
 }
 
@@ -63,7 +67,9 @@ fn wait_port_free(ms: u64) {
 /// trả về `false` để mở cửa sổ mới bình thường.
 pub fn send_to_running(files: &[PathBuf]) -> bool {
     let addr: SocketAddr = ([127, 0, 0, 1], PORT).into();
-    let Ok(mut s) = TcpStream::connect_timeout(&addr, Duration::from_millis(300)) else { return false };
+    let Ok(mut s) = TcpStream::connect_timeout(&addr, Duration::from_millis(300)) else {
+        return false;
+    };
     let _ = s.set_read_timeout(Some(Duration::from_millis(2500)));
     let mut msg = format!("{HELLO}\n");
     for f in files {
@@ -85,10 +91,11 @@ pub fn send_to_running(files: &[PathBuf]) -> bool {
         return true;
     }
     if let Some(pid) = pid.filter(|&p| p != std::process::id())
-        && status == CLOSING {
-            kill_process(pid);
-            wait_port_free(3000);
-        }
+        && status == CLOSING
+    {
+        kill_process(pid);
+        wait_port_free(3000);
+    }
     false
 }
 

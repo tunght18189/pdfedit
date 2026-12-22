@@ -12,7 +12,12 @@ mod imp {
     const PROGID: &str = "PdfEdit.Document";
 
     fn reg(args: &[&str]) -> bool {
-        Command::new("reg").args(args).creation_flags(0x0800_0000).output().map(|o| o.status.success()).unwrap_or(false)
+        Command::new("reg")
+            .args(args)
+            .creation_flags(0x0800_0000)
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false)
     }
     fn set(key: &str, name: Option<&str>, value: &str) -> bool {
         let mut a = vec!["add", key];
@@ -35,12 +40,17 @@ mod imp {
             }
             None => a.push("/ve"),
         }
-        let o = Command::new("reg").args(&a).creation_flags(0x0800_0000).output().ok()?;
+        let o = Command::new("reg")
+            .args(&a)
+            .creation_flags(0x0800_0000)
+            .output()
+            .ok()?;
         if !o.status.success() {
             return None;
         }
         let text = String::from_utf8_lossy(&o.stdout).to_string();
-        text.lines().find_map(|l| l.split_once("REG_SZ").map(|(_, v)| v.trim().to_string()))
+        text.lines()
+            .find_map(|l| l.split_once("REG_SZ").map(|(_, v)| v.trim().to_string()))
     }
 
     fn exe() -> Option<(String, String)> {
@@ -51,20 +61,31 @@ mod imp {
 
     fn notify() {
         unsafe {
-            use windows_sys::Win32::UI::Shell::{SHChangeNotify, SHCNE_ASSOCCHANGED, SHCNF_IDLIST};
-            SHChangeNotify(SHCNE_ASSOCCHANGED as i32, SHCNF_IDLIST, std::ptr::null(), std::ptr::null());
+            use windows_sys::Win32::UI::Shell::{SHCNE_ASSOCCHANGED, SHCNF_IDLIST, SHChangeNotify};
+            SHChangeNotify(
+                SHCNE_ASSOCCHANGED as i32,
+                SHCNF_IDLIST,
+                std::ptr::null(),
+                std::ptr::null(),
+            );
         }
     }
 
     pub fn register() -> bool {
-        let Some((exe, name)) = exe() else { return false };
+        let Some((exe, name)) = exe() else {
+            return false;
+        };
         let cmd = format!("\"{exe}\" \"%1\"");
         let doc_icon = format!("\"{exe}\",1");
         let app_icon = format!("\"{exe}\",0");
         let c = r"HKCU\Software\Classes";
         let mut ok = true;
         ok &= set(&format!(r"{c}\{PROGID}"), None, "PDF Document");
-        ok &= set(&format!(r"{c}\{PROGID}"), Some("FriendlyTypeName"), "PDF Document (PdfEdit)");
+        ok &= set(
+            &format!(r"{c}\{PROGID}"),
+            Some("FriendlyTypeName"),
+            "PDF Document (PdfEdit)",
+        );
         ok &= set(&format!(r"{c}\{PROGID}\DefaultIcon"), None, &doc_icon);
         ok &= set(&format!(r"{c}\{PROGID}\shell\open\command"), None, &cmd);
         ok &= set(&format!(r"{c}\.pdf\OpenWithProgids"), Some(PROGID), "");
@@ -75,10 +96,18 @@ mod imp {
         ok &= set(&format!(r"{app}\SupportedTypes"), Some(".pdf"), "");
         let cap = r"HKCU\Software\PdfEdit\Capabilities";
         ok &= set(cap, Some("ApplicationName"), "PdfEdit");
-        ok &= set(cap, Some("ApplicationDescription"), "PdfEdit – PDF editor for scanned / image PDFs");
+        ok &= set(
+            cap,
+            Some("ApplicationDescription"),
+            "PdfEdit – PDF editor for scanned / image PDFs",
+        );
         ok &= set(cap, Some("ApplicationIcon"), &app_icon);
         ok &= set(&format!(r"{cap}\FileAssociations"), Some(".pdf"), PROGID);
-        ok &= set(r"HKCU\Software\RegisteredApplications", Some("PdfEdit"), r"Software\PdfEdit\Capabilities");
+        ok &= set(
+            r"HKCU\Software\RegisteredApplications",
+            Some("PdfEdit"),
+            r"Software\PdfEdit\Capabilities",
+        );
         notify();
         ok
     }
@@ -87,28 +116,53 @@ mod imp {
         let c = r"HKCU\Software\Classes";
         let name = exe().map(|e| e.1).unwrap_or_else(|| "PdfEdit.exe".into());
         reg(&["delete", &format!(r"{c}\{PROGID}"), "/f"]);
-        reg(&["delete", &format!(r"{c}\.pdf\OpenWithProgids"), "/v", PROGID, "/f"]);
-        reg(&["delete", &format!(r"{c}\Applications\{name}\DefaultIcon"), "/f"]);
+        reg(&[
+            "delete",
+            &format!(r"{c}\.pdf\OpenWithProgids"),
+            "/v",
+            PROGID,
+            "/f",
+        ]);
+        reg(&[
+            "delete",
+            &format!(r"{c}\Applications\{name}\DefaultIcon"),
+            "/f",
+        ]);
         reg(&["delete", r"HKCU\Software\PdfEdit\Capabilities", "/f"]);
-        reg(&["delete", r"HKCU\Software\RegisteredApplications", "/v", "PdfEdit", "/f"]);
+        reg(&[
+            "delete",
+            r"HKCU\Software\RegisteredApplications",
+            "/v",
+            "PdfEdit",
+            "/f",
+        ]);
         notify();
     }
 
     pub fn is_registered() -> bool {
-        query(&format!(r"HKCU\Software\Classes\{PROGID}\shell\open\command"), None).is_some()
+        query(
+            &format!(r"HKCU\Software\Classes\{PROGID}\shell\open\command"),
+            None,
+        )
+        .is_some()
     }
 
     /// Bản portable bị chuyển chỗ: cập nhật đường dẫn trong liên kết đã đăng ký.
     pub fn refresh_if_moved() {
         let Some((exe, _)) = exe() else { return };
-        if let Some(cmd) = query(&format!(r"HKCU\Software\Classes\{PROGID}\shell\open\command"), None)
-            && !cmd.to_lowercase().contains(&exe.to_lowercase()) {
-                register();
-            }
+        if let Some(cmd) = query(
+            &format!(r"HKCU\Software\Classes\{PROGID}\shell\open\command"),
+            None,
+        ) && !cmd.to_lowercase().contains(&exe.to_lowercase())
+        {
+            register();
+        }
     }
 
     pub fn open_default_apps() {
-        let _ = Command::new("explorer").arg("ms-settings:defaultapps?registeredAppUser=PdfEdit").spawn();
+        let _ = Command::new("explorer")
+            .arg("ms-settings:defaultapps?registeredAppUser=PdfEdit")
+            .spawn();
     }
 }
 

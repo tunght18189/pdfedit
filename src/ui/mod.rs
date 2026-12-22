@@ -6,10 +6,13 @@ macro_rules! cur {
     ($s:expr) => {{
         let f = $s.focus;
         let docs = &mut $s.docs;
-        $s.panes.get_mut(f).and_then(|p| p.tabs.get_mut(p.active)).and_then(move |t| {
-            let id = t.doc;
-            docs.iter_mut().find(|d| d.id == id).map(move |d| (t, d))
-        })
+        $s.panes
+            .get_mut(f)
+            .and_then(|p| p.tabs.get_mut(p.active))
+            .and_then(move |t| {
+                let id = t.doc;
+                docs.iter_mut().find(|d| d.id == id).map(move |d| (t, d))
+            })
     }};
 }
 
@@ -17,7 +20,10 @@ macro_rules! cur_ref {
     ($s:expr) => {{
         let f = $s.focus;
         let docs = &$s.docs;
-        $s.panes.get(f).and_then(|p| p.tabs.get(p.active)).and_then(move |t| docs.iter().find(|d| d.id == t.doc).map(move |d| (t, d)))
+        $s.panes
+            .get(f)
+            .and_then(|p| p.tabs.get(p.active))
+            .and_then(move |t| docs.iter().find(|d| d.id == t.doc).map(move |d| (t, d)))
     }};
 }
 
@@ -25,30 +31,33 @@ macro_rules! cur_ref {
 macro_rules! pane_cur {
     ($s:expr, $pane:expr) => {{
         let docs = &mut $s.docs;
-        $s.panes.get_mut($pane).and_then(|p| p.tabs.get_mut(p.active)).and_then(move |t| {
-            let id = t.doc;
-            docs.iter_mut().find(|d| d.id == id).map(move |d| (t, d))
-        })
+        $s.panes
+            .get_mut($pane)
+            .and_then(|p| p.tabs.get_mut(p.active))
+            .and_then(move |t| {
+                let id = t.doc;
+                docs.iter_mut().find(|d| d.id == id).map(move |d| (t, d))
+            })
     }};
 }
 
 mod aiui;
 mod annotui;
+pub mod assoc;
 mod commands;
 mod convertui;
-pub mod assoc;
 mod ctxmenu;
 mod findbar;
-mod icons;
 pub mod i18n;
+mod icons;
 pub mod instance;
 mod menus;
 mod ocrui;
 mod pageops;
-mod ribbon;
 mod panes;
-pub mod settings;
 mod protectui;
+mod ribbon;
+pub mod settings;
 mod signui;
 mod sigtool;
 mod tab;
@@ -61,8 +70,8 @@ mod view;
 use eframe::egui::{self, Color32, Pos2, Rect, TextureHandle, Vec2};
 use i18n::tr;
 use image::RgbaImage;
-use pdfedit::engine::{init_pdfium, ClipItem, Editor, PageGeom};
-use pdfedit::geom::{Affine, Region, R};
+use pdfedit::engine::{ClipItem, Editor, PageGeom, init_pdfium};
+use pdfedit::geom::{Affine, R, Region};
 use pdfedit::protect;
 use pdfium_render::prelude::Pdfium;
 use settings::{Fit, Layout, SessionDoc, Settings, SplitDir};
@@ -70,7 +79,7 @@ use sigtool::SigTool;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
-use tab::{view_geom, DocSlot, Tab};
+use tab::{DocSlot, Tab, view_geom};
 use util::*;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -110,7 +119,9 @@ pub enum FillMode {
 }
 
 pub(super) const OPEN_EXT: [&str; 8] = ["pdf", "png", "jpg", "jpeg", "tif", "tiff", "bmp", "webp"];
-const ZOOM_PRESETS: [f32; 10] = [25.0, 50.0, 75.0, 100.0, 125.0, 150.0, 200.0, 300.0, 400.0, 800.0];
+const ZOOM_PRESETS: [f32; 10] = [
+    25.0, 50.0, 75.0, 100.0, 125.0, 150.0, 200.0, 300.0, 400.0, 800.0,
+];
 /// zoom "100%": 1 point PDF = 1/72 inch trên màn hình 96 DPI
 const Z100: f32 = 96.0 / 72.0;
 
@@ -118,7 +129,13 @@ pub fn placing_size(img: &RgbaImage, g: &PageGeom) -> (f32, f32) {
     // coi chữ ký scan ở 300 DPI, giới hạn chiều rộng 60..250 pt
     let mut w = img.width() as f32 * 72.0 / 300.0;
     let mut h = img.height() as f32 * 72.0 / 300.0;
-    let k = if w < 60.0 { 60.0 / w } else if w > 250.0 { 250.0 / w } else { 1.0 };
+    let k = if w < 60.0 {
+        60.0 / w
+    } else if w > 250.0 {
+        250.0 / w
+    } else {
+        1.0
+    };
     w *= k;
     h *= k;
     let k2 = (g.disp_w * 0.9 / w).min(g.disp_h * 0.9 / h).min(1.0);
@@ -222,7 +239,11 @@ impl App {
             Ok(p) => (Some(p), None),
             Err(e) => (None, Some(e.to_string())),
         };
-        let server = if settings.single_instance { instance::start(ctx.clone()) } else { None };
+        let server = if settings.single_instance {
+            instance::start(ctx.clone())
+        } else {
+            None
+        };
         let mut app = App {
             pdfium,
             error,
@@ -232,7 +253,11 @@ impl App {
             focus: 0,
             next_id: 1,
             settings,
-            status: tr("Mở file PDF/ảnh (Ctrl+O) hoặc kéo thả file vào cửa sổ.", "Open a PDF / image (Ctrl+O) or drop files onto the window.").into(),
+            status: tr(
+                "Mở file PDF/ảnh (Ctrl+O) hoặc kéo thả file vào cửa sổ.",
+                "Open a PDF / image (Ctrl+O) or drop files onto the window.",
+            )
+            .into(),
             tool: Tool::Select,
             lasso: false,
             fill_mode: FillMode::White,
@@ -315,7 +340,10 @@ impl App {
 
     /// Số tab (ở mọi khung) đang xem tài liệu `id`.
     fn doc_views(&self, id: u64) -> usize {
-        self.panes.iter().map(|p| p.tabs.iter().filter(|t| t.doc == id).count()).sum()
+        self.panes
+            .iter()
+            .map(|p| p.tabs.iter().filter(|t| t.doc == id).count())
+            .sum()
     }
 
     // ------------------------------------------------------------------ mở / đóng tài liệu
@@ -347,15 +375,25 @@ impl App {
 
     /// Mở file ở khung đang chọn: đã mở thì chuyển tới, chưa mở thì tạo tab mới.
     fn open_tab(&mut self, p: &Path, _activate: bool) -> bool {
-        let Some(pdfium) = self.pdfium else { return false };
+        let Some(pdfium) = self.pdfium else {
+            return false;
+        };
         let canon = std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
         let same = |x: &PathBuf| std::fs::canonicalize(x).unwrap_or_else(|_| x.clone()) == canon;
         let existing = self
             .docs
             .iter()
-            .find(|d| d.ed.path.as_ref().map(same).unwrap_or(false) || d.source_hint.as_ref().map(same).unwrap_or(false))
+            .find(|d| {
+                d.ed.path.as_ref().map(same).unwrap_or(false)
+                    || d.source_hint.as_ref().map(same).unwrap_or(false)
+            })
             .map(|d| d.id)
-            .or_else(|| self.pending.iter().find(|(_, x)| same(x)).map(|(id, _)| *id));
+            .or_else(|| {
+                self.pending
+                    .iter()
+                    .find(|(_, x)| same(x))
+                    .map(|(id, _)| *id)
+            });
         if let Some(did) = existing {
             let pane = &mut self.panes[self.focus];
             if let Some(i) = pane.tabs.iter().position(|t| t.doc == did) {
@@ -365,13 +403,21 @@ impl App {
             }
             return true;
         }
-        let r = if is_pdf(p) { Editor::open(pdfium, p) } else { Editor::open_image(pdfium, p) };
+        let r = if is_pdf(p) {
+            Editor::open(pdfium, p)
+        } else {
+            Editor::open_image(pdfium, p)
+        };
         // PDF có mật khẩu: hỏi mật khẩu (hộp thoại), mở tiếp sau khi nhập đúng
         if let Err(e) = &r
             && protect::password_required(e).is_some()
         {
             self.protect.ask_open(p.to_path_buf());
-            self.status = format!("{} {}", tr("PDF có mật khẩu:", "Password-protected PDF:"), p.display());
+            self.status = format!(
+                "{} {}",
+                tr("PDF có mật khẩu:", "Password-protected PDF:"),
+                p.display()
+            );
             return false;
         }
         match self.report(r) {
@@ -428,7 +474,10 @@ impl App {
     }
 
     fn open_dialog(&mut self) {
-        if let Some(files) = rfd::FileDialog::new().add_filter(tr("PDF / Ảnh", "PDF / Images"), &OPEN_EXT).pick_files() {
+        if let Some(files) = rfd::FileDialog::new()
+            .add_filter(tr("PDF / Ảnh", "PDF / Images"), &OPEN_EXT)
+            .pick_files()
+        {
             for f in files {
                 self.open_path_any(&f);
             }
@@ -438,12 +487,23 @@ impl App {
     /// Ghi ô sửa chữ / ô nhập chú thích đang mở của tab thoả `pred(tab_id)`. Dùng khi tab bị ẩn hoặc sắp đóng:
     /// ô chỉ vẽ ở tab đang mở nên nếu để nguyên thì chữ đang gõ bị mất hoặc bị ô mới ghi đè.
     fn flush_edits(&mut self, pred: impl Fn(u64) -> bool) {
-        fn find<'a>(panes: &'a mut [Pane], docs: &'a mut [DocSlot], tid: u64) -> Option<(&'a mut Tab, &'a mut DocSlot)> {
-            let t = panes.iter_mut().flat_map(|p| p.tabs.iter_mut()).find(|t| t.id == tid)?;
+        fn find<'a>(
+            panes: &'a mut [Pane],
+            docs: &'a mut [DocSlot],
+            tid: u64,
+        ) -> Option<(&'a mut Tab, &'a mut DocSlot)> {
+            let t = panes
+                .iter_mut()
+                .flat_map(|p| p.tabs.iter_mut())
+                .find(|t| t.id == tid)?;
             let id = t.doc;
             docs.iter_mut().find(|d| d.id == id).map(|d| (t, d))
         }
-        if let Some(tid) = self.text_edit.as_ref().map(|s| s.tab_id).filter(|&i| pred(i))
+        if let Some(tid) = self
+            .text_edit
+            .as_ref()
+            .map(|s| s.tab_id)
+            .filter(|&i| pred(i))
             && let Some(st) = self.text_edit.take()
             && let Some((tab, doc)) = find(&mut self.panes, &mut self.docs, tid)
             && st.page < doc.ed.page_count()
@@ -451,7 +511,11 @@ impl App {
         {
             self.status = m;
         }
-        if let Some(tid) = self.annot_edit.as_ref().map(|e| e.tab_id).filter(|&i| pred(i))
+        if let Some(tid) = self
+            .annot_edit
+            .as_ref()
+            .map(|e| e.tab_id)
+            .filter(|&i| pred(i))
             && let Some(e) = self.annot_edit.take()
             && let Some((tab, doc)) = find(&mut self.panes, &mut self.docs, tid)
         {
@@ -464,16 +528,27 @@ impl App {
         if self.text_edit.is_none() && self.annot_edit.is_none() {
             return;
         }
-        let active: Vec<u64> = self.panes.iter().filter_map(|p| p.tabs.get(p.active).map(|t| t.id)).collect();
+        let active: Vec<u64> = self
+            .panes
+            .iter()
+            .filter_map(|p| p.tabs.get(p.active).map(|t| t.id))
+            .collect();
         self.flush_edits(|id| !active.contains(&id));
     }
 
     pub(super) fn request_close_tab(&mut self, pane: usize, i: usize) {
         // ghi ô đang gõ trước để cờ "chưa lưu" của tài liệu đúng
-        if let Some(tid) = self.panes.get(pane).and_then(|p| p.tabs.get(i)).map(|t| t.id) {
+        if let Some(tid) = self
+            .panes
+            .get(pane)
+            .and_then(|p| p.tabs.get(i))
+            .map(|t| t.id)
+        {
             self.flush_edits(|id| id == tid);
         }
-        let Some(t) = self.panes.get(pane).and_then(|p| p.tabs.get(i)) else { return };
+        let Some(t) = self.panes.get(pane).and_then(|p| p.tabs.get(i)) else {
+            return;
+        };
         let doc = t.doc;
         let dirty = self.doc(doc).map(|d| d.ed.dirty).unwrap_or(false);
         // chỉ hỏi lưu khi đây là tab cuối cùng của tài liệu
@@ -485,22 +560,36 @@ impl App {
     }
 
     fn close_tab(&mut self, pane: usize, i: usize) {
-        let Some(p) = self.panes.get_mut(pane) else { return };
+        let Some(p) = self.panes.get_mut(pane) else {
+            return;
+        };
         if i >= p.tabs.len() {
             return;
         }
         let tid = p.tabs[i].id;
         self.flush_edits(|id| id == tid);
         // nhớ trang / zoom để mở lại file này sau khi đã đóng tab
-        let view = self.panes.get(pane).and_then(|p| p.tabs.get(i)).and_then(|t| {
-            let path = self.doc_path(t.doc).filter(|p| is_pdf(p))?.clone();
-            Some(SessionDoc { path, page: t.page, zoom: t.zoom, fit: t.fit, pane: 0 })
-        });
+        let view = self
+            .panes
+            .get(pane)
+            .and_then(|p| p.tabs.get(i))
+            .and_then(|t| {
+                let path = self.doc_path(t.doc).filter(|p| is_pdf(p))?.clone();
+                Some(SessionDoc {
+                    path,
+                    page: t.page,
+                    zoom: t.zoom,
+                    fit: t.fit,
+                    pane: 0,
+                })
+            });
         if let Some(v) = view {
             self.remember_view(v);
             self.settings.save();
         }
-        let Some(p) = self.panes.get_mut(pane) else { return };
+        let Some(p) = self.panes.get_mut(pane) else {
+            return;
+        };
         let t = p.tabs.remove(i);
         if p.active >= p.tabs.len() {
             p.active = p.tabs.len().saturating_sub(1);
@@ -515,7 +604,9 @@ impl App {
 
     /// Lưu tài liệu `id`. `save_as`: hỏi đường dẫn mới. Trả về true nếu đã lưu.
     pub(super) fn save_doc(&mut self, id: u64, save_as: bool) -> bool {
-        let Some(d) = self.docs.iter_mut().find(|d| d.id == id) else { return false };
+        let Some(d) = self.docs.iter_mut().find(|d| d.id == id) else {
+            return false;
+        };
         let hint = d.source_hint.clone();
         let ed = &mut d.ed;
         let path = if save_as || ed.path.is_none() {
@@ -550,9 +641,13 @@ impl App {
         let r = ed.save(path.as_deref());
         if self.report(r).is_some() {
             // đã lưu xong; nếu thiếu tài liệu/đường dẫn (không xảy ra bình thường) thì coi như lưu được, bỏ qua phần ghi nhớ
-            let Some(d) = self.docs.iter_mut().find(|d| d.id == id) else { return true };
+            let Some(d) = self.docs.iter_mut().find(|d| d.id == id) else {
+                return true;
+            };
             d.source_hint = None;
-            let Some(p) = d.ed.path.clone() else { return true };
+            let Some(p) = d.ed.path.clone() else {
+                return true;
+            };
             self.settings.add_recent(&p);
             self.status = format!("{} {}", tr("Đã lưu", "Saved"), p.display());
             true
@@ -569,7 +664,12 @@ impl App {
     }
 
     fn save_all(&mut self) {
-        let ids: Vec<u64> = self.docs.iter().filter(|d| d.ed.dirty).map(|d| d.id).collect();
+        let ids: Vec<u64> = self
+            .docs
+            .iter()
+            .filter(|d| d.ed.dirty)
+            .map(|d| d.id)
+            .collect();
         for id in ids {
             self.save_doc(id, false);
         }
@@ -593,17 +693,31 @@ impl App {
     pub(super) fn doc_title(&self, id: u64) -> String {
         match self.doc(id) {
             Some(d) => d.title(),
-            None => self.pending.get(&id).and_then(|p| p.file_name()).map(|s| s.to_string_lossy().to_string()).unwrap_or_default(),
+            None => self
+                .pending
+                .get(&id)
+                .and_then(|p| p.file_name())
+                .map(|s| s.to_string_lossy().to_string())
+                .unwrap_or_default(),
         }
     }
 
     /// Dựng các tab theo phiên đã lưu mà chưa nạp tài liệu nào.
     fn restore_session(&mut self) {
         let s = &self.settings;
-        let (docs, actives) = settings::plan_restore(&s.session, [s.active, s.active_right], self.panes.len(), |p| p.is_file());
+        let (docs, actives) = settings::plan_restore(
+            &s.session,
+            [s.active, s.active_right],
+            self.panes.len(),
+            |p| p.is_file(),
+        );
         for d in docs {
             // cùng file ở hai khung: dùng chung một tài liệu
-            let known = self.pending.iter().find(|(_, p)| **p == d.path).map(|(id, _)| *id);
+            let known = self
+                .pending
+                .iter()
+                .find(|(_, p)| **p == d.path)
+                .map(|(id, _)| *id);
             let doc = known.unwrap_or_else(|| self.new_id());
             let mut t = Tab::new(self.new_id(), doc);
             t.page = d.page;
@@ -626,27 +740,48 @@ impl App {
     /// Trả về false nếu tab đang mở lúc gọi không nạp được.
     pub(super) fn load_pending(&mut self, pane: usize) -> bool {
         let mut ok = true;
-        while let Some(id) = self.panes.get(pane).and_then(|p| p.tabs.get(p.active)).map(|t| t.doc) {
-            let Some(pdfium) = self.pdfium else { return false };
-            let Some(path) = self.pending.remove(&id) else { break };
+        while let Some(id) = self
+            .panes
+            .get(pane)
+            .and_then(|p| p.tabs.get(p.active))
+            .map(|t| t.doc)
+        {
+            let Some(pdfium) = self.pdfium else {
+                return false;
+            };
+            let Some(path) = self.pending.remove(&id) else {
+                break;
+            };
             match Editor::open(pdfium, &path) {
                 Ok(ed) => {
                     let n = ed.page_count();
                     self.docs.push(DocSlot::new(id, ed));
-                    for t in self.panes.iter_mut().flat_map(|p| p.tabs.iter_mut()).filter(|t| t.doc == id) {
+                    for t in self
+                        .panes
+                        .iter_mut()
+                        .flat_map(|p| p.tabs.iter_mut())
+                        .filter(|t| t.doc == id)
+                    {
                         t.goto(t.page, n);
                     }
                     break;
                 }
                 Err(e) => {
                     ok = false;
-                    let name = path.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+                    let name = path
+                        .file_name()
+                        .map(|s| s.to_string_lossy().to_string())
+                        .unwrap_or_default();
                     if protect::password_required(&e).is_some() {
                         // khôi phục phiên gặp file có mật khẩu (không lưu mật khẩu): hỏi lại, mở sau như tab mới
                         self.protect.ask_open(path.clone());
-                        self.status = format!("{} {name}", tr("PDF có mật khẩu:", "Password-protected PDF:"));
+                        self.status = format!(
+                            "{} {name}",
+                            tr("PDF có mật khẩu:", "Password-protected PDF:")
+                        );
                     } else {
-                        self.status = format!("{} {name}: {e:#}", tr("Không mở được", "Could not open"));
+                        self.status =
+                            format!("{} {name}: {e:#}", tr("Không mở được", "Could not open"));
                     }
                     self.drop_failed_doc(id);
                 }
@@ -665,7 +800,10 @@ impl App {
             if was_active {
                 let loaded = |t: &Tab| self.docs.iter().any(|d| d.id == t.doc);
                 let a = p.active;
-                if let Some(i) = (0..p.tabs.len()).filter(|&i| loaded(&p.tabs[i])).min_by_key(|&i| i.abs_diff(a)) {
+                if let Some(i) = (0..p.tabs.len())
+                    .filter(|&i| loaded(&p.tabs[i]))
+                    .min_by_key(|&i| i.abs_diff(a))
+                {
                     p.active = i;
                 }
             }
@@ -680,11 +818,20 @@ impl App {
             let start = out.len();
             for (ti, t) in p.tabs.iter().enumerate() {
                 if ti == p.active
-                    && let Some(a) = actives.get_mut(pi) {
-                        *a = out.len() - start;
-                    }
-                let Some(path) = self.doc_path(t.doc).filter(|p| is_pdf(p)).cloned() else { continue };
-                out.push(SessionDoc { path, page: t.page, zoom: t.zoom, fit: t.fit, pane: pi as u8 });
+                    && let Some(a) = actives.get_mut(pi)
+                {
+                    *a = out.len() - start;
+                }
+                let Some(path) = self.doc_path(t.doc).filter(|p| is_pdf(p)).cloned() else {
+                    continue;
+                };
+                out.push(SessionDoc {
+                    path,
+                    page: t.page,
+                    zoom: t.zoom,
+                    fit: t.fit,
+                    pane: pi as u8,
+                });
             }
         }
         (out, actives)
@@ -703,7 +850,20 @@ impl App {
             "{:?}|{:?}|{:?}",
             docs,
             actives,
-            (s.english, s.layout, s.night, s.show_thumbs, s.sharp_text, s.split, (s.split_ratio * 100.0) as i32, s.sync, s.cover_page, s.rulers, s.grid, s.crosshair)
+            (
+                s.english,
+                s.layout,
+                s.night,
+                s.show_thumbs,
+                s.sharp_text,
+                s.split,
+                (s.split_ratio * 100.0) as i32,
+                s.sync,
+                s.cover_page,
+                s.rulers,
+                s.grid,
+                s.crosshair
+            )
         );
         if !force && (sig == self.session_sig || self.session_saved_at.elapsed().as_secs() < 3) {
             return;
@@ -726,7 +886,11 @@ impl App {
     fn fill_color(&self, page: usize, region: &Region) -> [u8; 3] {
         match self.fill_mode {
             FillMode::White => [255, 255, 255],
-            FillMode::Custom => [self.fill_custom.r(), self.fill_custom.g(), self.fill_custom.b()],
+            FillMode::Custom => [
+                self.fill_custom.r(),
+                self.fill_custom.g(),
+                self.fill_custom.b(),
+            ],
             FillMode::Paper => self.sample_paper(page, region).unwrap_or([255, 255, 255]),
         }
     }
@@ -787,25 +951,36 @@ impl App {
             Some(Some(c)) => {
                 set_system_clipboard(&c.image);
                 self.status = if tool == Tool::Cut {
-                    tr("Đã cắt vùng. Ctrl+V để dán.", "Region cut. Press Ctrl+V to paste.").into()
+                    tr(
+                        "Đã cắt vùng. Ctrl+V để dán.",
+                        "Region cut. Press Ctrl+V to paste.",
+                    )
+                    .into()
                 } else {
                     format!(
                         "{} {}×{} px. {}",
                         tr("Đã chụp vùng", "Captured"),
                         c.image.width(),
                         c.image.height(),
-                        tr("Ctrl+V để dán, Ctrl+Shift+V dán đúng chỗ.", "Ctrl+V to paste, Ctrl+Shift+V to paste in place.")
+                        tr(
+                            "Ctrl+V để dán, Ctrl+Shift+V dán đúng chỗ.",
+                            "Ctrl+V to paste, Ctrl+Shift+V to paste in place."
+                        )
                     )
                 };
                 self.clip = Some(c);
             }
-            Some(None) => self.status = tr("Đã xoá nội dung vùng chọn.", "Region content erased.").into(),
+            Some(None) => {
+                self.status = tr("Đã xoá nội dung vùng chọn.", "Region content erased.").into()
+            }
             None => {}
         }
     }
 
     pub(super) fn copy_selected(&mut self) -> bool {
-        let Some((tab, doc)) = cur_ref!(self) else { return false };
+        let Some((tab, doc)) = cur_ref!(self) else {
+            return false;
+        };
         let Some(s) = &tab.sel else { return false };
         let r = doc.ed.copy_object(s.page, s.index);
         if let Some(c) = self.report(r) {
@@ -829,15 +1004,23 @@ impl App {
 
     /// Dán. `in_place`: đúng vị trí gốc. Nếu không: đặt tâm tại con trỏ (nếu trên trang).
     pub(super) fn paste(&mut self, ctx: &egui::Context, in_place: bool) {
-        let Some((tab, doc)) = cur_ref!(self) else { return };
+        let Some((tab, doc)) = cur_ref!(self) else {
+            return;
+        };
         let (page, at) = match (in_place, tab.hover) {
             (false, Some((pg, d))) => (pg, Some(d)),
             _ => (tab.page, None),
         };
-        let Ok(g) = view_geom(&doc.ed, page, tab.view_rot) else { return };
+        let Ok(g) = view_geom(&doc.ed, page, tab.view_rot) else {
+            return;
+        };
         let sys = get_system_clipboard();
         let clip = match (&self.clip, sys) {
-            (Some(c), Some(img)) if img.dimensions() == c.image.dimensions() => ClipItem { image: c.image.clone(), rect: c.rect, page: c.page },
+            (Some(c), Some(img)) if img.dimensions() == c.image.dimensions() => ClipItem {
+                image: c.image.clone(),
+                rect: c.rect,
+                page: c.page,
+            },
             (_, Some(img)) => {
                 // ảnh ngoài (ví dụ Snipping Tool): coi là 150 DPI, không quá 60% trang
                 let mut w = img.width() as f32 * 72.0 / 150.0;
@@ -845,9 +1028,22 @@ impl App {
                 let k = (g.disp_w * 0.6 / w).min(g.disp_h * 0.6 / h).min(1.0);
                 w *= k;
                 h *= k;
-                ClipItem { image: img, rect: R { x0: 0.0, y0: 0.0, x1: w, y1: h }, page: usize::MAX }
+                ClipItem {
+                    image: img,
+                    rect: R {
+                        x0: 0.0,
+                        y0: 0.0,
+                        x1: w,
+                        y1: h,
+                    },
+                    page: usize::MAX,
+                }
             }
-            (Some(c), None) => ClipItem { image: c.image.clone(), rect: c.rect, page: c.page },
+            (Some(c), None) => ClipItem {
+                image: c.image.clone(),
+                rect: c.rect,
+                page: c.page,
+            },
             (None, None) => {
                 self.status = tr("Clipboard trống.", "Clipboard is empty.").into();
                 return;
@@ -859,7 +1055,13 @@ impl App {
         } else {
             let c = at.unwrap_or(Pos2::new(g.disp_w / 2.0, g.disp_h / 2.0));
             let r = Rect::from_center_size(c, Vec2::new(d.w(), d.h()));
-            R { x0: r.min.x, y0: r.min.y, x1: r.max.x, y1: r.max.y }.transform(&g.to_page)
+            R {
+                x0: r.min.x,
+                y0: r.min.y,
+                x1: r.max.x,
+                y1: r.max.y,
+            }
+            .transform(&g.to_page)
         };
         let Some((tab, doc)) = cur!(self) else { return };
         match doc.ed.paste(page, &clip, target) {
@@ -876,17 +1078,35 @@ impl App {
         }
     }
 
-    fn place_image_at(&mut self, ctx: &egui::Context, img: RgbaImage, page: usize, center_disp: Pos2) {
+    fn place_image_at(
+        &mut self,
+        ctx: &egui::Context,
+        img: RgbaImage,
+        page: usize,
+        center_disp: Pos2,
+    ) {
         let Some((tab, doc)) = cur!(self) else { return };
-        let Ok(g) = view_geom(&doc.ed, page, tab.view_rot) else { return };
+        let Ok(g) = view_geom(&doc.ed, page, tab.view_rot) else {
+            return;
+        };
         let (w, h) = placing_size(&img, &g);
         let r = Rect::from_center_size(center_disp, Vec2::new(w, h));
-        let target = R { x0: r.min.x, y0: r.min.y, x1: r.max.x, y1: r.max.y }.transform(&g.to_page);
+        let target = R {
+            x0: r.min.x,
+            y0: r.min.y,
+            x1: r.max.x,
+            y1: r.max.y,
+        }
+        .transform(&g.to_page);
         match doc.ed.add_image(page, &img, target) {
             Ok(idx) => {
                 self.tool = Tool::Select;
                 view::select_index(ctx, tab, &doc.ed, page, idx);
-                self.status = tr("Đã đặt ảnh. Kéo để chỉnh vị trí, kích thước, góc xoay.", "Image placed. Drag to adjust position, size and rotation.").into();
+                self.status = tr(
+                    "Đã đặt ảnh. Kéo để chỉnh vị trí, kích thước, góc xoay.",
+                    "Image placed. Drag to adjust position, size and rotation.",
+                )
+                .into();
             }
             Err(e) => self.status = format!("{}: {e}", tr("Lỗi", "Error")),
         }
@@ -897,7 +1117,10 @@ impl App {
         let Some(s) = &tab.sel else { return };
         let (page, index) = (s.page, s.index);
         let (cx, cy) = s.frame.apply(0.5, 0.5);
-        match doc.ed.transform_object(page, index, Affine::rotate_about(deg, cx, cy)) {
+        match doc
+            .ed
+            .transform_object(page, index, Affine::rotate_about(deg, cx, cy))
+        {
             Ok(()) => view::select_index(ctx, tab, &doc.ed, page, index),
             Err(e) => self.status = format!("{}: {e}", tr("Lỗi", "Error")),
         }
@@ -926,9 +1149,21 @@ impl App {
             tab.pending_scroll_to = Some(at);
         }
         self.status = if errs.is_empty() {
-            format!("{} {} {}.", tr("Đã chèn", "Inserted"), total, tr("trang", "page(s)"))
+            format!(
+                "{} {} {}.",
+                tr("Đã chèn", "Inserted"),
+                total,
+                tr("trang", "page(s)")
+            )
         } else {
-            format!("{} {} {}. {}: {}", tr("Đã chèn", "Inserted"), total, tr("trang", "page(s)"), tr("Lỗi", "Errors"), errs.join("; "))
+            format!(
+                "{} {} {}. {}: {}",
+                tr("Đã chèn", "Inserted"),
+                total,
+                tr("trang", "page(s)"),
+                tr("Lỗi", "Errors"),
+                errs.join("; ")
+            )
         };
     }
 
@@ -936,7 +1171,11 @@ impl App {
         let Some((tab, doc)) = cur!(self) else { return };
         let pages = tab.selected_pages();
         if pages.len() >= doc.ed.page_count() {
-            self.status = tr("Không thể xoá tất cả các trang.", "Cannot delete all pages.").into();
+            self.status = tr(
+                "Không thể xoá tất cả các trang.",
+                "Cannot delete all pages.",
+            )
+            .into();
             return;
         }
         let r = doc.ed.delete_pages(&pages);
@@ -967,9 +1206,18 @@ impl App {
         if let Some((t, _)) = cur_ref!(self) {
             let pct = t.zoom / Z100 * 100.0;
             let next = if up {
-                ZOOM_PRESETS.iter().copied().find(|&p| p > pct + 0.5).unwrap_or(pct * 1.25)
+                ZOOM_PRESETS
+                    .iter()
+                    .copied()
+                    .find(|&p| p > pct + 0.5)
+                    .unwrap_or(pct * 1.25)
             } else {
-                ZOOM_PRESETS.iter().rev().copied().find(|&p| p < pct - 0.5).unwrap_or(pct / 1.25)
+                ZOOM_PRESETS
+                    .iter()
+                    .rev()
+                    .copied()
+                    .find(|&p| p < pct - 0.5)
+                    .unwrap_or(pct / 1.25)
             };
             self.set_zoom(next / 100.0 * Z100);
         }
@@ -1021,12 +1269,13 @@ impl App {
         self.tool = t;
         self.poly = None;
         if (t.is_region() || t == Tool::EditText || matches!(t, Tool::Annot(_)))
-            && let Some((tab, _)) = cur!(self) {
-                tab.sel = None;
-                if t.is_region() || t == Tool::EditText {
-                    tab.asel = None;
-                }
+            && let Some((tab, _)) = cur!(self)
+        {
+            tab.sel = None;
+            if t.is_region() || t == Tool::EditText {
+                tab.asel = None;
             }
+        }
     }
 
     fn toggle_fullscreen(&mut self, ctx: &egui::Context) {
@@ -1083,13 +1332,24 @@ impl eframe::App for App {
                     let path = pdfedit::paths::crash_log_path();
                     let text = format!(
                         "{}\n{}",
-                        tr("PdfEdit gặp lỗi lặp lại và phải đóng.\nChi tiết đã được ghi vào:", "PdfEdit hit a repeating error and must close.\nDetails were saved to:"),
+                        tr(
+                            "PdfEdit gặp lỗi lặp lại và phải đóng.\nChi tiết đã được ghi vào:",
+                            "PdfEdit hit a repeating error and must close.\nDetails were saved to:"
+                        ),
                         path.display()
                     );
-                    rfd::MessageDialog::new().set_title("PdfEdit").set_level(rfd::MessageLevel::Error).set_description(text).show();
+                    rfd::MessageDialog::new()
+                        .set_title("PdfEdit")
+                        .set_level(rfd::MessageLevel::Error)
+                        .set_description(text)
+                        .show();
                     std::process::exit(1);
                 }
-                self.status = tr("Có lỗi khi vẽ giao diện (đã ghi vào crash.log). Hãy thử lại thao tác.", "A UI error occurred (saved to crash.log). Please try again.").into();
+                self.status = tr(
+                    "Có lỗi khi vẽ giao diện (đã ghi vào crash.log). Hãy thử lại thao tác.",
+                    "A UI error occurred (saved to crash.log). Please try again.",
+                )
+                .into();
                 ui.ctx().request_repaint();
             }
         }
@@ -1131,10 +1391,23 @@ impl App {
         {
             let (outer, inner, maxed, fs, minz) = ctx.input(|i| {
                 let v = i.viewport();
-                (v.outer_rect, v.inner_rect, v.maximized.unwrap_or(false), v.fullscreen.unwrap_or(false), v.minimized.unwrap_or(false))
+                (
+                    v.outer_rect,
+                    v.inner_rect,
+                    v.maximized.unwrap_or(false),
+                    v.fullscreen.unwrap_or(false),
+                    v.minimized.unwrap_or(false),
+                )
             });
             if !minz {
-                let mut w = self.win_state.unwrap_or(settings::WinState { x: 0.0, y: 0.0, w: 1400.0, h: 900.0, maximized: false, fullscreen: false });
+                let mut w = self.win_state.unwrap_or(settings::WinState {
+                    x: 0.0,
+                    y: 0.0,
+                    w: 1400.0,
+                    h: 900.0,
+                    maximized: false,
+                    fullscreen: false,
+                });
                 if !maxed && !fs {
                     if let (Some(o), Some(i)) = (outer, inner) {
                         w.x = o.min.x;
@@ -1144,7 +1417,8 @@ impl App {
                     }
                 } else if let Some(o) = outer {
                     // phóng to / toàn màn hình ở màn hình khác: nhớ màn hình đó (góc trên-trái)
-                    let on_same = (o.min.x - w.x).abs() < o.width() && (o.min.y - w.y).abs() < o.height();
+                    let on_same =
+                        (o.min.x - w.x).abs() < o.width() && (o.min.y - w.y).abs() < o.height();
                     if !on_same {
                         w.x = o.min.x + 40.0;
                         w.y = o.min.y + 40.0;
@@ -1163,7 +1437,7 @@ impl App {
                 self.settings.window = self.win_state;
                 self.save_session(true);
                 pdfedit::ai::local::shutdown();
-            instance::mark_closing();
+                instance::mark_closing();
             }
         }
 
@@ -1177,7 +1451,11 @@ impl App {
 
         // file từ Explorer đang kéo ngang qua: lấy vị trí con trỏ từ hệ điều hành
         self.files_hovering = ctx.input(|i| !i.raw.hovered_files.is_empty());
-        self.os_pointer = if self.files_hovering { os_pointer_pos(&ctx) } else { None };
+        self.os_pointer = if self.files_hovering {
+            os_pointer_pos(&ctx)
+        } else {
+            None
+        };
         if self.files_hovering {
             ctx.request_repaint_after(std::time::Duration::from_millis(30));
         }
@@ -1198,7 +1476,10 @@ impl App {
         if self.settings.show_annot_bar && !self.fullscreen {
             if self.settings.ribbon {
                 // chế độ Ribbon: thanh chú thích dọc bên phải, không tốn chiều cao
-                egui::Panel::right("annotside").resizable(true).default_size(230.0).show(ui, |ui| self.annot_side(ui, &ctx));
+                egui::Panel::right("annotside")
+                    .resizable(true)
+                    .default_size(230.0)
+                    .show(ui, |ui| self.annot_side(ui, &ctx));
             } else {
                 egui::Panel::top("annotbar").show(ui, |ui| self.annot_bar(ui, &ctx));
             }
@@ -1211,10 +1492,22 @@ impl App {
                 .default_size(self.settings.thumbs_width)
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
-                        if ui.selectable_label(!self.settings.side_comments, tr("▦ Trang", "▦ Pages")).clicked() {
+                        if ui
+                            .selectable_label(
+                                !self.settings.side_comments,
+                                tr("▦ Trang", "▦ Pages"),
+                            )
+                            .clicked()
+                        {
                             self.settings.side_comments = false;
                         }
-                        if ui.selectable_label(self.settings.side_comments, tr("🗨 Ghi chú", "🗨 Comments")).clicked() {
+                        if ui
+                            .selectable_label(
+                                self.settings.side_comments,
+                                tr("🗨 Ghi chú", "🗨 Comments"),
+                            )
+                            .clicked()
+                        {
                             self.settings.side_comments = true;
                         }
                     });
@@ -1230,7 +1523,11 @@ impl App {
         }
         self.find_results_panel(ui);
         egui::CentralPanel::default()
-            .frame(egui::Frame::new().fill(if self.settings.night { Color32::from_gray(20) } else { Color32::from_gray(90) }))
+            .frame(egui::Frame::new().fill(if self.settings.night {
+                Color32::from_gray(20)
+            } else {
+                Color32::from_gray(90)
+            }))
             .show(ui, |ui| {
                 self.flush_hidden_edits();
                 self.panes_ui(ui, &ctx);
@@ -1241,15 +1538,22 @@ impl App {
 
         // vùng thả file trên trang: mở thành tab mới
         if self.files_hovering
-            && let Some(p) = self.os_pointer {
-                for pane in &self.panes {
-                    if let Some(v) = pane.view_rect.filter(|v| v.contains(p)) {
-                        let pa = ctx.layer_painter(egui::LayerId::debug());
-                        pa.rect_filled(v, 0.0, Color32::from_rgba_unmultiplied(40, 120, 230, 50));
-                        pa.text(v.center(), egui::Align2::CENTER_CENTER, tr("Thả để mở trong tab mới", "Drop to open in a new tab"), egui::FontId::proportional(26.0), Color32::WHITE);
-                    }
+            && let Some(p) = self.os_pointer
+        {
+            for pane in &self.panes {
+                if let Some(v) = pane.view_rect.filter(|v| v.contains(p)) {
+                    let pa = ctx.layer_painter(egui::LayerId::debug());
+                    pa.rect_filled(v, 0.0, Color32::from_rgba_unmultiplied(40, 120, 230, 50));
+                    pa.text(
+                        v.center(),
+                        egui::Align2::CENTER_CENTER,
+                        tr("Thả để mở trong tab mới", "Drop to open in a new tab"),
+                        egui::FontId::proportional(26.0),
+                        Color32::WHITE,
+                    );
                 }
             }
+        }
 
         self.signature_window(&ctx);
         self.sign_window(&ctx);
@@ -1263,7 +1567,8 @@ impl App {
         self.close_tab_dialog(&ctx);
         self.close_app_dialog(&ctx);
 
-        let v: u64 = self.docs.iter().map(|d| d.ed.version()).sum::<u64>() + self.panes.iter().map(|p| p.tabs.len() as u64).sum::<u64>();
+        let v: u64 = self.docs.iter().map(|d| d.ed.version()).sum::<u64>()
+            + self.panes.iter().map(|p| p.tabs.len() as u64).sum::<u64>();
         if v != self.seen_version {
             self.seen_version = v;
             ctx.request_repaint();
@@ -1274,8 +1579,14 @@ impl App {
 
 impl App {
     fn handle_dropped_files(&mut self, ctx: &egui::Context) {
-        let dropped: Vec<PathBuf> =
-            ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).filter(|p| is_supported_file(p)).collect());
+        let dropped: Vec<PathBuf> = ctx.input(|i| {
+            i.raw
+                .dropped_files
+                .iter()
+                .map(|f| f.path().to_path_buf())
+                .filter(|p| is_supported_file(p))
+                .collect()
+        });
         if dropped.is_empty() {
             return;
         }
@@ -1287,7 +1598,9 @@ impl App {
         };
         let cur_tab = cur_ref!(self).map(|(t, _)| t.id);
         // Windows có thể gửi nhiều file thả cùng lúc rải qua vài khung hình: chèn nối tiếp nhau
-        let cont = self.last_drop.filter(|(t, _, tab)| t.elapsed().as_millis() < 400 && Some(*tab) == cur_tab);
+        let cont = self
+            .last_drop
+            .filter(|(t, _, tab)| t.elapsed().as_millis() < 400 && Some(*tab) == cur_tab);
         if over_thumbs || cont.is_some() {
             let at = match cont {
                 Some((_, next, _)) => next,
@@ -1298,14 +1611,21 @@ impl App {
             };
             let before = cur_ref!(self).map(|(_, d)| d.ed.page_count()).unwrap_or(0);
             self.insert_files(&dropped, at);
-            let added = cur_ref!(self).map(|(_, d)| d.ed.page_count()).unwrap_or(0).saturating_sub(before);
+            let added = cur_ref!(self)
+                .map(|(_, d)| d.ed.page_count())
+                .unwrap_or(0)
+                .saturating_sub(before);
             self.last_drop = cur_tab.map(|id| (Instant::now(), at + added, id));
         } else {
             // thả vào khung nào thì mở ở khung đó
             if let Some(p) = p
-                && let Some(i) = self.panes.iter().position(|pane| pane.view_rect.map(|v| v.contains(p)).unwrap_or(false)) {
-                    self.focus = i;
-                }
+                && let Some(i) = self
+                    .panes
+                    .iter()
+                    .position(|pane| pane.view_rect.map(|v| v.contains(p)).unwrap_or(false))
+            {
+                self.focus = i;
+            }
             for f in dropped {
                 self.open_path_any(&f);
             }

@@ -8,9 +8,9 @@
 pub mod local;
 pub mod tasks;
 
-use anyhow::{anyhow, bail, Result};
+use anyhow::{Result, anyhow, bail};
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::io::{BufRead, BufReader};
 use std::time::Duration;
 
@@ -58,7 +58,7 @@ impl Default for AiConfig {
             custom_model: String::new(),
             custom_vision: false,
             local_model: String::new(),
-            use_gpu: true,
+            use_gpu: false,
             idle_min: 3,
             ctx: 8192,
         }
@@ -96,10 +96,20 @@ impl AiConfig {
             Provider::Off => "AI: tắt".into(),
             Provider::Local => format!(
                 "AI ngoại tuyến: {}",
-                local::model_path(self).and_then(|p| p.file_name().map(|f| f.to_string_lossy().to_string())).unwrap_or_else(|| "chưa có mô hình".into())
+                local::model_path(self)
+                    .and_then(|p| p.file_name().map(|f| f.to_string_lossy().to_string()))
+                    .unwrap_or_else(|| "chưa có mô hình".into())
             ),
             Provider::Gemini => format!("Gemini: {}", self.gemini_model),
-            Provider::Custom => format!("{} ({})", self.custom_url, if self.custom_model.is_empty() { "mặc định" } else { &self.custom_model }),
+            Provider::Custom => format!(
+                "{} ({})",
+                self.custom_url,
+                if self.custom_model.is_empty() {
+                    "mặc định"
+                } else {
+                    &self.custom_model
+                }
+            ),
         }
     }
 
@@ -110,17 +120,38 @@ impl AiConfig {
             Provider::Off => bail!("Chưa bật AI. Vào AI → Cài đặt AI để chọn nguồn."),
             Provider::Local => {
                 let (port, vision) = local::ensure_running(self, want_vision)?;
-                Ok(Endpoint { base: format!("http://127.0.0.1:{port}/v1"), key: String::new(), model: "local".into(), kind: Provider::Local, vision })
+                Ok(Endpoint {
+                    base: format!("http://127.0.0.1:{port}/v1"),
+                    key: String::new(),
+                    model: "local".into(),
+                    kind: Provider::Local,
+                    vision,
+                })
             }
             Provider::Gemini => {
                 if self.gemini_key.trim().is_empty() {
                     bail!("Chưa nhập API key của Gemini (AI → Cài đặt AI).");
                 }
-                let model = if self.gemini_model.trim().is_empty() { GEMINI_DEFAULT_MODEL } else { self.gemini_model.trim() };
-                Ok(Endpoint { base: GEMINI_BASE.into(), key: self.gemini_key.trim().into(), model: model.into(), kind: Provider::Gemini, vision: true })
+                let model = if self.gemini_model.trim().is_empty() {
+                    GEMINI_DEFAULT_MODEL
+                } else {
+                    self.gemini_model.trim()
+                };
+                Ok(Endpoint {
+                    base: GEMINI_BASE.into(),
+                    key: self.gemini_key.trim().into(),
+                    model: model.into(),
+                    kind: Provider::Gemini,
+                    vision: true,
+                })
             }
             Provider::Custom => Ok(Endpoint {
-                base: self.custom_url.trim().trim_end_matches('/').trim_end_matches("/chat/completions").into(),
+                base: self
+                    .custom_url
+                    .trim()
+                    .trim_end_matches('/')
+                    .trim_end_matches("/chat/completions")
+                    .into(),
                 key: self.custom_key.trim().into(),
                 model: self.custom_model.trim().into(),
                 kind: Provider::Custom,
@@ -144,7 +175,10 @@ pub struct Endpoint {
 pub enum Part {
     Text(String),
     /// ảnh PNG hoặc JPEG (đã mã hoá)
-    Image { mime: &'static str, data: Vec<u8> },
+    Image {
+        mime: &'static str,
+        data: Vec<u8>,
+    },
 }
 
 #[derive(Clone, Debug)]
@@ -155,18 +189,37 @@ pub struct Msg {
 
 impl Msg {
     pub fn system(t: impl Into<String>) -> Msg {
-        Msg { role: "system", parts: vec![Part::Text(t.into())] }
+        Msg {
+            role: "system",
+            parts: vec![Part::Text(t.into())],
+        }
     }
     pub fn user(t: impl Into<String>) -> Msg {
-        Msg { role: "user", parts: vec![Part::Text(t.into())] }
+        Msg {
+            role: "user",
+            parts: vec![Part::Text(t.into())],
+        }
     }
     pub fn assistant(t: impl Into<String>) -> Msg {
-        Msg { role: "assistant", parts: vec![Part::Text(t.into())] }
+        Msg {
+            role: "assistant",
+            parts: vec![Part::Text(t.into())],
+        }
     }
     fn to_json(&self, vision: bool) -> Value {
         let has_img = self.parts.iter().any(|p| matches!(p, Part::Image { .. }));
         if !has_img || !vision {
-            let text: Vec<&str> = self.parts.iter().filter_map(|p| if let Part::Text(t) = p { Some(t.as_str()) } else { None }).collect();
+            let text: Vec<&str> = self
+                .parts
+                .iter()
+                .filter_map(|p| {
+                    if let Part::Text(t) = p {
+                        Some(t.as_str())
+                    } else {
+                        None
+                    }
+                })
+                .collect();
             return json!({ "role": self.role, "content": text.join("\n\n") });
         }
         let content: Vec<Value> = self
@@ -189,7 +242,10 @@ pub struct ChatOpts {
 
 impl Default for ChatOpts {
     fn default() -> Self {
-        ChatOpts { temperature: 0.3, max_tokens: None }
+        ChatOpts {
+            temperature: 0.3,
+            max_tokens: None,
+        }
     }
 }
 
@@ -197,7 +253,11 @@ impl Default for ChatOpts {
 /// kiểm tra HTTPS của công ty), không coi mã lỗi HTTP là lỗi kết nối.
 pub(crate) fn http_config() -> ureq::config::ConfigBuilder<ureq::typestate::AgentScope> {
     ureq::Agent::config_builder()
-        .tls_config(ureq::tls::TlsConfig::builder().root_certs(ureq::tls::RootCerts::PlatformVerifier).build())
+        .tls_config(
+            ureq::tls::TlsConfig::builder()
+                .root_certs(ureq::tls::RootCerts::PlatformVerifier)
+                .build(),
+        )
         .http_status_as_error(false)
 }
 
@@ -215,8 +275,17 @@ fn server_error(status: u16, body: &str) -> anyhow::Error {
     let msg = serde_json::from_str::<Value>(body)
         .ok()
         .and_then(|v| {
-            let e = if v.is_array() { v.get(0)?.get("error")?.clone() } else { v.get("error")?.clone() };
-            Some(e.get("message").and_then(|m| m.as_str()).map(|s| s.to_string()).unwrap_or_else(|| e.to_string()))
+            let e = if v.is_array() {
+                v.get(0)?.get("error")?.clone()
+            } else {
+                v.get("error")?.clone()
+            };
+            Some(
+                e.get("message")
+                    .and_then(|m| m.as_str())
+                    .map(|s| s.to_string())
+                    .unwrap_or_else(|| e.to_string()),
+            )
         })
         .unwrap_or_else(|| body.chars().take(300).collect());
     let hint = match status {
@@ -231,8 +300,17 @@ fn server_error(status: u16, body: &str) -> anyhow::Error {
 
 /// Gửi hội thoại, nhận câu trả lời từng đoạn (`on_delta` trả false để dừng).
 /// Trả về toàn bộ câu trả lời (đã bỏ phần suy nghĩ `<think>…</think>` nếu có).
-pub fn chat(ep: &Endpoint, msgs: &[Msg], opt: &ChatOpts, on_delta: &mut dyn FnMut(&str) -> bool) -> Result<String> {
-    let _use = if ep.kind == Provider::Local { Some(local::in_use()) } else { None };
+pub fn chat(
+    ep: &Endpoint,
+    msgs: &[Msg],
+    opt: &ChatOpts,
+    on_delta: &mut dyn FnMut(&str) -> bool,
+) -> Result<String> {
+    let _use = if ep.kind == Provider::Local {
+        Some(local::in_use())
+    } else {
+        None
+    };
     let mut body = json!({
         "messages": msgs.iter().map(|m| m.to_json(ep.vision)).collect::<Vec<_>>(),
         "temperature": opt.temperature,
@@ -251,11 +329,15 @@ pub fn chat(ep: &Endpoint, msgs: &[Msg], opt: &ChatOpts, on_delta: &mut dyn FnMu
         _ => {}
     }
     let url = format!("{}/chat/completions", ep.base);
-    let mut req = agent(Duration::from_secs(600)).post(&url).header("Content-Type", "application/json");
+    let mut req = agent(Duration::from_secs(600))
+        .post(&url)
+        .header("Content-Type", "application/json");
     if !ep.key.is_empty() {
         req = req.header("Authorization", &format!("Bearer {}", ep.key));
     }
-    let resp = req.send(body.to_string()).map_err(|e| anyhow!("Không kết nối được máy chủ AI ({url}): {e}"))?;
+    let resp = req
+        .send(body.to_string())
+        .map_err(|e| anyhow!("Không kết nối được máy chủ AI ({url}): {e}"))?;
     let status = resp.status().as_u16();
     let mut body = resp.into_body();
     if status >= 400 {
@@ -277,26 +359,35 @@ pub fn chat(ep: &Endpoint, msgs: &[Msg], opt: &ChatOpts, on_delta: &mut dyn FnMu
         let Some(data) = line.strip_prefix("data:") else {
             // trả về JSON thường (không stream)
             if line.starts_with('{')
-                && let Ok(v) = serde_json::from_str::<Value>(line) {
-                    if let Some(t) = v.pointer("/choices/0/message/content").and_then(|c| c.as_str()) {
-                        let t = filter.push(t);
-                        full.push_str(&t);
-                        on_delta(&t);
-                    } else if v.get("error").is_some() {
-                        return Err(server_error(500, line));
-                    }
+                && let Ok(v) = serde_json::from_str::<Value>(line)
+            {
+                if let Some(t) = v
+                    .pointer("/choices/0/message/content")
+                    .and_then(|c| c.as_str())
+                {
+                    let t = filter.push(t);
+                    full.push_str(&t);
+                    on_delta(&t);
+                } else if v.get("error").is_some() {
+                    return Err(server_error(500, line));
                 }
+            }
             continue;
         };
         let data = data.trim();
         if data == "[DONE]" {
             break;
         }
-        let Ok(v) = serde_json::from_str::<Value>(data) else { continue };
+        let Ok(v) = serde_json::from_str::<Value>(data) else {
+            continue;
+        };
         if v.get("error").is_some() {
             return Err(server_error(500, data));
         }
-        if let Some(t) = v.pointer("/choices/0/delta/content").and_then(|c| c.as_str()) {
+        if let Some(t) = v
+            .pointer("/choices/0/delta/content")
+            .and_then(|c| c.as_str())
+        {
             let t = filter.push(t);
             if !t.is_empty() {
                 full.push_str(&t);
@@ -321,7 +412,9 @@ pub fn list_models(ep: &Endpoint) -> Result<Vec<String>> {
     if !ep.key.is_empty() {
         req = req.header("Authorization", &format!("Bearer {}", ep.key));
     }
-    let resp = req.call().map_err(|e| anyhow!("Không kết nối được {url}: {e}"))?;
+    let resp = req
+        .call()
+        .map_err(|e| anyhow!("Không kết nối được {url}: {e}"))?;
     let status = resp.status().as_u16();
     let text = resp.into_body().read_to_string()?;
     if status >= 400 {
@@ -331,7 +424,12 @@ pub fn list_models(ep: &Endpoint) -> Result<Vec<String>> {
     let mut out: Vec<String> = v
         .get("data")
         .and_then(|d| d.as_array())
-        .map(|a| a.iter().filter_map(|m| m.get("id").and_then(|i| i.as_str())).map(|s| s.trim_start_matches("models/").to_string()).collect())
+        .map(|a| {
+            a.iter()
+                .filter_map(|m| m.get("id").and_then(|i| i.as_str()))
+                .map(|s| s.trim_start_matches("models/").to_string())
+                .collect()
+        })
         .unwrap_or_default();
     out.sort();
     Ok(out)
@@ -391,8 +489,16 @@ pub fn base64(data: &[u8]) -> String {
         let n = (b[0] as u32) << 16 | (b[1] as u32) << 8 | b[2] as u32;
         s.push(T[(n >> 18) as usize & 63] as char);
         s.push(T[(n >> 12) as usize & 63] as char);
-        s.push(if c.len() > 1 { T[(n >> 6) as usize & 63] as char } else { '=' });
-        s.push(if c.len() > 2 { T[n as usize & 63] as char } else { '=' });
+        s.push(if c.len() > 1 {
+            T[(n >> 6) as usize & 63] as char
+        } else {
+            '='
+        });
+        s.push(if c.len() > 2 {
+            T[n as usize & 63] as char
+        } else {
+            '='
+        });
     }
     s
 }
@@ -402,10 +508,22 @@ pub fn encode_image(img: &image::RgbaImage, max_side: u32) -> Result<Part> {
     let (w, h) = img.dimensions();
     let s = (max_side as f32 / w.max(h) as f32).min(1.0);
     let rgb = image::DynamicImage::ImageRgba8(img.clone()).to_rgb8();
-    let rgb = if s < 1.0 { image::imageops::resize(&rgb, ((w as f32 * s) as u32).max(1), ((h as f32 * s) as u32).max(1), image::imageops::FilterType::Triangle) } else { rgb };
+    let rgb = if s < 1.0 {
+        image::imageops::resize(
+            &rgb,
+            ((w as f32 * s) as u32).max(1),
+            ((h as f32 * s) as u32).max(1),
+            image::imageops::FilterType::Triangle,
+        )
+    } else {
+        rgb
+    };
     let mut out = std::io::Cursor::new(Vec::new());
     image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 85).encode_image(&rgb)?;
-    Ok(Part::Image { mime: "image/jpeg", data: out.into_inner() })
+    Ok(Part::Image {
+        mime: "image/jpeg",
+        data: out.into_inner(),
+    })
 }
 
 #[cfg(test)]

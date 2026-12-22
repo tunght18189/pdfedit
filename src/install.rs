@@ -52,7 +52,10 @@ mod imp {
         if out.status.success() {
             Ok(())
         } else {
-            Err(format!("{program} lỗi: {}", String::from_utf8_lossy(&out.stderr)))
+            Err(format!(
+                "{program} lỗi: {}",
+                String::from_utf8_lossy(&out.stderr)
+            ))
         }
     }
 
@@ -81,17 +84,30 @@ mod imp {
             ps_quote(target.parent().unwrap()),
             ps_quote(target)
         );
-        run("powershell", &["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script.as_str()])
+        run(
+            "powershell",
+            &[
+                "-NoProfile",
+                "-NonInteractive",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-Command",
+                script.as_str(),
+            ],
+        )
     }
 
     fn start_menu_lnk() -> Option<PathBuf> {
         std::env::var_os("APPDATA").map(|a| {
-            PathBuf::from(a).join("Microsoft\\Windows\\Start Menu\\Programs").join("PdfEdit.lnk")
+            PathBuf::from(a)
+                .join("Microsoft\\Windows\\Start Menu\\Programs")
+                .join("PdfEdit.lnk")
         })
     }
 
     fn desktop_lnk() -> Option<PathBuf> {
-        std::env::var_os("USERPROFILE").map(|u| PathBuf::from(u).join("Desktop").join("PdfEdit.lnk"))
+        std::env::var_os("USERPROFILE")
+            .map(|u| PathBuf::from(u).join("Desktop").join("PdfEdit.lnk"))
     }
 
     pub fn install(desktop: bool) -> Result<PathBuf, String> {
@@ -100,17 +116,17 @@ mod imp {
         std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
         let me = std::env::current_exe().map_err(|e| e.to_string())?;
         if !same_path(&me, &exe) {
-            std::fs::copy(&me, &exe).map_err(|e| format!("Không chép được file (PdfEdit đang mở ở nơi khác?): {e}"))?;
+            std::fs::copy(&me, &exe)
+                .map_err(|e| format!("Không chép được file (PdfEdit đang mở ở nơi khác?): {e}"))?;
         }
         let exe_s = exe.display().to_string();
 
         if let Some(l) = start_menu_lnk() {
             shortcut(&l, &exe)?;
         }
-        if desktop
-            && let Some(l) = desktop_lnk() {
-                shortcut(&l, &exe)?;
-            }
+        if desktop && let Some(l) = desktop_lnk() {
+            shortcut(&l, &exe)?;
+        }
 
         // "Mở bằng" cho PDF và ảnh
         let open_cmd = format!("\"{exe_s}\" \"%1\"");
@@ -119,7 +135,11 @@ mod imp {
         reg_add(app_key, Some("FriendlyAppName"), "PdfEdit")?;
         for ext in [".pdf", ".png", ".jpg", ".jpeg", ".tif", ".tiff"] {
             reg_add(&format!(r"{app_key}\SupportedTypes"), Some(ext), "")?;
-            reg_add(&format!(r"HKCU\Software\Classes\{ext}\OpenWithList\PdfEdit.exe"), None, "")?;
+            reg_add(
+                &format!(r"HKCU\Software\Classes\{ext}\OpenWithList\PdfEdit.exe"),
+                None,
+                "",
+            )?;
         }
 
         // mục gỡ cài đặt trong Settings → Apps
@@ -129,7 +149,11 @@ mod imp {
         reg_add(un, Some("Publisher"), "PdfEdit")?;
         reg_add(un, Some("DisplayIcon"), &exe_s)?;
         reg_add(un, Some("InstallLocation"), &dir.display().to_string())?;
-        reg_add(un, Some("UninstallString"), &format!("\"{exe_s}\" --uninstall"))?;
+        reg_add(
+            un,
+            Some("UninstallString"),
+            &format!("\"{exe_s}\" --uninstall"),
+        )?;
         Ok(exe)
     }
 
@@ -137,15 +161,32 @@ mod imp {
         for l in [start_menu_lnk(), desktop_lnk()].into_iter().flatten() {
             let _ = std::fs::remove_file(l);
         }
-        let _ = run("reg", &["delete", r"HKCU\Software\Classes\Applications\PdfEdit.exe", "/f"]);
+        let _ = run(
+            "reg",
+            &[
+                "delete",
+                r"HKCU\Software\Classes\Applications\PdfEdit.exe",
+                "/f",
+            ],
+        );
         for ext in [".pdf", ".png", ".jpg", ".jpeg", ".tif", ".tiff"] {
             let key = format!(r"HKCU\Software\Classes\{ext}\OpenWithList\PdfEdit.exe");
             let _ = run("reg", &["delete", key.as_str(), "/f"]);
         }
-        let _ = run("reg", &["delete", r"HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\PdfEdit", "/f"]);
+        let _ = run(
+            "reg",
+            &[
+                "delete",
+                r"HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\PdfEdit",
+                "/f",
+            ],
+        );
         // xoá thư mục cài sau khi chương trình thoát (không xoá được file đang chạy)
         if let Some(dir) = install_dir() {
-            let cmd = format!("ping 127.0.0.1 -n 3 > nul & rmdir /s /q \"{}\"", dir.display());
+            let cmd = format!(
+                "ping 127.0.0.1 -n 3 > nul & rmdir /s /q \"{}\"",
+                dir.display()
+            );
             let _ = Command::new("cmd")
                 .args(["/C", cmd.as_str()])
                 .current_dir(std::env::temp_dir())

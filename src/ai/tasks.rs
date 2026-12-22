@@ -1,6 +1,6 @@
 //! Các việc AI làm cho PdfEdit: sửa chữ sau OCR, tóm tắt, hỏi đáp, dịch, viết lại.
 
-use super::{ask, ChatOpts, Endpoint, Msg, Part};
+use super::{ChatOpts, Endpoint, Msg, Part, ask};
 use crate::ocr::{OcrResult, OcrWord};
 use anyhow::Result;
 
@@ -18,7 +18,12 @@ const OCR_CHUNK: usize = 40;
 
 /// Sửa chữ nhận dạng của một trang bằng AI. `image`: ảnh trang (nếu mô hình đọc được ảnh) giúp sửa chính xác hơn.
 /// Chỉ nhận dòng sửa giống dòng gốc (bỏ dấu) — tránh AI "bịa" chữ. Trả về số dòng đã sửa.
-pub fn fix_ocr(ep: &Endpoint, res: &mut OcrResult, image: Option<&Part>, cancel: &dyn Fn() -> bool) -> Result<usize> {
+pub fn fix_ocr(
+    ep: &Endpoint,
+    res: &mut OcrResult,
+    image: Option<&Part>,
+    cancel: &dyn Fn() -> bool,
+) -> Result<usize> {
     let mut changed = 0;
     let n = res.lines.len();
     let mut start = 0;
@@ -44,22 +49,51 @@ pub fn fix_ocr(ep: &Endpoint, res: &mut OcrResult, image: Option<&Part>, cancel:
 }
 
 /// Gửi các dòng, nhận lại các dòng đã sửa (None = không nhận được dòng đó).
-pub fn fix_lines(ep: &Endpoint, lines: &[String], image: Option<&Part>) -> Result<Vec<Option<String>>> {
-    let numbered: String = lines.iter().enumerate().map(|(i, l)| format!("{}|{}\n", i + 1, l)).collect();
+pub fn fix_lines(
+    ep: &Endpoint,
+    lines: &[String],
+    image: Option<&Part>,
+) -> Result<Vec<Option<String>>> {
+    let numbered: String = lines
+        .iter()
+        .enumerate()
+        .map(|(i, l)| format!("{}|{}\n", i + 1, l))
+        .collect();
     let mut parts = vec![];
     if let (Some(img), true) = (image, ep.vision) {
         parts.push(img.clone());
-        parts.push(Part::Text(format!("Ảnh trên là trang gốc. Đây là chữ OCR của trang, hãy soát lỗi theo ảnh:\n{numbered}")));
+        parts.push(Part::Text(format!(
+            "Ảnh trên là trang gốc. Đây là chữ OCR của trang, hãy soát lỗi theo ảnh:\n{numbered}"
+        )));
     } else {
-        parts.push(Part::Text(format!("Soát lỗi các dòng OCR sau:\n{numbered}")));
+        parts.push(Part::Text(format!(
+            "Soát lỗi các dòng OCR sau:\n{numbered}"
+        )));
     }
-    let msgs = [Msg::system(OCR_SYSTEM), Msg { role: "user", parts }];
-    let out = ask(ep, &msgs, &ChatOpts { temperature: 0.0, max_tokens: Some((numbered.chars().count() as u32 * 2).max(256)) })?;
+    let msgs = [
+        Msg::system(OCR_SYSTEM),
+        Msg {
+            role: "user",
+            parts,
+        },
+    ];
+    let out = ask(
+        ep,
+        &msgs,
+        &ChatOpts {
+            temperature: 0.0,
+            max_tokens: Some((numbered.chars().count() as u32 * 2).max(256)),
+        },
+    )?;
     let mut res = vec![None; lines.len()];
     for l in out.lines() {
         let l = l.trim().trim_start_matches('`');
-        let Some((num, text)) = l.split_once('|') else { continue };
-        let Ok(k) = num.trim().trim_start_matches('#').parse::<usize>() else { continue };
+        let Some((num, text)) = l.split_once('|') else {
+            continue;
+        };
+        let Ok(k) = num.trim().trim_start_matches('#').parse::<usize>() else {
+            continue;
+        };
         if k >= 1 && k <= lines.len() && res[k - 1].is_none() {
             let t = text.trim().to_string();
             if !t.is_empty() {
@@ -94,7 +128,11 @@ pub fn set_line_text(words: &mut Vec<OcrWord>, text: &str) {
     let mut out = vec![];
     for t in new {
         let w = t.chars().count() as f32 * unit;
-        out.push(OcrWord { text: t.to_string(), bbox: [x, y0, x + w, y1], conf });
+        out.push(OcrWord {
+            text: t.to_string(),
+            bbox: [x, y0, x + w, y1],
+            conf,
+        });
         x += w + unit;
     }
     *words = out;
@@ -147,8 +185,14 @@ fn levenshtein(a: &[char], b: &[char]) -> usize {
 
 /// Dòng AI sửa có đủ giống dòng gốc không (so trên chữ đã bỏ dấu, bỏ khoảng trắng).
 pub fn acceptable(orig: &str, fixed: &str) -> bool {
-    let a: Vec<char> = strip_marks(orig).chars().filter(|c| !c.is_whitespace()).collect();
-    let b: Vec<char> = strip_marks(fixed).chars().filter(|c| !c.is_whitespace()).collect();
+    let a: Vec<char> = strip_marks(orig)
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .collect();
+    let b: Vec<char> = strip_marks(fixed)
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .collect();
     if b.is_empty() {
         return false;
     }
@@ -211,9 +255,15 @@ impl DocTask {
     pub fn prompt(self) -> &'static str {
         match self {
             DocTask::Summary => "Tóm tắt nội dung chính của tài liệu trên trong khoảng 5–10 câu.",
-            DocTask::KeyPoints => "Liệt kê các ý chính, số liệu, ngày tháng, tên người/đơn vị và các việc cần làm có trong tài liệu trên, dạng gạch đầu dòng.",
-            DocTask::TranslateVi => "Dịch toàn bộ nội dung tài liệu trên sang tiếng Việt, giữ cấu trúc đoạn và tiêu đề. Chỉ trả về bản dịch.",
-            DocTask::TranslateEn => "Translate the whole document above into English, keeping paragraphs and headings. Return only the translation.",
+            DocTask::KeyPoints => {
+                "Liệt kê các ý chính, số liệu, ngày tháng, tên người/đơn vị và các việc cần làm có trong tài liệu trên, dạng gạch đầu dòng."
+            }
+            DocTask::TranslateVi => {
+                "Dịch toàn bộ nội dung tài liệu trên sang tiếng Việt, giữ cấu trúc đoạn và tiêu đề. Chỉ trả về bản dịch."
+            }
+            DocTask::TranslateEn => {
+                "Translate the whole document above into English, keeping paragraphs and headings. Return only the translation."
+            }
         }
     }
 }
@@ -222,7 +272,10 @@ impl DocTask {
 pub fn first_message(ctx: &DocContext, question: &str) -> Msg {
     let mut parts = ctx.to_parts();
     parts.push(Part::Text(format!("\n---\n{question}")));
-    Msg { role: "user", parts }
+    Msg {
+        role: "user",
+        parts,
+    }
 }
 
 // ───────────────────────────── Sửa đoạn chữ đang chỉnh ─────────────────────────────
@@ -238,7 +291,14 @@ pub enum TextTask {
 }
 
 impl TextTask {
-    pub const ALL: [TextTask; 6] = [TextTask::Spelling, TextTask::Rewrite, TextTask::Shorter, TextTask::Formal, TextTask::ToEnglish, TextTask::ToVietnamese];
+    pub const ALL: [TextTask; 6] = [
+        TextTask::Spelling,
+        TextTask::Rewrite,
+        TextTask::Shorter,
+        TextTask::Formal,
+        TextTask::ToEnglish,
+        TextTask::ToVietnamese,
+    ];
     pub fn label(self) -> &'static str {
         match self {
             TextTask::Spelling => "Sửa chính tả, dấu",
@@ -251,10 +311,16 @@ impl TextTask {
     }
     fn instruction(self) -> &'static str {
         match self {
-            TextTask::Spelling => "Sửa lỗi chính tả, dấu tiếng Việt và ngữ pháp của đoạn chữ, giữ nguyên ý và cách diễn đạt.",
-            TextTask::Rewrite => "Viết lại đoạn chữ cho mượt mà, dễ đọc hơn, giữ nguyên ý, độ dài tương đương.",
+            TextTask::Spelling => {
+                "Sửa lỗi chính tả, dấu tiếng Việt và ngữ pháp của đoạn chữ, giữ nguyên ý và cách diễn đạt."
+            }
+            TextTask::Rewrite => {
+                "Viết lại đoạn chữ cho mượt mà, dễ đọc hơn, giữ nguyên ý, độ dài tương đương."
+            }
             TextTask::Shorter => "Viết lại đoạn chữ ngắn gọn hơn, giữ đủ ý chính.",
-            TextTask::Formal => "Viết lại đoạn chữ theo văn phong hành chính, trang trọng, giữ nguyên ý.",
+            TextTask::Formal => {
+                "Viết lại đoạn chữ theo văn phong hành chính, trang trọng, giữ nguyên ý."
+            }
             TextTask::ToEnglish => "Dịch đoạn chữ sang tiếng Anh.",
             TextTask::ToVietnamese => "Dịch đoạn chữ sang tiếng Việt.",
         }
@@ -264,13 +330,33 @@ impl TextTask {
 /// Chạy một việc trên đoạn chữ; trả về đoạn chữ mới (giữ số dòng nếu đoạn gốc nhiều dòng).
 pub fn transform_text(ep: &Endpoint, task: TextTask, text: &str) -> Result<String> {
     let lines = text.lines().count().max(1);
-    let keep = if lines > 1 { format!(" Đoạn gốc có {lines} dòng, giữ các chỗ xuống dòng nếu được.") } else { " Trả về một dòng.".into() };
+    let keep = if lines > 1 {
+        format!(" Đoạn gốc có {lines} dòng, giữ các chỗ xuống dòng nếu được.")
+    } else {
+        " Trả về một dòng.".into()
+    };
     let msgs = [
-        Msg::system(format!("Bạn là công cụ biên tập chữ. {}{keep} Chỉ trả về đoạn chữ kết quả, không giải thích, không thêm dấu ngoặc kép.", task.instruction())),
+        Msg::system(format!(
+            "Bạn là công cụ biên tập chữ. {}{keep} Chỉ trả về đoạn chữ kết quả, không giải thích, không thêm dấu ngoặc kép.",
+            task.instruction()
+        )),
         Msg::user(text.to_string()),
     ];
-    let out = ask(ep, &msgs, &ChatOpts { temperature: 0.2, max_tokens: Some((text.chars().count() as u32 * 3).max(200)) })?;
-    let out = out.trim().trim_matches('"').trim_matches('“').trim_matches('”').trim().to_string();
+    let out = ask(
+        ep,
+        &msgs,
+        &ChatOpts {
+            temperature: 0.2,
+            max_tokens: Some((text.chars().count() as u32 * 3).max(200)),
+        },
+    )?;
+    let out = out
+        .trim()
+        .trim_matches('"')
+        .trim_matches('“')
+        .trim_matches('”')
+        .trim()
+        .to_string();
     Ok(out)
 }
 
@@ -280,14 +366,24 @@ mod tests {
     #[test]
     fn marks() {
         assert_eq!(strip_marks("Đường Phố Hà Nội"), "duong pho ha noi");
-        assert!(acceptable("Cong hoa xa hoi chu nghia Viet Nam", "Cộng hòa xã hội chủ nghĩa Việt Nam"));
+        assert!(acceptable(
+            "Cong hoa xa hoi chu nghia Viet Nam",
+            "Cộng hòa xã hội chủ nghĩa Việt Nam"
+        ));
         assert!(acceptable("Cộng hoà xả hội", "Cộng hoà xã hội"));
-        assert!(!acceptable("Biên bản họp", "Quyết định khen thưởng nhân viên"));
+        assert!(!acceptable(
+            "Biên bản họp",
+            "Quyết định khen thưởng nhân viên"
+        ));
         assert!(acceptable("Ngày 0l tháng 1O", "Ngày 01 tháng 10"));
     }
     #[test]
     fn relayout() {
-        let w = |t: &str, x: f32| OcrWord { text: t.into(), bbox: [x, 0.0, x + 30.0, 10.0], conf: 90.0 };
+        let w = |t: &str, x: f32| OcrWord {
+            text: t.into(),
+            bbox: [x, 0.0, x + 30.0, 10.0],
+            conf: 90.0,
+        };
         let mut v = vec![w("Cong", 0.0), w("hoaxa", 40.0)];
         set_line_text(&mut v, "Cộng hòa xã");
         assert_eq!(v.len(), 3);

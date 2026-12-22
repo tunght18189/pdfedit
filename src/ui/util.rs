@@ -34,7 +34,12 @@ pub fn downscale(img: &RgbaImage, max: u32) -> RgbaImage {
         return img.clone();
     }
     let k = max as f32 / w.max(h) as f32;
-    image::imageops::resize(img, ((w as f32 * k) as u32).max(1), ((h as f32 * k) as u32).max(1), image::imageops::FilterType::Triangle)
+    image::imageops::resize(
+        img,
+        ((w as f32 * k) as u32).max(1),
+        ((h as f32 * k) as u32).max(1),
+        image::imageops::FilterType::Triangle,
+    )
 }
 
 pub fn set_system_clipboard(img: &RgbaImage) {
@@ -55,13 +60,19 @@ pub fn get_system_clipboard() -> Option<RgbaImage> {
 
 pub fn is_supported_file(p: &Path) -> bool {
     matches!(
-        p.extension().and_then(|e| e.to_str()).map(|e| e.to_lowercase()).as_deref(),
+        p.extension()
+            .and_then(|e| e.to_str())
+            .map(|e| e.to_lowercase())
+            .as_deref(),
         Some("pdf" | "png" | "jpg" | "jpeg" | "tif" | "tiff" | "bmp" | "webp" | "gif")
     )
 }
 
 pub fn is_pdf(p: &Path) -> bool {
-    p.extension().and_then(|e| e.to_str()).map(|e| e.eq_ignore_ascii_case("pdf")).unwrap_or(false)
+    p.extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.eq_ignore_ascii_case("pdf"))
+        .unwrap_or(false)
 }
 
 /// Vị trí con trỏ chuột (toạ độ egui của cửa sổ) – dùng được cả khi đang kéo file từ
@@ -74,11 +85,13 @@ pub fn os_pointer_pos(ctx: &egui::Context) -> Option<Pos2> {
         let mut p = POINT { x: 0, y: 0 };
         let ok = unsafe { GetCursorPos(&mut p) } != 0;
         let inner = ctx.input(|i| i.viewport().inner_rect);
-        if ok
-            && let Some(inner) = inner {
-                let ppp = ctx.pixels_per_point();
-                return Some(Pos2::new(p.x as f32 / ppp - inner.min.x, p.y as f32 / ppp - inner.min.y));
-            }
+        if ok && let Some(inner) = inner {
+            let ppp = ctx.pixels_per_point();
+            return Some(Pos2::new(
+                p.x as f32 / ppp - inner.min.x,
+                p.y as f32 / ppp - inner.min.y,
+            ));
+        }
         ctx.input(|i| i.pointer.hover_pos())
     }
     #[cfg(not(windows))]
@@ -87,19 +100,21 @@ pub fn os_pointer_pos(ctx: &egui::Context) -> Option<Pos2> {
     }
 }
 
-
 /// Điểm (toạ độ điểm của egui) có nằm trên một màn hình đang cắm không (để không mở cửa sổ ra ngoài
 /// màn hình khi lần trước ở màn hình phụ nay đã rút).
 pub fn point_on_some_monitor(x: f32, y: f32) -> bool {
     #[cfg(windows)]
     unsafe {
         use windows_sys::Win32::Foundation::POINT;
-        use windows_sys::Win32::Graphics::Gdi::{MonitorFromPoint, MONITOR_DEFAULTTONULL};
+        use windows_sys::Win32::Graphics::Gdi::{MONITOR_DEFAULTTONULL, MonitorFromPoint};
         use windows_sys::Win32::UI::HiDpi::GetDpiForSystem;
         let scale = GetDpiForSystem().max(96) as f32 / 96.0;
         // toạ độ điểm có thể ứng với điểm ảnh theo tỉ lệ 1 hoặc tỉ lệ hệ thống
         [1.0, scale].iter().any(|k| {
-            let p = POINT { x: (x * k) as i32, y: (y * k) as i32 };
+            let p = POINT {
+                x: (x * k) as i32,
+                y: (y * k) as i32,
+            };
             !MonitorFromPoint(p, MONITOR_DEFAULTTONULL).is_null()
         })
     }
@@ -118,16 +133,32 @@ pub fn text_clipboard(ctx: &eframe::egui::Context) {
         return;
     }
     ctx.input_mut(|i| {
-        if !i.events.iter().any(|e| matches!(e, Event::Key { pressed: true, .. })) {
+        if !i
+            .events
+            .iter()
+            .any(|e| matches!(e, Event::Key { pressed: true, .. }))
+        {
             return;
         }
         let mut out = Vec::with_capacity(i.events.len());
         for e in std::mem::take(&mut i.events) {
-            if let Event::Key { key, pressed: true, modifiers, .. } = &e {
+            if let Event::Key {
+                key,
+                pressed: true,
+                modifiers,
+                ..
+            } = &e
+            {
                 let cmd = modifiers.command_only();
                 let ins = cfg!(windows) && *key == Key::Insert;
-                if (cmd && *key == Key::V) || (ins && modifiers.shift && !modifiers.ctrl) || *key == Key::Paste {
-                    if let Some(t) = arboard::Clipboard::new().ok().and_then(|mut c| c.get_text().ok()) {
+                if (cmd && *key == Key::V)
+                    || (ins && modifiers.shift && !modifiers.ctrl)
+                    || *key == Key::Paste
+                {
+                    if let Some(t) = arboard::Clipboard::new()
+                        .ok()
+                        .and_then(|mut c| c.get_text().ok())
+                    {
                         let t = t.replace("\r\n", "\n");
                         if !t.is_empty() {
                             out.push(Event::Paste(t));
@@ -135,7 +166,10 @@ pub fn text_clipboard(ctx: &eframe::egui::Context) {
                     }
                     continue;
                 }
-                if (cmd && *key == Key::C) || (ins && modifiers.ctrl && !modifiers.shift) || *key == Key::Copy {
+                if (cmd && *key == Key::C)
+                    || (ins && modifiers.ctrl && !modifiers.shift)
+                    || *key == Key::Copy
+                {
                     out.push(Event::Copy);
                     continue;
                 }

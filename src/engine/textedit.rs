@@ -40,7 +40,12 @@ impl TextRun {
             size: 11.0,
             unscaled: 11.0,
             matrix: Affine::IDENTITY,
-            bounds: R { x0: 0.0, y0: 0.0, x1: 0.0, y1: 0.0 },
+            bounds: R {
+                x0: 0.0,
+                y0: 0.0,
+                x1: 0.0,
+                y1: 0.0,
+            },
             color: [0, 0, 0, 255],
             bold: false,
             italic: false,
@@ -51,13 +56,19 @@ impl TextRun {
     }
 
     fn horizontal(&self) -> bool {
-        self.matrix.b.abs() < 1e-3 && self.matrix.c.abs() < 1e-3 && self.matrix.a > 0.0 && self.matrix.d > 0.0
+        self.matrix.b.abs() < 1e-3
+            && self.matrix.c.abs() < 1e-3
+            && self.matrix.a > 0.0
+            && self.matrix.d > 0.0
     }
     fn baseline(&self) -> f32 {
         self.matrix.f
     }
     fn same_style(&self, o: &TextRun) -> bool {
-        self.font_name == o.font_name && (self.size - o.size).abs() <= self.size * 0.05 && self.color == o.color && self.invisible == o.invisible
+        self.font_name == o.font_name
+            && (self.size - o.size).abs() <= self.size * 0.05
+            && self.color == o.color
+            && self.invisible == o.invisible
     }
     pub fn describe(&self) -> String {
         let (fam, _) = fontmatch::split_pdf_name(&self.font_name);
@@ -124,7 +135,12 @@ pub struct TextOptions {
 
 impl Default for TextOptions {
     fn default() -> Self {
-        Self { fit: true, size: None, align: None, font: None }
+        Self {
+            fit: true,
+            size: None,
+            align: None,
+            font: None,
+        }
     }
 }
 
@@ -133,9 +149,24 @@ fn font_query(style: &TextRun, family: Option<&str>) -> FontQuery {
     match family {
         Some(f) => {
             let l = f.to_lowercase();
-            FontQuery { pdf_name: f.to_string(), bold: style.bold, italic: style.italic, serif: l.contains("times") || l.contains("serif") || l.contains("cambria") || l.contains("georgia"), fixed: l.contains("courier") || l.contains("mono") || l.contains("consolas") }
+            FontQuery {
+                pdf_name: f.to_string(),
+                bold: style.bold,
+                italic: style.italic,
+                serif: l.contains("times")
+                    || l.contains("serif")
+                    || l.contains("cambria")
+                    || l.contains("georgia"),
+                fixed: l.contains("courier") || l.contains("mono") || l.contains("consolas"),
+            }
         }
-        None => FontQuery { pdf_name: style.font_name.clone(), bold: style.bold, italic: style.italic, serif: style.serif, fixed: style.fixed },
+        None => FontQuery {
+            pdf_name: style.font_name.clone(),
+            bold: style.bold,
+            italic: style.italic,
+            serif: style.serif,
+            fixed: style.fixed,
+        },
     }
 }
 
@@ -146,9 +177,14 @@ fn pts(v: f32) -> PdfPoints {
 /// Ký tự có dùng được với font này không (có hình chữ).
 fn font_has_chars(font: &PdfFont, text: &str) -> bool {
     text.chars().filter(|c| !c.is_whitespace()).all(|c| {
-        let Ok(code) = u16::try_from(c as u32) else { return false };
+        let Ok(code) = u16::try_from(c as u32) else {
+            return false;
+        };
         match font.glyphs().get(code) {
-            Ok(g) => g.segments_at_font_size(pts(10.0)).map(|p| p.len() > 0).unwrap_or(false),
+            Ok(g) => g
+                .segments_at_font_size(pts(10.0))
+                .map(|p| p.len() > 0)
+                .unwrap_or(false),
             Err(_) => false,
         }
     })
@@ -166,27 +202,42 @@ impl Editor {
         let pt = p.text().ok();
         let mut v = vec![];
         for (i, o) in p.objects().iter().enumerate() {
-            let Some(t) = o.as_text_object() else { continue };
+            let Some(t) = o.as_text_object() else {
+                continue;
+            };
             let Ok(q) = o.bounds() else { continue };
             let font = t.font();
             let name = font.name();
             let (nb, ni) = fontmatch::style_from_name(&name);
             let heavy = matches!(
                 font.weight(),
-                Ok(PdfFontWeight::Weight600 | PdfFontWeight::Weight700Bold | PdfFontWeight::Weight800 | PdfFontWeight::Weight900)
+                Ok(PdfFontWeight::Weight600
+                    | PdfFontWeight::Weight700Bold
+                    | PdfFontWeight::Weight800
+                    | PdfFontWeight::Weight900)
             ) || matches!(font.weight(), Ok(PdfFontWeight::Custom(w)) if w >= 600);
             let bold = nb || heavy || font.is_bold_reenforced();
             let italic = ni || font.is_italic();
             let serif = font.is_serif();
             let fixed = font.is_fixed_pitch();
-            let color = o.fill_color().map(|c| [c.red(), c.green(), c.blue(), c.alpha()]).unwrap_or([0, 0, 0, 255]);
-            let matrix = t.matrix().map(|m| to_affine(&m)).unwrap_or(Affine::IDENTITY);
+            let color = o
+                .fill_color()
+                .map(|c| [c.red(), c.green(), c.blue(), c.alpha()])
+                .unwrap_or([0, 0, 0, 255]);
+            let matrix = t
+                .matrix()
+                .map(|m| to_affine(&m))
+                .unwrap_or(Affine::IDENTITY);
             v.push(TextRun {
                 index: i,
-                text: pt.as_ref().map(|pt| pt.for_object(t)).unwrap_or_else(|| t.text()),
+                text: pt
+                    .as_ref()
+                    .map(|pt| pt.for_object(t))
+                    .unwrap_or_else(|| t.text()),
                 font_name: name,
                 // cỡ chữ theo chiều cao (bỏ qua co giãn ngang)
-                size: t.unscaled_font_size().value * (matrix.c * matrix.c + matrix.d * matrix.d).sqrt(),
+                size: t.unscaled_font_size().value
+                    * (matrix.c * matrix.c + matrix.d * matrix.d).sqrt(),
                 unscaled: t.unscaled_font_size().value,
                 matrix,
                 bounds: quad_to_r(&q),
@@ -205,9 +256,10 @@ impl Editor {
     pub fn text_runs_cached(&self, page: usize) -> Vec<TextRun> {
         let ver = self.page_versions.get(page).copied().unwrap_or(0);
         if let Some((v, r)) = self.runs_cache.borrow().get(&page)
-            && *v == ver {
-                return r.clone();
-            }
+            && *v == ver
+        {
+            return r.clone();
+        }
         let r = self.text_runs(page).unwrap_or_default();
         self.runs_cache.borrow_mut().insert(page, (ver, r.clone()));
         r
@@ -229,7 +281,10 @@ impl Editor {
     /// lấy dòng phía trên gần nhất, cuối cùng là đoạn chữ gần nhất trên trang.
     pub fn style_near(&self, page: usize, x: f32, y: f32) -> Option<(TextRun, f32)> {
         let runs = self.text_runs(page).ok()?;
-        let runs: Vec<&TextRun> = runs.iter().filter(|r| !squash(&r.text).is_empty() && r.horizontal()).collect();
+        let runs: Vec<&TextRun> = runs
+            .iter()
+            .filter(|r| !squash(&r.text).is_empty() && r.horizontal())
+            .collect();
         // cùng hàng: điểm bấm nằm trong chiều cao dòng
         let same_row = runs
             .iter()
@@ -238,11 +293,14 @@ impl Editor {
         if let Some(r) = same_row {
             return Some(((*r).clone(), r.baseline()));
         }
-        let above = runs
-            .iter()
-            .filter(|r| r.bounds.y0 >= y)
-            .min_by(|a, b| ((a.bounds.y0 - y) + dist_x(a, x) * 0.2).total_cmp(&((b.bounds.y0 - y) + dist_x(b, x) * 0.2)));
-        let r = above.or_else(|| runs.iter().min_by(|a, b| dist2(a, x, y).total_cmp(&dist2(b, x, y))))?;
+        let above = runs.iter().filter(|r| r.bounds.y0 >= y).min_by(|a, b| {
+            ((a.bounds.y0 - y) + dist_x(a, x) * 0.2)
+                .total_cmp(&((b.bounds.y0 - y) + dist_x(b, x) * 0.2))
+        });
+        let r = above.or_else(|| {
+            runs.iter()
+                .min_by(|a, b| dist2(a, x, y).total_cmp(&dist2(b, x, y)))
+        })?;
         // đường chân chữ: điểm bấm nằm giữa chiều cao chữ
         Some(((*r).clone(), y - r.size * 0.35))
     }
@@ -250,18 +308,35 @@ impl Editor {
     /// Vị trí đặt chữ mới (x, đường chân chữ) khi bấm tại (x, y). Bấm trong một ô bảng thì chữ
     /// được căn giữa theo chiều dọc ô và thẳng hàng với chữ cùng cột; ngoài bảng thì đặt tại chỗ bấm
     /// (cùng đường chân chữ nếu bấm trên một dòng chữ có sẵn).
-    pub fn suggest_text_origin(&self, page: usize, x: f32, y: f32, style: &TextRun, baseline: f32) -> (f32, f32, Option<TextAlign>) {
-        let Some(cell) = self.cell_at(page, x, y) else { return (x, baseline, None) };
+    pub fn suggest_text_origin(
+        &self,
+        page: usize,
+        x: f32,
+        y: f32,
+        style: &TextRun,
+        baseline: f32,
+    ) -> (f32, f32, Option<TextAlign>) {
+        let Some(cell) = self.cell_at(page, x, y) else {
+            return (x, baseline, None);
+        };
         let runs = self.text_runs(page).unwrap_or_default();
         let inside = |r: &TextRun| r.bounds.x0 >= cell.x0 - 0.5 && r.bounds.x1 <= cell.x1 + 0.5;
         // chữ cùng dòng có sẵn trong ô -> giữ đường chân chữ của nó; nếu không thì căn giữa ô
         let base = runs
             .iter()
-            .find(|r| inside(r) && r.bounds.y0 >= cell.y0 - 0.5 && r.bounds.y1 <= cell.y1 + 0.5 && !squash(&r.text).is_empty())
+            .find(|r| {
+                inside(r)
+                    && r.bounds.y0 >= cell.y0 - 0.5
+                    && r.bounds.y1 <= cell.y1 + 0.5
+                    && !squash(&r.text).is_empty()
+            })
             .map(|r| r.baseline())
             .unwrap_or((cell.y0 + cell.y1) / 2.0 - style.size * 0.35);
         // căn lề theo chữ trong các ô khác của cùng cột
-        let col: Vec<&TextRun> = runs.iter().filter(|r| inside(r) && r.horizontal() && !squash(&r.text).is_empty()).collect();
+        let col: Vec<&TextRun> = runs
+            .iter()
+            .filter(|r| inside(r) && r.horizontal() && !squash(&r.text).is_empty())
+            .collect();
         let (mut nl, mut nc, mut nr) = (0, 0, 0);
         let (mut pad_l, mut pad_r) = (f32::MAX, f32::MAX);
         for r in &col {
@@ -276,7 +351,13 @@ impl Editor {
                 pad_l = pad_l.min(gl);
             }
         }
-        let fix = |p: f32| if p == f32::MAX || p > 12.0 { 2.0 } else { p.max(0.5) };
+        let fix = |p: f32| {
+            if p == f32::MAX || p > 12.0 {
+                2.0
+            } else {
+                p.max(0.5)
+            }
+        };
         if nr > nl && nr >= nc {
             (cell.x1 - fix(pad_r), base, Some(TextAlign::Right))
         } else if nc > nl {
@@ -291,18 +372,31 @@ impl Editor {
         let p = self.doc.pages().get(page as i32).ok()?;
         let (mut l, mut r, mut b, mut t) = (f32::MIN, f32::MAX, f32::MIN, f32::MAX);
         for o in p.objects().iter() {
-            let Some(path) = o.as_path_object() else { continue };
-            let m = path.matrix().map(|m| to_affine(&m)).unwrap_or(Affine::IDENTITY);
+            let Some(path) = o.as_path_object() else {
+                continue;
+            };
+            let m = path
+                .matrix()
+                .map(|m| to_affine(&m))
+                .unwrap_or(Affine::IDENTITY);
             let segs = path.segments();
             let mut start: Option<(f32, f32)> = None;
             let mut prev: Option<(f32, f32)> = None;
             let mut edge = |a: (f32, f32), c: (f32, f32)| {
                 if (a.0 - c.0).abs() < 0.6 && y >= a.1.min(c.1) && y <= a.1.max(c.1) {
                     let ex = (a.0 + c.0) / 2.0;
-                    if ex <= x { l = l.max(ex) } else { r = r.min(ex) }
+                    if ex <= x {
+                        l = l.max(ex)
+                    } else {
+                        r = r.min(ex)
+                    }
                 } else if (a.1 - c.1).abs() < 0.6 && x >= a.0.min(c.0) && x <= a.0.max(c.0) {
                     let ey = (a.1 + c.1) / 2.0;
-                    if ey <= y { b = b.max(ey) } else { t = t.min(ey) }
+                    if ey <= y {
+                        b = b.max(ey)
+                    } else {
+                        t = t.min(ey)
+                    }
                 }
             };
             for k in 0..segs.len() {
@@ -315,23 +409,37 @@ impl Editor {
                         edge(a, pt);
                     }
                     if s.is_close()
-                        && let Some(st) = start {
-                            edge(pt, st);
-                        }
+                        && let Some(st) = start
+                    {
+                        edge(pt, st);
+                    }
                 }
                 prev = Some(pt);
             }
         }
-        (l > f32::MIN && r < f32::MAX && b > f32::MIN && t < f32::MAX && r - l > 4.0 && t - b > 4.0).then_some(R { x0: l, x1: r, y0: b, y1: t })
+        (l > f32::MIN && r < f32::MAX && b > f32::MIN && t < f32::MAX && r - l > 4.0 && t - b > 4.0)
+            .then_some(R {
+                x0: l,
+                x1: r,
+                y0: b,
+                y1: t,
+            })
     }
 
     /// Căn lề của nhóm chữ trong ô / khung chứa nó.
     pub fn group_align(&self, g: &TextGroup) -> TextAlign {
-        self.text_frame(g.page, &g.bounds, &g.indices).map(|f| f.align).unwrap_or(TextAlign::Left)
+        self.text_frame(g.page, &g.bounds, &g.indices)
+            .map(|f| f.align)
+            .unwrap_or(TextAlign::Left)
     }
 
     /// Thay nội dung một nhóm chữ. Chuỗi rỗng = xoá nhóm chữ.
-    pub fn replace_text(&mut self, group: &TextGroup, new_text: &str, opt: TextOptions) -> Result<TextEditInfo> {
+    pub fn replace_text(
+        &mut self,
+        group: &TextGroup,
+        new_text: &str,
+        opt: TextOptions,
+    ) -> Result<TextEditInfo> {
         let page = group.page;
         self.begin_page_edit(page)?;
         let r = self.replace_text_no_undo(group, new_text, opt);
@@ -343,13 +451,22 @@ impl Editor {
         r
     }
 
-    fn replace_text_no_undo(&mut self, group: &TextGroup, new_text: &str, opt: TextOptions) -> Result<TextEditInfo> {
+    fn replace_text_no_undo(
+        &mut self,
+        group: &TextGroup,
+        new_text: &str,
+        opt: TextOptions,
+    ) -> Result<TextEditInfo> {
         let page = group.page;
         let gb = group.bounds;
         // khung trước khi gỡ chữ cũ (chữ cũ không tính là vật cản)
         let frame = self.text_frame(page, &gb, &group.indices)?;
         // chữ OCR: xoá chữ trên ảnh scan, lấy màu mực
-        let ink = if group.style.invisible { Some(self.ocr_prepare(page, &gb, group.style.size)?) } else { None };
+        let ink = if group.style.invisible {
+            Some(self.ocr_prepare(page, &gb, group.style.size)?)
+        } else {
+            None
+        };
         let anchor = group.indices[0];
         let mut p = self.doc.pages().get(page as i32)?;
         // gỡ các đoạn còn lại của nhóm (từ chỉ số lớn xuống), chỉ giữ đoạn đầu làm khuôn
@@ -365,10 +482,15 @@ impl Editor {
         if new_text.trim().is_empty() {
             p.objects_mut().remove_object_at_index(anchor_idx)?;
             p.regenerate_content()?;
-            return Ok(TextEditInfo { hscale: 1.0, shrink: 1.0, ..Default::default() });
+            return Ok(TextEditInfo {
+                hscale: 1.0,
+                shrink: 1.0,
+                ..Default::default()
+            });
         }
         drop(p);
-        let (idx, substituted) = self.set_run_text(page, anchor_idx, &group.style, new_text, opt.size, opt.font)?;
+        let (idx, substituted) =
+            self.set_run_text(page, anchor_idx, &group.style, new_text, opt.size, opt.font)?;
         if let Some(ink) = ink {
             self.ocr_make_visible(page, idx, ink)?;
         }
@@ -377,7 +499,14 @@ impl Editor {
         let mut idx = idx;
         if substituted.is_none() && !self.text_obj_sane(page, idx, &gb) {
             // chữ mới không hiện / lệch chỗ với font nhúng: làm lại bằng font máy cùng họ
-            let (i2, sub2) = self.set_run_text(page, idx, &group.style, new_text, opt.size, Some(&group.style.font_name))?;
+            let (i2, sub2) = self.set_run_text(
+                page,
+                idx,
+                &group.style,
+                new_text,
+                opt.size,
+                Some(&group.style.font_name),
+            )?;
             if let Some(ink) = ink {
                 self.ocr_make_visible(page, i2, ink)?;
             }
@@ -394,14 +523,24 @@ impl Editor {
         if substituted.is_some() && ink.is_none() && !self.ink_visible(page, idx) {
             self.no_subset = true;
             self.font_cache.clear();
-            let (i2, sub2) = self.set_run_text(page, idx, &group.style, new_text, opt.size, Some(&group.style.font_name))?;
+            let (i2, sub2) = self.set_run_text(
+                page,
+                idx,
+                &group.style,
+                new_text,
+                opt.size,
+                Some(&group.style.font_name),
+            )?;
             info = self.fit_and_align(page, i2, &group.style, &gb, &frame, opt)?;
             substituted = sub2;
             idx = i2;
             let mut p = self.doc.pages().get(page as i32)?;
             p.regenerate_content()?;
             if !self.ink_visible(page, idx) {
-                return Err(anyhow!("Chữ mới không hiển thị được với font {}", substituted.clone().unwrap_or_default()));
+                return Err(anyhow!(
+                    "Chữ mới không hiển thị được với font {}",
+                    substituted.clone().unwrap_or_default()
+                ));
             }
         }
         info.substituted = substituted;
@@ -411,24 +550,50 @@ impl Editor {
 
     /// Đối tượng chữ `idx` có vẽ ra điểm ảnh màu chữ không (kiểm tra bằng cách vẽ vùng của nó).
     fn ink_visible(&self, page: usize, idx: usize) -> bool {
-        let Ok(p) = self.doc.pages().get(page as i32) else { return true };
-        let Ok(o) = p.objects().get(idx) else { return true };
-        let (Ok(q), Ok(c)) = (o.bounds(), o.fill_color()) else { return true };
+        let Ok(p) = self.doc.pages().get(page as i32) else {
+            return true;
+        };
+        let Ok(o) = p.objects().get(idx) else {
+            return true;
+        };
+        let (Ok(q), Ok(c)) = (o.bounds(), o.fill_color()) else {
+            return true;
+        };
         let b = quad_to_r(&q);
         if b.w() < 1.0 || b.h() < 1.0 {
             return false;
         }
         drop(o);
         drop(p);
-        let Ok(clip) = self.snapshot_render(page, &Region::Rect(b)) else { return true };
+        let Ok(clip) = self.snapshot_render(page, &Region::Rect(b)) else {
+            return true;
+        };
         let (cr, cg, cb) = (c.red() as i32, c.green() as i32, c.blue() as i32);
         let n = clip.image.pixels().len().max(1);
-        let hits = clip.image.pixels().filter(|p| p[3] > 0 && (p[0] as i32 - cr).abs() + (p[1] as i32 - cg).abs() + (p[2] as i32 - cb).abs() < 90).count();
+        let hits = clip
+            .image
+            .pixels()
+            .filter(|p| {
+                p[3] > 0
+                    && (p[0] as i32 - cr).abs()
+                        + (p[1] as i32 - cg).abs()
+                        + (p[2] as i32 - cb).abs()
+                        < 90
+            })
+            .count();
         hits >= 3.max(n / 400)
     }
 
     /// Thêm chữ mới tại (x, đường chân chữ), cùng kiểu với `style`.
-    pub fn add_text(&mut self, page: usize, x: f32, baseline: f32, style: &TextRun, text: &str, opt: TextOptions) -> Result<TextEditInfo> {
+    pub fn add_text(
+        &mut self,
+        page: usize,
+        x: f32,
+        baseline: f32,
+        style: &TextRun,
+        text: &str,
+        opt: TextOptions,
+    ) -> Result<TextEditInfo> {
         if text.trim().is_empty() {
             return Err(anyhow!("Chữ rỗng"));
         }
@@ -437,17 +602,38 @@ impl Editor {
             // Chữ mới dùng font máy cùng họ / đậm / nghiêng với chữ mẫu, chép màu, kiểu tô,
             // cỡ chữ, tỉ lệ và độ nghiêng; đặt gốc chữ tại (x, đường chân chữ).
             let q = font_query(style, opt.font);
-            let (path, family) = fontmatch::find(&q).ok_or_else(|| anyhow!("Không tìm thấy font phù hợp trên máy cho \"{}\"", style.font_name))?;
+            let (path, family) = fontmatch::find(&q).ok_or_else(|| {
+                anyhow!(
+                    "Không tìm thấy font phù hợp trên máy cho \"{}\"",
+                    style.font_name
+                )
+            })?;
             let token = ed.load_font(&path, text)?;
             let (render, fill) = if style.invisible {
                 // kiểu lấy từ lớp chữ OCR: chữ mới hiện, màu mực của dòng mẫu trên ảnh
                 let (ink, _) = ed.ink_and_paper(page, &style.bounds);
-                (PdfPageTextRenderMode::FilledUnstroked, PdfColor::new(ink[0], ink[1], ink[2], 255))
+                (
+                    PdfPageTextRenderMode::FilledUnstroked,
+                    PdfColor::new(ink[0], ink[1], ink[2], 255),
+                )
             } else {
                 let p = ed.doc.pages().get(page as i32)?;
                 match p.objects().get(style.index) {
-                    Ok(o) if o.as_text_object().is_some() => (o.as_text_object().map(|t| t.render_mode()).unwrap_or(PdfPageTextRenderMode::FilledUnstroked), o.fill_color()?),
-                    _ => (PdfPageTextRenderMode::FilledUnstroked, PdfColor::new(style.color[0], style.color[1], style.color[2], style.color[3])),
+                    Ok(o) if o.as_text_object().is_some() => (
+                        o.as_text_object()
+                            .map(|t| t.render_mode())
+                            .unwrap_or(PdfPageTextRenderMode::FilledUnstroked),
+                        o.fill_color()?,
+                    ),
+                    _ => (
+                        PdfPageTextRenderMode::FilledUnstroked,
+                        PdfColor::new(
+                            style.color[0],
+                            style.color[1],
+                            style.color[2],
+                            style.color[3],
+                        ),
+                    ),
                 }
             };
             // chữ mới không co giãn ngang theo lớp OCR
@@ -455,7 +641,9 @@ impl Editor {
                 let mut s = style.clone();
                 if s.invisible {
                     let yu = (s.matrix.c * s.matrix.c + s.matrix.d * s.matrix.d).sqrt();
-                    let xu = (s.matrix.a * s.matrix.a + s.matrix.b * s.matrix.b).sqrt().max(1e-4);
+                    let xu = (s.matrix.a * s.matrix.a + s.matrix.b * s.matrix.b)
+                        .sqrt()
+                        .max(1e-4);
                     s.matrix.a *= yu / xu;
                     s.matrix.b *= yu / xu;
                 }
@@ -471,23 +659,41 @@ impl Editor {
             let idx = p.objects().len() - 1;
             drop(p);
             if let Some(sz) = opt.size
-                && (sz - style.size).abs() > 0.01 && style.size > 0.0 {
-                    let k = sz / style.size;
-                    let p = ed.doc.pages().get(page as i32)?;
-                    let mut o = p.objects().get(idx)?;
-                    let t = Affine::scale_about(k, k, x, baseline);
-                    o.transform(t.a, t.b, t.c, t.d, t.e, t.f)?;
-                }
+                && (sz - style.size).abs() > 0.01
+                && style.size > 0.0
+            {
+                let k = sz / style.size;
+                let p = ed.doc.pages().get(page as i32)?;
+                let mut o = p.objects().get(idx)?;
+                let t = Affine::scale_about(k, k, x, baseline);
+                o.transform(t.a, t.b, t.c, t.d, t.e, t.f)?;
+            }
             let substituted = Some(family);
             // khung tại vị trí mới: từ điểm bấm tới đường kẻ / chữ bên phải
             let align = opt.align.unwrap_or(TextAlign::Left);
             let probe = match align {
-                TextAlign::Left => R { x0: x, x1: x + 0.5, y0: baseline, y1: baseline + style.size * 0.7 },
-                TextAlign::Right => R { x0: x - 0.5, x1: x, y0: baseline, y1: baseline + style.size * 0.7 },
-                TextAlign::Center => R { x0: x - 0.25, x1: x + 0.25, y0: baseline, y1: baseline + style.size * 0.7 },
+                TextAlign::Left => R {
+                    x0: x,
+                    x1: x + 0.5,
+                    y0: baseline,
+                    y1: baseline + style.size * 0.7,
+                },
+                TextAlign::Right => R {
+                    x0: x - 0.5,
+                    x1: x,
+                    y0: baseline,
+                    y1: baseline + style.size * 0.7,
+                },
+                TextAlign::Center => R {
+                    x0: x - 0.25,
+                    x1: x + 0.25,
+                    y0: baseline,
+                    y1: baseline + style.size * 0.7,
+                },
             };
             let frame = ed.text_frame(page, &probe, &[idx])?;
-            let mut info = ed.fit_and_align(page, idx, style, &probe, &TextFrame { align, ..frame }, opt)?;
+            let mut info =
+                ed.fit_and_align(page, idx, style, &probe, &TextFrame { align, ..frame }, opt)?;
             info.substituted = substituted;
             info.index = idx;
             let mut p = ed.doc.pages().get(page as i32)?;
@@ -496,17 +702,20 @@ impl Editor {
         };
         let mut r = run(self);
         if let Ok(info) = &r
-            && !style.invisible && !self.no_subset && !self.ink_visible(page, info.index) {
-                // font máy rút gọn không hiển thị được: làm lại với font đầy đủ
-                let idx = info.index;
-                if let Ok(mut p) = self.doc.pages().get(page as i32) {
-                    let _ = p.objects_mut().remove_object_at_index(idx);
-                    let _ = p.regenerate_content();
-                }
-                self.no_subset = true;
-                self.font_cache.clear();
-                r = run(self);
+            && !style.invisible
+            && !self.no_subset
+            && !self.ink_visible(page, info.index)
+        {
+            // font máy rút gọn không hiển thị được: làm lại với font đầy đủ
+            let idx = info.index;
+            if let Ok(mut p) = self.doc.pages().get(page as i32) {
+                let _ = p.objects_mut().remove_object_at_index(idx);
+                let _ = p.regenerate_content();
             }
+            self.no_subset = true;
+            self.font_cache.clear();
+            r = run(self);
+        }
         if r.is_err() {
             let _ = self.undo();
             self.redo.clear();
@@ -517,17 +726,34 @@ impl Editor {
 
     /// Đặt chữ cho text object `idx`. Dùng font nhúng sẵn nếu đủ ký tự, nếu không thì thay bằng
     /// text object mới dùng font hệ thống cùng họ. Trả về (chỉ số object, tên font thay thế).
-    fn set_run_text(&mut self, page: usize, idx: usize, style: &TextRun, text: &str, size: Option<f32>, family: Option<&str>) -> Result<(usize, Option<String>)> {
+    fn set_run_text(
+        &mut self,
+        page: usize,
+        idx: usize,
+        style: &TextRun,
+        text: &str,
+        size: Option<f32>,
+        family: Option<&str>,
+    ) -> Result<(usize, Option<String>)> {
         // Font nhúng thường chỉ chứa các ký tự đã dùng; PDFium có thể "nhận" ký tự không có trong font
         // (đổi sang mã .notdef) nên chỉ dùng lại font nhúng khi mọi ký tự mới đã xuất hiện trên trang
         // với cùng font đó.
-        let seen: std::collections::HashSet<char> =
-            self.text_runs_cached(page).iter().filter(|r| r.font_name == style.font_name).flat_map(|r| r.text.chars().collect::<Vec<_>>()).collect();
-        let all_seen = text.chars().filter(|c| !c.is_whitespace()).all(|c| seen.contains(&c));
+        let seen: std::collections::HashSet<char> = self
+            .text_runs_cached(page)
+            .iter()
+            .filter(|r| r.font_name == style.font_name)
+            .flat_map(|r| r.text.chars().collect::<Vec<_>>())
+            .collect();
+        let all_seen = text
+            .chars()
+            .filter(|c| !c.is_whitespace())
+            .all(|c| seen.contains(&c));
         let mut p = self.doc.pages().get(page as i32)?;
         let ok = family.is_none() && all_seen && {
             let mut o = p.objects().get(idx)?;
-            let t = o.as_text_object_mut().ok_or_else(|| anyhow!("Không phải đối tượng chữ"))?;
+            let t = o
+                .as_text_object_mut()
+                .ok_or_else(|| anyhow!("Không phải đối tượng chữ"))?;
             let old = t.text();
             t.set_text(text)?;
             let has = {
@@ -550,13 +776,20 @@ impl Editor {
         } else {
             // font nhúng thiếu ký tự (hoặc người dùng chọn font khác): dùng font máy cùng họ
             let q = font_query(style, family);
-            let (path, family) = fontmatch::find(&q).ok_or_else(|| anyhow!("Không tìm thấy font phù hợp trên máy cho \"{}\"", style.font_name))?;
+            let (path, family) = fontmatch::find(&q).ok_or_else(|| {
+                anyhow!(
+                    "Không tìm thấy font phù hợp trên máy cho \"{}\"",
+                    style.font_name
+                )
+            })?;
             drop(p);
             let token = self.load_font(&path, text)?;
             let mut p = self.doc.pages().get(page as i32)?;
             let (m, render, fill) = {
                 let o = p.objects().get(idx)?;
-                let t = o.as_text_object().ok_or_else(|| anyhow!("Đối tượng không còn là chữ"))?;
+                let t = o
+                    .as_text_object()
+                    .ok_or_else(|| anyhow!("Đối tượng không còn là chữ"))?;
                 (t.matrix()?, t.render_mode(), o.fill_color()?)
             };
             let mut nt = PdfPageTextObject::new(&self.doc, text, token, pts(style.unscaled))?;
@@ -564,35 +797,45 @@ impl Editor {
             let _ = nt.set_render_mode(render);
             nt.transform(m.a(), m.b(), m.c(), m.d(), m.e(), m.f())?;
             p.objects_mut().remove_object_at_index(idx)?;
-            p.objects_mut().insert_object_at_index(idx, PdfPageObject::Text(nt))?;
+            p.objects_mut()
+                .insert_object_at_index(idx, PdfPageObject::Text(nt))?;
             substituted = Some(family);
             idx
         };
         if let Some(sz) = size
-            && (sz - style.size).abs() > 0.01 && style.size > 0.0 {
-                let k = sz / style.size;
-                let mut p = self.doc.pages().get(page as i32)?;
-                let mut o = p.objects().get(idx)?;
-                let m = o.as_text_object().ok_or_else(|| anyhow!("Đối tượng không còn là chữ"))?.matrix().map(|m| to_affine(&m))?;
-                // thu phóng quanh gốc chữ (đường chân chữ, đầu dòng)
-                let t = Affine::scale_about(k, k, m.e, m.f);
-                o.transform(t.a, t.b, t.c, t.d, t.e, t.f)?;
-                drop(o);
-                p.regenerate_content()?;
-            }
+            && (sz - style.size).abs() > 0.01
+            && style.size > 0.0
+        {
+            let k = sz / style.size;
+            let mut p = self.doc.pages().get(page as i32)?;
+            let mut o = p.objects().get(idx)?;
+            let m = o
+                .as_text_object()
+                .ok_or_else(|| anyhow!("Đối tượng không còn là chữ"))?
+                .matrix()
+                .map(|m| to_affine(&m))?;
+            // thu phóng quanh gốc chữ (đường chân chữ, đầu dòng)
+            let t = Affine::scale_about(k, k, m.e, m.f);
+            o.transform(t.a, t.b, t.c, t.d, t.e, t.f)?;
+            drop(o);
+            p.regenerate_content()?;
+        }
         Ok((idx, substituted))
     }
 
     /// Nhúng font máy `path` (bản rút gọn chỉ chứa các ký tự của `text`). Dùng lại bản đã nhúng
     /// nếu nó đã có đủ ký tự.
     pub(super) fn load_font(&mut self, path: &Path, text: &str) -> Result<PdfFontToken> {
-        let mut need: std::collections::BTreeSet<char> = text.chars().filter(|c| !c.is_control()).collect();
+        let mut need: std::collections::BTreeSet<char> =
+            text.chars().filter(|c| !c.is_control()).collect();
         need.insert(' ');
         if let Some(list) = self.font_cache.get(path)
-            && let Some((_, t)) = list.iter().find(|(have, _)| need.is_subset(have)) {
-                return Ok(*t);
-            }
-        let data = std::fs::read(path).with_context(|| format!("Không đọc được font {}", path.display()))?;
+            && let Some((_, t)) = list.iter().find(|(have, _)| need.is_subset(have))
+        {
+            return Ok(*t);
+        }
+        let data = std::fs::read(path)
+            .with_context(|| format!("Không đọc được font {}", path.display()))?;
         if self.no_subset {
             // nhúng nguyên font (khi bản rút gọn không hiển thị được)
             let all: std::collections::BTreeSet<char> = ttf_parser::Face::parse(&data, 0)
@@ -612,31 +855,53 @@ impl Editor {
                     v
                 })
                 .unwrap_or_default();
-            let token = self.doc.fonts_mut().load_true_type_from_bytes(&data, true)?;
-            self.font_cache.entry(path.to_path_buf()).or_default().push((all, token));
+            let token = self
+                .doc
+                .fonts_mut()
+                .load_true_type_from_bytes(&data, true)?;
+            self.font_cache
+                .entry(path.to_path_buf())
+                .or_default()
+                .push((all, token));
             return Ok(token);
         }
         let bytes = crate::fontsubset::subset(&data, &need).unwrap_or(data);
-        let token = self.doc.fonts_mut().load_true_type_from_bytes(&bytes, true)?;
-        self.font_cache.entry(path.to_path_buf()).or_default().push((need, token));
+        let token = self
+            .doc
+            .fonts_mut()
+            .load_true_type_from_bytes(&bytes, true)?;
+        self.font_cache
+            .entry(path.to_path_buf())
+            .or_default()
+            .push((need, token));
         Ok(token)
     }
 
     /// Chữ vừa sửa có hiện đúng chỗ không: khung hợp lệ, gần chỗ cũ, các ký tự đều có hình.
     fn text_obj_sane(&self, page: usize, idx: usize, old: &R) -> bool {
-        let Ok(p) = self.doc.pages().get(page as i32) else { return false };
-        let Ok(o) = p.objects().get(idx) else { return false };
+        let Ok(p) = self.doc.pages().get(page as i32) else {
+            return false;
+        };
+        let Ok(o) = p.objects().get(idx) else {
+            return false;
+        };
         let Ok(q) = o.bounds() else { return false };
         let b = quad_to_r(&q);
         let Ok(g) = self.geom(page) else { return false };
         let page_w = g.disp_w.max(g.disp_h);
-        let near = b.x0 < old.x1 + page_w * 0.5 && b.x1 > old.x0 - page_w * 0.5 && b.y0 < old.y1 + old.h() * 2.0 && b.y1 > old.y0 - old.h() * 2.0;
+        let near = b.x0 < old.x1 + page_w * 0.5
+            && b.x1 > old.x0 - page_w * 0.5
+            && b.y0 < old.y1 + old.h() * 2.0
+            && b.y1 > old.y0 - old.h() * 2.0;
         let ok_size = b.w() > 0.5 && b.h() > 0.5 && b.w() < page_w * 3.0;
         // mọi ký tự (trừ dấu cách) phải có hình trong font qua đúng mã ký tự đã ghi
-        let glyphs_ok = o.as_text_object().map(|t| {
-            let text = t.text();
-            !squash(&text).is_empty() && font_has_chars(&t.font(), &text)
-        }).unwrap_or(false);
+        let glyphs_ok = o
+            .as_text_object()
+            .map(|t| {
+                let text = t.text();
+                !squash(&text).is_empty() && font_has_chars(&t.font(), &text)
+            })
+            .unwrap_or(false);
         near && ok_size && glyphs_ok
     }
 
@@ -673,8 +938,13 @@ impl Editor {
             }
             match o.object_type() {
                 PdfPageObjectType::Path => {
-                    let Some(path) = o.as_path_object() else { continue };
-                    let m = path.matrix().map(|m| to_affine(&m)).unwrap_or(Affine::IDENTITY);
+                    let Some(path) = o.as_path_object() else {
+                        continue;
+                    };
+                    let m = path
+                        .matrix()
+                        .map(|m| to_affine(&m))
+                        .unwrap_or(Affine::IDENTITY);
                     // lấy các đoạn thẳng đứng trong đường vẽ (đường kẻ ô, cạnh hình chữ nhật)
                     let segs = path.segments();
                     let n = segs.len();
@@ -689,14 +959,28 @@ impl Editor {
                             }
                             _ => {
                                 if let Some(a) = prev
-                                    && (a.0 - pt.0).abs() < 0.6 {
-                                        add_vertical((a.0 + pt.0) / 2.0, a.1, pt.1, &mut cell_l, &mut cell_r);
-                                    }
+                                    && (a.0 - pt.0).abs() < 0.6
+                                {
+                                    add_vertical(
+                                        (a.0 + pt.0) / 2.0,
+                                        a.1,
+                                        pt.1,
+                                        &mut cell_l,
+                                        &mut cell_r,
+                                    );
+                                }
                                 if s.is_close()
                                     && let Some(st) = start
-                                        && (st.0 - pt.0).abs() < 0.6 {
-                                            add_vertical((st.0 + pt.0) / 2.0, st.1, pt.1, &mut cell_l, &mut cell_r);
-                                        }
+                                    && (st.0 - pt.0).abs() < 0.6
+                                {
+                                    add_vertical(
+                                        (st.0 + pt.0) / 2.0,
+                                        st.1,
+                                        pt.1,
+                                        &mut cell_l,
+                                        &mut cell_r,
+                                    );
+                                }
                             }
                         }
                         prev = Some(pt);
@@ -734,7 +1018,13 @@ impl Editor {
         };
         // không có đường kẻ bên phải: dừng ở lề phải trang
         let (mut page_l, mut page_r) = {
-            let b = R { x0: 0.0, y0: 0.0, x1: g.disp_w, y1: g.disp_h }.transform(&g.to_page);
+            let b = R {
+                x0: 0.0,
+                y0: 0.0,
+                x1: g.disp_w,
+                y1: g.disp_h,
+            }
+            .transform(&g.to_page);
             (b.x0 + 10.0, b.x1 - 10.0)
         };
         // chữ tự do không vượt ra ngoài vùng nội dung (ví dụ mép phải của bảng phía trên)
@@ -754,8 +1044,21 @@ impl Editor {
     }
 
     /// Co chữ cho vừa khung và giữ căn lề cũ.
-    fn fit_and_align(&mut self, page: usize, idx: usize, style: &TextRun, old: &R, f: &TextFrame, opt: TextOptions) -> Result<TextEditInfo> {
-        let mut info = TextEditInfo { hscale: 1.0, shrink: 1.0, align: Some(f.align), ..Default::default() };
+    fn fit_and_align(
+        &mut self,
+        page: usize,
+        idx: usize,
+        style: &TextRun,
+        old: &R,
+        f: &TextFrame,
+        opt: TextOptions,
+    ) -> Result<TextEditInfo> {
+        let mut info = TextEditInfo {
+            hscale: 1.0,
+            shrink: 1.0,
+            align: Some(f.align),
+            ..Default::default()
+        };
         if !style.horizontal() {
             return Ok(info);
         }
@@ -763,8 +1066,14 @@ impl Editor {
         let mut o = p.objects().get(idx)?;
         let nb = quad_to_r(&o.bounds()?);
         // lề giữ lại so với đường kẻ (như chữ cũ)
-        let pad_l = f.cell_l.map(|l| (old.x0 - l).clamp(1.0, 6.0)).unwrap_or(0.0);
-        let pad_r = f.cell_r.map(|r| (r - old.x1).clamp(1.0, 6.0)).unwrap_or(0.0);
+        let pad_l = f
+            .cell_l
+            .map(|l| (old.x0 - l).clamp(1.0, 6.0))
+            .unwrap_or(0.0);
+        let pad_r = f
+            .cell_r
+            .map(|r| (r - old.x1).clamp(1.0, 6.0))
+            .unwrap_or(0.0);
         let avail = match f.align {
             TextAlign::Left => f.right - pad_r - old.x0,
             TextAlign::Right => old.x1 - (f.left + pad_l),
@@ -774,8 +1083,15 @@ impl Editor {
         if opt.fit && avail > 2.0 && w > avail {
             let s = avail / w;
             let (sx, sy) = if s >= 0.75 { (s, 1.0) } else { (s, s / 0.75) };
-            let m = o.as_text_object().ok_or_else(|| anyhow!("Đối tượng không còn là chữ"))?.matrix().map(|m| to_affine(&m))?;
-            let t = m.invert().then(&Affine::new(sx, 0.0, 0.0, sy, 0.0, 0.0)).then(&m);
+            let m = o
+                .as_text_object()
+                .ok_or_else(|| anyhow!("Đối tượng không còn là chữ"))?
+                .matrix()
+                .map(|m| to_affine(&m))?;
+            let t = m
+                .invert()
+                .then(&Affine::new(sx, 0.0, 0.0, sy, 0.0, 0.0))
+                .then(&m);
             o.transform(t.a, t.b, t.c, t.d, t.e, t.f)?;
             info.hscale = sx / sy;
             info.shrink = sy;
@@ -816,7 +1132,11 @@ fn pick_group(page: usize, runs: &[TextRun], x: f32, y: f32) -> Option<TextGroup
         .iter()
         .filter(|r| {
             let pad = (r.size * 0.15).max(1.0);
-            !squash(&r.text).is_empty() && x >= r.bounds.x0 - pad && x <= r.bounds.x1 + pad && y >= r.bounds.y0 - pad && y <= r.bounds.y1 + pad
+            !squash(&r.text).is_empty()
+                && x >= r.bounds.x0 - pad
+                && x <= r.bounds.x1 + pad
+                && y >= r.bounds.y0 - pad
+                && y <= r.bounds.y1 + pad
         })
         .min_by(|a, b| (a.bounds.w() * a.bounds.h()).total_cmp(&(b.bounds.w() * b.bounds.h())))?;
     Some(group_from(page, runs, hit))
@@ -841,11 +1161,20 @@ fn dist2(r: &TextRun, x: f32, y: f32) -> f32 {
 /// Gom đoạn `hit` với các đoạn liền kề cùng dòng, cùng kiểu chữ.
 fn group_from(page: usize, runs: &[TextRun], hit: &TextRun) -> TextGroup {
     if !hit.horizontal() {
-        return TextGroup { page, indices: vec![hit.index], text: hit.text.clone(), bounds: hit.bounds, style: hit.clone() };
+        return TextGroup {
+            page,
+            indices: vec![hit.index],
+            text: hit.text.clone(),
+            bounds: hit.bounds,
+            style: hit.clone(),
+        };
     }
     let tol = hit.size * 0.3;
     // mọi đoạn trên cùng dòng, theo thứ tự trái -> phải
-    let mut line: Vec<&TextRun> = runs.iter().filter(|r| r.horizontal() && (r.baseline() - hit.baseline()).abs() <= tol).collect();
+    let mut line: Vec<&TextRun> = runs
+        .iter()
+        .filter(|r| r.horizontal() && (r.baseline() - hit.baseline()).abs() <= tol)
+        .collect();
     line.sort_by(|a, b| a.bounds.x0.total_cmp(&b.bounds.x0));
     let pos = line.iter().position(|r| r.index == hit.index).unwrap_or(0);
     let gap_max = hit.size * 0.9;
@@ -878,10 +1207,20 @@ fn group_from(page: usize, runs: &[TextRun], hit: &TextRun) -> TextGroup {
         }
         text.push_str(&r.text);
     }
-    let bounds = R::from_points(&parts.iter().flat_map(|r| [(r.bounds.x0, r.bounds.y0), (r.bounds.x1, r.bounds.y1)]).collect::<Vec<_>>());
-    TextGroup { page, indices: parts.iter().map(|r| r.index).collect(), text: text.trim_end().to_string(), bounds, style: parts[0].clone() }
+    let bounds = R::from_points(
+        &parts
+            .iter()
+            .flat_map(|r| [(r.bounds.x0, r.bounds.y0), (r.bounds.x1, r.bounds.y1)])
+            .collect::<Vec<_>>(),
+    );
+    TextGroup {
+        page,
+        indices: parts.iter().map(|r| r.index).collect(),
+        text: text.trim_end().to_string(),
+        bounds,
+        style: parts[0].clone(),
+    }
 }
-
 
 // ============================================================================ sửa cả đoạn văn
 
@@ -919,8 +1258,15 @@ impl Editor {
     /// Mọi dòng chữ (nằm ngang) của trang, từ trên xuống.
     fn all_lines(&self, page: usize) -> Vec<TextGroup> {
         let runs = self.text_runs_cached(page);
-        let mut order: Vec<&TextRun> = runs.iter().filter(|r| r.horizontal() && !squash(&r.text).is_empty()).collect();
-        order.sort_by(|a, b| b.baseline().total_cmp(&a.baseline()).then(a.bounds.x0.total_cmp(&b.bounds.x0)));
+        let mut order: Vec<&TextRun> = runs
+            .iter()
+            .filter(|r| r.horizontal() && !squash(&r.text).is_empty())
+            .collect();
+        order.sort_by(|a, b| {
+            b.baseline()
+                .total_cmp(&a.baseline())
+                .then(a.bounds.x0.total_cmp(&b.bounds.x0))
+        });
         let mut used = std::collections::HashSet::new();
         let mut out = vec![];
         for r in order {
@@ -937,10 +1283,17 @@ impl Editor {
     /// Các đường kẻ ngang (viền bảng, gạch chân…).
     fn h_rules(&self, page: usize) -> Vec<HRule> {
         let mut v = vec![];
-        let Ok(p) = self.doc.pages().get(page as i32) else { return v };
+        let Ok(p) = self.doc.pages().get(page as i32) else {
+            return v;
+        };
         for o in p.objects().iter() {
-            let Some(path) = o.as_path_object() else { continue };
-            let m = path.matrix().map(|m| to_affine(&m)).unwrap_or(Affine::IDENTITY);
+            let Some(path) = o.as_path_object() else {
+                continue;
+            };
+            let m = path
+                .matrix()
+                .map(|m| to_affine(&m))
+                .unwrap_or(Affine::IDENTITY);
             let segs = path.segments();
             let mut start: Option<(f32, f32)> = None;
             let mut prev: Option<(f32, f32)> = None;
@@ -959,9 +1312,10 @@ impl Editor {
                         add(a, pt);
                     }
                     if s.is_close()
-                        && let Some(st) = start {
-                            add(pt, st);
-                        }
+                        && let Some(st) = start
+                    {
+                        add(pt, st);
+                    }
                 }
                 prev = Some(pt);
             }
@@ -980,9 +1334,10 @@ impl Editor {
     pub fn paragraphs_cached(&self, page: usize) -> Vec<TextPara> {
         let ver = self.page_versions.get(page).copied().unwrap_or(0);
         if let Some((v, p)) = self.paras_cache.borrow().get(&page)
-            && *v == ver {
-                return p.clone();
-            }
+            && *v == ver
+        {
+            return p.clone();
+        }
         let p = self.find_paragraphs(page);
         self.paras_cache.borrow_mut().insert(page, (ver, p.clone()));
         p
@@ -997,13 +1352,20 @@ impl Editor {
             lines
                 .iter()
                 .enumerate()
-                .filter(|(j, b)| *j != i && line_base(b) < line_base(a) - 0.5 && x_overlap(&a.bounds, &b.bounds))
+                .filter(|(j, b)| {
+                    *j != i && line_base(b) < line_base(a) - 0.5 && x_overlap(&a.bounds, &b.bounds)
+                })
                 .max_by(|x, y| line_base(x.1).total_cmp(&line_base(y.1)))
                 .map(|(j, _)| j)
         };
         let ruled = |a: &TextGroup, b: &TextGroup| -> bool {
             let (hi, lo) = (line_base(a), line_base(b));
-            rules.iter().any(|&(y, x0, x1)| y < hi - 0.5 && y > lo && x0 < a.bounds.x1.min(b.bounds.x1) && x1 > a.bounds.x0.max(b.bounds.x0))
+            rules.iter().any(|&(y, x0, x1)| {
+                y < hi - 0.5
+                    && y > lo
+                    && x0 < a.bounds.x1.min(b.bounds.x1)
+                    && x1 > a.bounds.x0.max(b.bounds.x0)
+            })
         };
         let compatible = |a: &TextGroup, b: &TextGroup, first: bool| -> Option<f32> {
             let s = a.style.size;
@@ -1015,7 +1377,8 @@ impl Editor {
                 return None;
             }
             let (ab, bb) = (&a.bounds, &b.bounds);
-            let left = (ab.x0 - bb.x0).abs() < s * 0.6 || (first && ab.x0 > bb.x0 && ab.x0 - bb.x0 < s * 4.0);
+            let left = (ab.x0 - bb.x0).abs() < s * 0.6
+                || (first && ab.x0 > bb.x0 && ab.x0 - bb.x0 < s * 4.0);
             let right = (ab.x1 - bb.x1).abs() < s * 0.6;
             let center = ((ab.x0 + ab.x1) / 2.0 - (bb.x0 + bb.x1) / 2.0).abs() < s * 0.6;
             if !(left || right || center) || ruled(a, b) {
@@ -1038,18 +1401,25 @@ impl Editor {
                     break;
                 }
                 let first = idx.len() == 1;
-                let Some(gap) = compatible(&lines[cur], &lines[nx], first) else { break };
+                let Some(gap) = compatible(&lines[cur], &lines[nx], first) else {
+                    break;
+                };
                 if let Some(l) = leading
-                    && (gap - l).abs() > lines[cur].style.size * 0.2 {
-                        break;
-                    }
+                    && (gap - l).abs() > lines[cur].style.size * 0.2
+                {
+                    break;
+                }
                 // dòng dưới phải thuộc đúng cột này: dòng trên của nó cũng là `cur`
                 leading.get_or_insert(gap);
                 idx.push(nx);
                 used[nx] = true;
                 cur = nx;
             }
-            out.push(self.make_para(page, idx.iter().map(|&i| lines[i].clone()).collect(), leading));
+            out.push(self.make_para(
+                page,
+                idx.iter().map(|&i| lines[i].clone()).collect(),
+                leading,
+            ));
         }
         out
     }
@@ -1057,16 +1427,42 @@ impl Editor {
     fn make_para(&self, page: usize, lines: Vec<TextGroup>, leading: Option<f32>) -> TextPara {
         let style = lines[0].style.clone();
         let s = style.size;
-        let bounds = R::from_points(&lines.iter().flat_map(|g| [(g.bounds.x0, g.bounds.y0), (g.bounds.x1, g.bounds.y1)]).collect::<Vec<_>>());
-        let text = lines.iter().map(|g| g.text.trim()).collect::<Vec<_>>().join(" ");
+        let bounds = R::from_points(
+            &lines
+                .iter()
+                .flat_map(|g| [(g.bounds.x0, g.bounds.y0), (g.bounds.x1, g.bounds.y1)])
+                .collect::<Vec<_>>(),
+        );
+        let text = lines
+            .iter()
+            .map(|g| g.text.trim())
+            .collect::<Vec<_>>()
+            .join(" ");
         let n = lines.len();
-        let rest_left = if n > 1 { lines[1..].iter().map(|g| g.bounds.x0).fold(f32::MAX, f32::min) } else { lines[0].bounds.x0 };
-        let lefts_eq = lines[1..].iter().all(|g| (g.bounds.x0 - rest_left).abs() < 1.0);
-        let indent = if n > 1 && lefts_eq && lines[0].bounds.x0 - rest_left > 1.0 { lines[0].bounds.x0 - rest_left } else { 0.0 };
-        let left_all = lefts_eq && (n == 1 || (lines[0].bounds.x0 - rest_left).abs() < 1.0 || indent > 0.0);
+        let rest_left = if n > 1 {
+            lines[1..]
+                .iter()
+                .map(|g| g.bounds.x0)
+                .fold(f32::MAX, f32::min)
+        } else {
+            lines[0].bounds.x0
+        };
+        let lefts_eq = lines[1..]
+            .iter()
+            .all(|g| (g.bounds.x0 - rest_left).abs() < 1.0);
+        let indent = if n > 1 && lefts_eq && lines[0].bounds.x0 - rest_left > 1.0 {
+            lines[0].bounds.x0 - rest_left
+        } else {
+            0.0
+        };
+        let left_all =
+            lefts_eq && (n == 1 || (lines[0].bounds.x0 - rest_left).abs() < 1.0 || indent > 0.0);
         let rights: Vec<f32> = lines.iter().map(|g| g.bounds.x1).collect();
         let max_r = rights.iter().copied().fold(f32::MIN, f32::max);
-        let centers: Vec<f32> = lines.iter().map(|g| (g.bounds.x0 + g.bounds.x1) / 2.0).collect();
+        let centers: Vec<f32> = lines
+            .iter()
+            .map(|g| (g.bounds.x0 + g.bounds.x1) / 2.0)
+            .collect();
         let centers_eq = centers.iter().all(|c| (c - centers[0]).abs() < 1.5);
         let rights_eq = rights.iter().all(|r| (r - max_r).abs() < 1.5);
         let nonlast_full = n >= 2 && rights[..n - 1].iter().all(|r| (r - max_r).abs() < 1.5);
@@ -1075,29 +1471,57 @@ impl Editor {
         } else if n >= 2 && rights_eq && !left_all {
             (TextAlign::Right, false)
         } else if n == 1 {
-            (self.text_frame(page, &lines[0].bounds, &lines[0].indices).map(|f| f.align).unwrap_or(TextAlign::Left), false)
+            (
+                self.text_frame(page, &lines[0].bounds, &lines[0].indices)
+                    .map(|f| f.align)
+                    .unwrap_or(TextAlign::Left),
+                false,
+            )
         } else {
             (TextAlign::Left, nonlast_full && n >= 3)
         };
-        TextPara { page, leading: leading.unwrap_or(s * 1.2), lines, text, bounds, style, align, justify, indent }
+        TextPara {
+            page,
+            leading: leading.unwrap_or(s * 1.2),
+            lines,
+            text,
+            bounds,
+            style,
+            align,
+            justify,
+            indent,
+        }
     }
 
     /// Đoạn văn tại điểm (x, y) toạ độ trang.
     pub fn paragraph_at(&self, page: usize, x: f32, y: f32) -> Option<TextPara> {
         let g = self.text_group_at(page, x, y)?;
-        self.paragraphs_cached(page).into_iter().find(|p| p.lines.iter().any(|l| l.indices.iter().any(|i| g.indices.contains(i))))
+        self.paragraphs_cached(page).into_iter().find(|p| {
+            p.lines
+                .iter()
+                .any(|l| l.indices.iter().any(|i| g.indices.contains(i)))
+        })
     }
 
     /// Đoạn văn dưới con trỏ (dùng bộ nhớ đệm).
     pub fn paragraph_hover(&self, page: usize, x: f32, y: f32) -> Option<TextPara> {
         let g = self.text_group_hover(page, x, y)?;
-        self.paragraphs_cached(page).into_iter().find(|p| p.lines.iter().any(|l| l.indices.iter().any(|i| g.indices.contains(i))))
+        self.paragraphs_cached(page).into_iter().find(|p| {
+            p.lines
+                .iter()
+                .any(|l| l.indices.iter().any(|i| g.indices.contains(i)))
+        })
     }
 
     /// Thay nội dung cả đoạn văn và dàn lại dòng: giữ font, cỡ, màu, khoảng cách dòng, lề và kiểu căn;
     /// xuống dòng mới trong `text` được giữ. Đoạn dài hơn chỗ trống bên dưới (đường kẻ, chữ khác) thì
     /// co ngang rồi thu nhỏ chữ cho vừa (nếu `opt.fit`).
-    pub fn replace_paragraph(&mut self, para: &TextPara, text: &str, opt: TextOptions) -> Result<TextEditInfo> {
+    pub fn replace_paragraph(
+        &mut self,
+        para: &TextPara,
+        text: &str,
+        opt: TextOptions,
+    ) -> Result<TextEditInfo> {
         let page = para.page;
         self.begin_page_edit(page)?;
         let r = self.replace_paragraph_no_undo(para, text, opt);
@@ -1109,13 +1533,30 @@ impl Editor {
         r
     }
 
-    fn replace_paragraph_no_undo(&mut self, para: &TextPara, text: &str, opt: TextOptions) -> Result<TextEditInfo> {
+    fn replace_paragraph_no_undo(
+        &mut self,
+        para: &TextPara,
+        text: &str,
+        opt: TextOptions,
+    ) -> Result<TextEditInfo> {
         let page = para.page;
         let st = &para.style;
-        let all_idx: Vec<usize> = para.lines.iter().flat_map(|l| l.indices.iter().copied()).collect();
-        let (Some(first_line), Some(last_line)) = (para.lines.first(), para.lines.last()) else { return Err(anyhow!("Đoạn văn không có dòng nào")) };
+        let all_idx: Vec<usize> = para
+            .lines
+            .iter()
+            .flat_map(|l| l.indices.iter().copied())
+            .collect();
+        let (Some(first_line), Some(last_line)) = (para.lines.first(), para.lines.last()) else {
+            return Err(anyhow!("Đoạn văn không có dòng nào"));
+        };
         let first_base = line_base(first_line);
-        let left = para.lines.iter().skip(if para.indent > 0.0 { 1 } else { 0 }).map(|g| g.bounds.x0).fold(f32::MAX, f32::min).min(para.lines[0].bounds.x0);
+        let left = para
+            .lines
+            .iter()
+            .skip(if para.indent > 0.0 { 1 } else { 0 })
+            .map(|g| g.bounds.x0)
+            .fold(f32::MAX, f32::min)
+            .min(para.lines[0].bounds.x0);
         let right = para.bounds.x1;
         let width = (right - left).max(st.size * 2.0);
         let center = (para.bounds.x0 + para.bounds.x1) / 2.0;
@@ -1124,7 +1565,19 @@ impl Editor {
 
         // chỗ trống bên dưới: đường kẻ ngang hoặc chữ khác gần nhất cùng cột, lề dưới trang
         let rules = self.h_rules(page);
-        let mut limit = self.geom(page).map(|g| R { x0: 0.0, y0: 0.0, x1: g.disp_w, y1: g.disp_h }.transform(&g.to_page).y0 + 20.0).unwrap_or(20.0);
+        let mut limit = self
+            .geom(page)
+            .map(|g| {
+                R {
+                    x0: 0.0,
+                    y0: 0.0,
+                    x1: g.disp_w,
+                    y1: g.disp_h,
+                }
+                .transform(&g.to_page)
+                .y0 + 20.0
+            })
+            .unwrap_or(20.0);
         let last_base = line_base(last_line);
         for &(y, x0, x1) in &rules {
             if y < last_base && x0 < right && x1 > left {
@@ -1144,8 +1597,14 @@ impl Editor {
         let (mut fill, mut render, embedded_ok) = {
             let p = self.doc.pages().get(page as i32)?;
             let o = p.objects().get(st.index)?;
-            let t = o.as_text_object().ok_or_else(|| anyhow!("Không phải đối tượng chữ"))?;
-            (o.fill_color()?, t.render_mode(), opt.font.is_none() && font_has_chars(&t.font(), text))
+            let t = o
+                .as_text_object()
+                .ok_or_else(|| anyhow!("Không phải đối tượng chữ"))?;
+            (
+                o.fill_color()?,
+                t.render_mode(),
+                opt.font.is_none() && font_has_chars(&t.font(), text),
+            )
         };
         // đoạn OCR: xoá chữ trên ảnh scan, chữ mới hiện với màu mực
         if st.invisible {
@@ -1157,7 +1616,12 @@ impl Editor {
             None
         } else {
             let q = font_query(st, opt.font);
-            let (path, family) = fontmatch::find(&q).ok_or_else(|| anyhow!("Không tìm thấy font phù hợp trên máy cho \"{}\"", st.font_name))?;
+            let (path, family) = fontmatch::find(&q).ok_or_else(|| {
+                anyhow!(
+                    "Không tìm thấy font phù hợp trên máy cho \"{}\"",
+                    st.font_name
+                )
+            })?;
             substituted = Some(family);
             Some(self.load_font(&path, text)?)
         };
@@ -1176,18 +1640,26 @@ impl Editor {
                 return 0.0;
             }
             let w = match token {
-                Some(t) => PdfPageTextObject::new(&ed.doc, s, t, pts(st.unscaled)).and_then(|o| o.width()).map(|w| w.value).ok(),
+                Some(t) => PdfPageTextObject::new(&ed.doc, s, t, pts(st.unscaled))
+                    .and_then(|o| o.width())
+                    .map(|w| w.value)
+                    .ok(),
                 None => (|| -> Option<f32> {
                     let p = ed.doc.pages().get(page as i32).ok()?;
                     let o = p.objects().get(st.index).ok()?;
                     let font = o.as_text_object()?.font();
-                    PdfPageTextObject::new(&ed.doc, s, &font, pts(st.unscaled)).ok()?.width().ok().map(|w| w.value)
+                    PdfPageTextObject::new(&ed.doc, s, &font, pts(st.unscaled))
+                        .ok()?
+                        .width()
+                        .ok()
+                        .map(|w| w.value)
                 })(),
             };
             w.unwrap_or(s.chars().count() as f32 * st.unscaled * 0.5) * ma
         };
         // chữ cách đứng riêng có khung rỗng: đo bằng hiệu "n n" - "nn"
-        let space_w = |ed: &Editor| -> f32 { (measure(ed, "n n") - measure(ed, "nn")).max(st.size * 0.2) };
+        let space_w =
+            |ed: &Editor| -> f32 { (measure(ed, "n n") - measure(ed, "nn")).max(st.size * 0.2) };
         // ngắt dòng: (các dòng, dòng có kết thúc bằng xuống dòng cứng)
         let wrap = |ed: &Editor, scale: f32| -> Vec<(String, bool)> {
             let mut out: Vec<(String, bool)> = vec![];
@@ -1202,7 +1674,11 @@ impl Editor {
                 let mut cur_w = 0.0;
                 for w in words {
                     let ww = measure(ed, w) * scale;
-                    let avail = if out.is_empty() { width - para.indent } else { width };
+                    let avail = if out.is_empty() {
+                        width - para.indent
+                    } else {
+                        width
+                    };
                     if !cur.is_empty() && cur_w + space + ww > avail + 0.01 {
                         out.push((std::mem::take(&mut cur), false));
                         cur_w = 0.0;
@@ -1223,7 +1699,8 @@ impl Editor {
         let max_lines = |k: f32| -> usize {
             let lead = para.leading * k;
             let desc = st.size * k * 0.22;
-            (((first_base - desc - limit - clear) / lead).floor() as i64 + 1).max(para.lines.len() as i64) as usize
+            (((first_base - desc - limit - clear) / lead).floor() as i64 + 1)
+                .max(para.lines.len() as i64) as usize
         };
         // co ngang trước (tối đa 85%), sau đó thu nhỏ cỡ chữ (tối đa 70%)
         let mut hs = 1.0f32;
@@ -1249,7 +1726,10 @@ impl Editor {
                 None => {
                     let p = ed.doc.pages().get(page as i32)?;
                     let so = p.objects().get(st.index)?;
-                    let font = so.as_text_object().ok_or_else(|| anyhow!("Đối tượng không còn là chữ"))?.font();
+                    let font = so
+                        .as_text_object()
+                        .ok_or_else(|| anyhow!("Đối tượng không còn là chữ"))?
+                        .font();
                     PdfPageTextObject::new(&ed.doc, s, &font, pts(st.unscaled))?
                 }
             };
@@ -1300,6 +1780,14 @@ impl Editor {
             index = p.objects().len() - 1;
         }
         p.regenerate_content()?;
-        Ok(TextEditInfo { substituted, hscale: hs, shrink: k / k0, align: Some(para.align), index, lines: lines.len(), overflow })
+        Ok(TextEditInfo {
+            substituted,
+            hscale: hs,
+            shrink: k / k0,
+            align: Some(para.align),
+            index,
+            lines: lines.len(),
+            overflow,
+        })
     }
 }

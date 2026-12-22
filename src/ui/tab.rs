@@ -25,22 +25,52 @@ pub struct PageTex {
 pub enum Drag {
     None,
     Pan,
-    Rect { page: usize, start: Pos2, cur: Pos2 },
-    Lasso { page: usize, pts: Vec<Pos2> },
-    Move { start: Pos2, cur: Pos2 },
+    Rect {
+        page: usize,
+        start: Pos2,
+        cur: Pos2,
+    },
+    Lasso {
+        page: usize,
+        pts: Vec<Pos2>,
+    },
+    Move {
+        start: Pos2,
+        cur: Pos2,
+    },
     /// (hu, hv): vị trí điểm kéo trong khung đơn vị của đối tượng
-    Resize { hu: f32, hv: f32, cur: Pos2 },
-    Rotate { start: Pos2, cur: Pos2 },
+    Resize {
+        hu: f32,
+        hv: f32,
+        cur: Pos2,
+    },
+    Rotate {
+        start: Pos2,
+        cur: Pos2,
+    },
     /// đang vẽ chú thích (toạ độ hiển thị của trang `page`)
-    Draw { page: usize, pts: Vec<Pos2> },
+    Draw {
+        page: usize,
+        pts: Vec<Pos2>,
+    },
     /// kéo / đổi kích thước chú thích đang chọn
-    AMove { start: Pos2, cur: Pos2 },
-    AResize { hu: f32, hv: f32, cur: Pos2 },
+    AMove {
+        start: Pos2,
+        cur: Pos2,
+    },
+    AResize {
+        hu: f32,
+        hv: f32,
+        cur: Pos2,
+    },
 }
 
 impl Drag {
     pub fn is_object(&self) -> bool {
-        matches!(self, Drag::Move { .. } | Drag::Resize { .. } | Drag::Rotate { .. })
+        matches!(
+            self,
+            Drag::Move { .. } | Drag::Resize { .. } | Drag::Rotate { .. }
+        )
     }
 }
 
@@ -67,7 +97,12 @@ pub struct DocSlot {
 
 impl DocSlot {
     pub fn new(id: u64, ed: Editor) -> Self {
-        DocSlot { id, ed, source_hint: None, thumbs: HashMap::new() }
+        DocSlot {
+            id,
+            ed,
+            source_hint: None,
+            thumbs: HashMap::new(),
+        }
     }
 
     pub fn title(&self) -> String {
@@ -176,7 +211,11 @@ impl Tab {
     }
 
     pub fn selected_pages(&self) -> Vec<usize> {
-        if self.thumb_sel.is_empty() { vec![self.page] } else { self.thumb_sel.iter().copied().collect() }
+        if self.thumb_sel.is_empty() {
+            vec![self.page]
+        } else {
+            self.thumb_sel.iter().copied().collect()
+        }
     }
 }
 
@@ -199,10 +238,19 @@ pub fn facing_rows(n: usize, cover: bool) -> Vec<Vec<usize>> {
 
 /// Hàng (cặp trang) chứa trang `p`.
 pub fn facing_row_of(n: usize, cover: bool, p: usize) -> Vec<usize> {
-    facing_rows(n, cover).into_iter().find(|r| r.contains(&p)).unwrap_or_else(|| vec![p.min(n.saturating_sub(1))])
+    facing_rows(n, cover)
+        .into_iter()
+        .find(|r| r.contains(&p))
+        .unwrap_or_else(|| vec![p.min(n.saturating_sub(1))])
 }
 
-pub fn compute_layout(sizes: &[(f32, f32)], zoom: f32, layout: Layout, current: usize, cover: bool) -> (Vec<Option<Rect>>, Vec2) {
+pub fn compute_layout(
+    sizes: &[(f32, f32)],
+    zoom: f32,
+    layout: Layout,
+    current: usize,
+    cover: bool,
+) -> (Vec<Option<Rect>>, Vec2) {
     let n = sizes.len();
     let mut rects = vec![None; n];
     if n == 0 {
@@ -216,7 +264,9 @@ pub fn compute_layout(sizes: &[(f32, f32)], zoom: f32, layout: Layout, current: 
         Layout::Facing => vec![facing_row_of(n, cover, current.min(n - 1))],
         Layout::FacingContinuous => facing_rows(n, cover),
     };
-    let row_w = |r: &Vec<usize>| r.iter().map(|&i| sz(i).x).sum::<f32>() + GAP * (r.len().saturating_sub(1)) as f32;
+    let row_w = |r: &Vec<usize>| {
+        r.iter().map(|&i| sz(i).x).sum::<f32>() + GAP * (r.len().saturating_sub(1)) as f32
+    };
     let max_w = rows.iter().map(row_w).fold(0.0, f32::max);
     let mut y = MARGIN;
     for r in &rows {
@@ -234,7 +284,14 @@ pub fn compute_layout(sizes: &[(f32, f32)], zoom: f32, layout: Layout, current: 
 }
 
 /// Mức zoom để vừa chiều rộng / vừa trang, tính theo trang (hoặc cặp trang) hiện tại.
-pub fn fit_zoom(sizes: &[(f32, f32)], layout: Layout, current: usize, view: Vec2, fit: Fit, cover: bool) -> Option<f32> {
+pub fn fit_zoom(
+    sizes: &[(f32, f32)],
+    layout: Layout,
+    current: usize,
+    view: Vec2,
+    fit: Fit,
+    cover: bool,
+) -> Option<f32> {
     if sizes.is_empty() || fit == Fit::None {
         return None;
     }
@@ -246,8 +303,13 @@ pub fn fit_zoom(sizes: &[(f32, f32)], layout: Layout, current: usize, view: Vec2
     };
     // cuộn liên tục: tính theo trang (cặp trang) lớn nhất để zoom không nhảy khi cuộn
     let (w, h) = match (layout.is_continuous(), layout.is_facing()) {
-        (true, false) => sizes.iter().fold((0.0f32, 0.0f32), |a, s| (a.0.max(s.0), a.1.max(s.1))),
-        (true, true) => facing_rows(sizes.len(), cover).iter().map(row_dims).fold((0.0f32, 0.0f32), |a, s| (a.0.max(s.0), a.1.max(s.1))),
+        (true, false) => sizes
+            .iter()
+            .fold((0.0f32, 0.0f32), |a, s| (a.0.max(s.0), a.1.max(s.1))),
+        (true, true) => facing_rows(sizes.len(), cover)
+            .iter()
+            .map(row_dims)
+            .fold((0.0f32, 0.0f32), |a, s| (a.0.max(s.0), a.1.max(s.1))),
         (false, true) => row_dims(&facing_row_of(sizes.len(), cover, c)),
         (false, false) => sizes[c],
     };
@@ -275,7 +337,6 @@ pub fn apply(m: &Affine, p: Pos2) -> Pos2 {
     Pos2::new(x, y)
 }
 
-
 /// Phép biến đổi từ toạ độ hiển thị của trang (rộng `w`, cao `h`) sang toạ độ hiển thị sau khi
 /// "xoay khi xem" `rot` lần 90° theo chiều kim đồng hồ.
 pub fn rot_affine(rot: u8, w: f32, h: f32) -> Affine {
@@ -295,19 +356,39 @@ pub fn view_geom(ed: &Editor, page: usize, rot: u8) -> anyhow::Result<PageGeom> 
     }
     let r = rot_affine(rot, g.disp_w, g.disp_h);
     let to_disp = g.to_disp.then(&r);
-    let (w, h) = if rot % 2 == 1 { (g.disp_h, g.disp_w) } else { (g.disp_w, g.disp_h) };
-    Ok(PageGeom { to_disp, to_page: to_disp.invert(), disp_w: w, disp_h: h })
+    let (w, h) = if rot % 2 == 1 {
+        (g.disp_h, g.disp_w)
+    } else {
+        (g.disp_w, g.disp_h)
+    };
+    Ok(PageGeom {
+        to_disp,
+        to_page: to_disp.invert(),
+        disp_w: w,
+        disp_h: h,
+    })
 }
 
 /// Kích thước hiển thị các trang theo khung xem.
 pub fn view_sizes(ed: &Editor, rot: u8) -> Vec<(f32, f32)> {
     (0..ed.page_count())
-        .map(|i| view_geom(ed, i, rot).map(|g| (g.disp_w, g.disp_h)).unwrap_or((595.0, 842.0)))
+        .map(|i| {
+            view_geom(ed, i, rot)
+                .map(|g| (g.disp_w, g.disp_h))
+                .unwrap_or((595.0, 842.0))
+        })
         .collect()
 }
 
 /// Render trang theo khung xem: đúng `w`×`h` pixel, đã xoay khi xem.
-pub fn render_view(ed: &Editor, page: usize, w: u32, h: u32, lcd: bool, rot: u8) -> anyhow::Result<RgbaImage> {
+pub fn render_view(
+    ed: &Editor,
+    page: usize,
+    w: u32,
+    h: u32,
+    lcd: bool,
+    rot: u8,
+) -> anyhow::Result<RgbaImage> {
     match rot % 4 {
         1 => Ok(image::imageops::rotate90(&ed.render_px(page, h, w, lcd)?)),
         2 => Ok(image::imageops::rotate180(&ed.render_px(page, w, h, lcd)?)),

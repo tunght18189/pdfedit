@@ -32,13 +32,21 @@ impl AppPaths {
 
 pub fn exe_is_portable(exe: &Path) -> bool {
     let dir = exe.parent().unwrap_or(Path::new("."));
-    let name = exe.file_stem().map(|s| s.to_string_lossy().to_lowercase()).unwrap_or_default();
-    dir.join(PORTABLE_DIR).is_dir() || dir.join("portable.txt").is_file() || name.contains("portable")
+    let name = exe
+        .file_stem()
+        .map(|s| s.to_string_lossy().to_lowercase())
+        .unwrap_or_default();
+    dir.join(PORTABLE_DIR).is_dir()
+        || dir.join("portable.txt").is_file()
+        || name.contains("portable")
 }
 
 fn compute() -> AppPaths {
     let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("PdfEdit.exe"));
-    let exe_dir = exe.parent().map(|p| p.to_path_buf()).unwrap_or_else(|| PathBuf::from("."));
+    let exe_dir = exe
+        .parent()
+        .map(|p| p.to_path_buf())
+        .unwrap_or_else(|| PathBuf::from("."));
     let portable = exe_is_portable(&exe);
     let (data_dir, runtime_dir) = if portable {
         let d = exe_dir.join(PORTABLE_DIR);
@@ -52,9 +60,18 @@ fn compute() -> AppPaths {
             .map(PathBuf::from)
             .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".cache")))
             .unwrap_or_else(|| exe_dir.clone());
-        (roaming.join("PdfEdit"), local.join("PdfEdit").join("runtime"))
+        (
+            roaming.join("PdfEdit"),
+            local.join("PdfEdit").join("runtime"),
+        )
     };
-    AppPaths { portable, exe, exe_dir, data_dir, runtime_dir }
+    AppPaths {
+        portable,
+        exe,
+        exe_dir,
+        data_dir,
+        runtime_dir,
+    }
 }
 
 pub fn paths() -> &'static AppPaths {
@@ -82,7 +99,9 @@ pub fn enable_portable() -> std::io::Result<PathBuf> {
 pub fn disable_portable() -> std::io::Result<PathBuf> {
     let p = paths();
     let src = p.exe_dir.join(PORTABLE_DIR);
-    let roaming = std::env::var_os("APPDATA").map(PathBuf::from).unwrap_or_else(|| p.exe_dir.clone());
+    let roaming = std::env::var_os("APPDATA")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| p.exe_dir.clone());
     let dst = roaming.join("PdfEdit").join("signatures");
     std::fs::create_dir_all(&dst)?;
     copy_dir(&src.join("signatures"), &dst)?;

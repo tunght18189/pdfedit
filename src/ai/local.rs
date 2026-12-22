@@ -8,7 +8,7 @@
 //! và bị tắt theo khi PdfEdit thoát.
 
 use super::AiConfig;
-use anyhow::{anyhow, bail, Context, Result};
+use anyhow::{Context, Result, anyhow, bail};
 use serde_json::Value;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -24,12 +24,22 @@ const LLAMA_REPO: &str = "ggml-org/llama.cpp";
 
 /// Máy chủ Hugging Face (đổi được bằng biến môi trường HF_ENDPOINT, ví dụ máy chủ gương).
 fn hf_endpoint() -> String {
-    std::env::var("HF_ENDPOINT").ok().filter(|s| !s.trim().is_empty()).unwrap_or_else(|| "https://huggingface.co".into()).trim_end_matches('/').to_string()
+    std::env::var("HF_ENDPOINT")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| "https://huggingface.co".into())
+        .trim_end_matches('/')
+        .to_string()
 }
 
 /// Địa chỉ danh sách bản phát hành llama.cpp (đổi được bằng PDFEDIT_LLAMA_RELEASES).
 fn llama_releases_url() -> String {
-    std::env::var("PDFEDIT_LLAMA_RELEASES").ok().filter(|s| !s.trim().is_empty()).unwrap_or_else(|| format!("https://api.github.com/repos/{LLAMA_REPO}/releases?per_page=20"))
+    std::env::var("PDFEDIT_LLAMA_RELEASES")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| {
+            format!("https://api.github.com/repos/{LLAMA_REPO}/releases?per_page=20")
+        })
 }
 
 pub fn ai_dir() -> PathBuf {
@@ -43,7 +53,11 @@ fn llama_dir() -> PathBuf {
 }
 
 fn server_name() -> &'static str {
-    if cfg!(windows) { "llama-server.exe" } else { "llama-server" }
+    if cfg!(windows) {
+        "llama-server.exe"
+    } else {
+        "llama-server"
+    }
 }
 
 fn find_file(dir: &Path, name: &str, depth: usize) -> Option<PathBuf> {
@@ -72,7 +86,11 @@ pub fn server_exe() -> Option<PathBuf> {
     if let Some(p) = find_file(&me.join("llama"), server_name(), 2) {
         return Some(p);
     }
-    std::env::var_os("PATH").and_then(|path| std::env::split_paths(&path).map(|p| p.join(server_name())).find(|p| p.is_file()))
+    std::env::var_os("PATH").and_then(|path| {
+        std::env::split_paths(&path)
+            .map(|p| p.join(server_name()))
+            .find(|p| p.is_file())
+    })
 }
 
 /// File mô hình đang dùng: file người dùng chọn, hoặc mô hình mặc định đã tải.
@@ -93,7 +111,16 @@ pub fn mmproj_path(cfg: &AiConfig) -> Option<PathBuf> {
     }
     for d in dirs {
         if let Ok(rd) = std::fs::read_dir(&d) {
-            let mut v: Vec<PathBuf> = rd.flatten().map(|e| e.path()).filter(|p| p.file_name().map(|f| f.to_string_lossy().to_lowercase()).map(|f| f.starts_with("mmproj") && f.ends_with(".gguf")).unwrap_or(false)).collect();
+            let mut v: Vec<PathBuf> = rd
+                .flatten()
+                .map(|e| e.path())
+                .filter(|p| {
+                    p.file_name()
+                        .map(|f| f.to_string_lossy().to_lowercase())
+                        .map(|f| f.starts_with("mmproj") && f.ends_with(".gguf"))
+                        .unwrap_or(false)
+                })
+                .collect();
             v.sort();
             if let Some(p) = v.into_iter().next() {
                 return Some(p);
@@ -161,17 +188,30 @@ pub fn download_pack(p: Arc<Progress>, req: PackRequest) {
         }
         if req.model {
             p.set_stage(format!("Đang tải mô hình {MODEL_FILE}"));
-            download(&format!("{}/{MODEL_REPO}/resolve/main/{MODEL_FILE}", hf_endpoint()), &models_dir().join(MODEL_FILE), &p)?;
+            download(
+                &format!("{}/{MODEL_REPO}/resolve/main/{MODEL_FILE}", hf_endpoint()),
+                &models_dir().join(MODEL_FILE),
+                &p,
+            )?;
         }
         if req.vision {
             p.set_stage(format!("Đang tải phần đọc ảnh {MMPROJ_FILE}"));
-            download(&format!("{}/{MODEL_REPO}/resolve/main/{MMPROJ_FILE}", hf_endpoint()), &models_dir().join(MMPROJ_FILE), &p)?;
+            download(
+                &format!("{}/{MODEL_REPO}/resolve/main/{MMPROJ_FILE}", hf_endpoint()),
+                &models_dir().join(MMPROJ_FILE),
+                &p,
+            )?;
         }
         Ok(())
     }))
     .unwrap_or_else(|_| Err(anyhow!("Lỗi nội bộ khi tải gói AI (xem crash.log).")));
     if let Err(e) = r {
-        *p.error.lock().unwrap_or_else(|e| e.into_inner()) = Some(if p.cancel.load(Ordering::Relaxed) { "Đã huỷ tải.".into() } else { format!("{e:#}") });
+        *p.error.lock().unwrap_or_else(|e| e.into_inner()) =
+            Some(if p.cancel.load(Ordering::Relaxed) {
+                "Đã huỷ tải.".into()
+            } else {
+                format!("{e:#}")
+            });
     }
     p.finished.store(true, Ordering::Relaxed);
 }
@@ -179,9 +219,21 @@ pub fn download_pack(p: Arc<Progress>, req: PackRequest) {
 /// Tên đuôi file bản llama.cpp hợp với máy này.
 fn asset_suffix(gpu: bool) -> Result<&'static str> {
     Ok(match (std::env::consts::OS, std::env::consts::ARCH) {
-        ("windows", "x86_64") => if gpu { "-bin-win-vulkan-x64.zip" } else { "-bin-win-cpu-x64.zip" },
+        ("windows", "x86_64") => {
+            if gpu {
+                "-bin-win-vulkan-x64.zip"
+            } else {
+                "-bin-win-cpu-x64.zip"
+            }
+        }
         ("windows", "aarch64") => "-bin-win-cpu-arm64.zip",
-        ("linux", "x86_64") => if gpu { "-bin-ubuntu-vulkan-x64.tar.gz" } else { "-bin-ubuntu-x64.tar.gz" },
+        ("linux", "x86_64") => {
+            if gpu {
+                "-bin-ubuntu-vulkan-x64.tar.gz"
+            } else {
+                "-bin-ubuntu-x64.tar.gz"
+            }
+        }
         ("linux", "aarch64") => "-bin-ubuntu-arm64.tar.gz",
         ("macos", "aarch64") => "-bin-macos-arm64.tar.gz",
         ("macos", "x86_64") => "-bin-macos-x64.tar.gz",
@@ -193,9 +245,17 @@ fn asset_suffix(gpu: bool) -> Result<&'static str> {
 fn find_llama_asset(gpu: bool) -> Result<(String, String)> {
     let suffix = asset_suffix(gpu)?;
     let url = llama_releases_url();
-    let resp = agent().get(&url).header("Accept", "application/vnd.github+json").call().map_err(|e| anyhow!("Không kết nối được GitHub: {e}"))?;
+    let resp = agent()
+        .get(&url)
+        .header("Accept", "application/vnd.github+json")
+        .call()
+        .map_err(|e| anyhow!("Không kết nối được GitHub: {e}"))?;
     let status = resp.status().as_u16();
-    let text = resp.into_body().with_config().limit(20 << 20).read_to_string()?;
+    let text = resp
+        .into_body()
+        .with_config()
+        .limit(20 << 20)
+        .read_to_string()?;
     if status >= 400 {
         bail!("GitHub báo lỗi {status} khi tìm bản llama.cpp");
     }
@@ -204,12 +264,19 @@ fn find_llama_asset(gpu: bool) -> Result<(String, String)> {
         if rel.get("draft").and_then(|d| d.as_bool()).unwrap_or(false) {
             continue;
         }
-        for a in rel.get("assets").and_then(|a| a.as_array()).into_iter().flatten() {
+        for a in rel
+            .get("assets")
+            .and_then(|a| a.as_array())
+            .into_iter()
+            .flatten()
+        {
             let name = a.get("name").and_then(|n| n.as_str()).unwrap_or("");
-            if name.starts_with("llama-") && name.ends_with(suffix)
-                && let Some(u) = a.get("browser_download_url").and_then(|u| u.as_str()) {
-                    return Ok((name.to_string(), u.to_string()));
-                }
+            if name.starts_with("llama-")
+                && name.ends_with(suffix)
+                && let Some(u) = a.get("browser_download_url").and_then(|u| u.as_str())
+            {
+                return Ok((name.to_string(), u.to_string()));
+            }
         }
     }
     bail!("Không tìm thấy file *{suffix} trong các bản phát hành llama.cpp")
@@ -230,12 +297,19 @@ fn install_server(p: &Progress, gpu: bool) -> Result<()> {
         let mut z = zip::ZipArchive::new(f).context("File zip hỏng")?;
         z.extract(&new_dir).context("Giải nén lỗi")?;
     } else {
-        let st = Command::new("tar").arg("-xzf").arg(&tmp).arg("-C").arg(&new_dir).status().context("Không chạy được tar")?;
+        let st = Command::new("tar")
+            .arg("-xzf")
+            .arg(&tmp)
+            .arg("-C")
+            .arg(&new_dir)
+            .status()
+            .context("Không chạy được tar")?;
         if !st.success() {
             bail!("Giải nén {name} lỗi");
         }
     }
-    let exe = find_file(&new_dir, server_name(), 3).ok_or_else(|| anyhow!("Trong {name} không có {}", server_name()))?;
+    let exe = find_file(&new_dir, server_name(), 3)
+        .ok_or_else(|| anyhow!("Trong {name} không có {}", server_name()))?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -245,7 +319,8 @@ fn install_server(p: &Progress, gpu: bool) -> Result<()> {
     shutdown();
     let old = llama_dir();
     let _ = std::fs::remove_dir_all(&old);
-    std::fs::rename(&new_dir, &old).context("Không thay được thư mục llama (llama-server cũ còn chạy?)")?;
+    std::fs::rename(&new_dir, &old)
+        .context("Không thay được thư mục llama (llama-server cũ còn chạy?)")?;
     std::fs::write(old.join("VERSION.txt"), &name)?;
     let _ = std::fs::remove_file(&tmp);
     Ok(())
@@ -256,7 +331,12 @@ fn download(url: &str, dest: &Path, p: &Progress) -> Result<()> {
     if dest.is_file() && file_size(dest) > 0 {
         return Ok(());
     }
-    let part = dest.with_extension(format!("{}.part", dest.extension().map(|e| e.to_string_lossy().to_string()).unwrap_or_default()));
+    let part = dest.with_extension(format!(
+        "{}.part",
+        dest.extension()
+            .map(|e| e.to_string_lossy().to_string())
+            .unwrap_or_default()
+    ));
     let mut attempt = 0;
     loop {
         attempt += 1;
@@ -284,11 +364,21 @@ fn download(url: &str, dest: &Path, p: &Progress) -> Result<()> {
             bail!("Máy chủ báo lỗi {status} khi tải {url}");
         }
         let resume = status == 206;
-        let len: u64 = resp.headers().get("content-length").and_then(|v| v.to_str().ok()).and_then(|v| v.parse().ok()).unwrap_or(0);
+        let len: u64 = resp
+            .headers()
+            .get("content-length")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(0);
         let start = if resume { have } else { 0 };
         p.total.store(start + len, Ordering::Relaxed);
         p.done.store(start, Ordering::Relaxed);
-        let mut f = std::fs::OpenOptions::new().create(true).write(true).append(resume).truncate(!resume).open(&part)?;
+        let mut f = std::fs::OpenOptions::new()
+            .create(true)
+            .write(true)
+            .append(resume)
+            .truncate(!resume)
+            .open(&part)?;
         let mut r = resp.into_body().into_reader();
         let mut buf = vec![0u8; 1 << 16];
         let mut got = start;
@@ -405,8 +495,12 @@ fn log_tail() -> String {
 pub fn ensure_running(cfg: &AiConfig, want_vision: bool) -> Result<(u16, bool)> {
     let _g = START.lock().unwrap_or_else(|e| e.into_inner());
     let _ = want_vision;
-    let model = model_path(cfg).ok_or_else(|| anyhow!("Chưa có mô hình AI. Vào AI → Cài đặt AI → Tải gói AI ngoại tuyến."))?;
-    let exe = server_exe().ok_or_else(|| anyhow!("Chưa có llama-server. Vào AI → Cài đặt AI → Tải gói AI ngoại tuyến."))?;
+    let model = model_path(cfg).ok_or_else(|| {
+        anyhow!("Chưa có mô hình AI. Vào AI → Cài đặt AI → Tải gói AI ngoại tuyến.")
+    })?;
+    let exe = server_exe().ok_or_else(|| {
+        anyhow!("Chưa có llama-server. Vào AI → Cài đặt AI → Tải gói AI ngoại tuyến.")
+    })?;
     let mmproj = mmproj_path(cfg);
     // có phần đọc ảnh thì luôn nạp kèm, để không phải khởi động lại khi cần đọc ảnh trang scan
     let vision = mmproj.is_some();
@@ -416,7 +510,13 @@ pub fn ensure_running(cfg: &AiConfig, want_vision: bool) -> Result<(u16, bool)> 
         if let Some(r) = g.as_mut() {
             let alive = matches!(r.child.try_wait(), Ok(None));
             // đang chạy đúng cấu hình (máy chủ có phần đọc ảnh vẫn dùng được cho chữ)
-            if alive && r.model == model && r.gpu == gpu && r.ctx == cfg.ctx && r.idle_min == cfg.idle_min && (r.vision || !vision) {
+            if alive
+                && r.model == model
+                && r.gpu == gpu
+                && r.ctx == cfg.ctx
+                && r.idle_min == cfg.idle_min
+                && (r.vision || !vision)
+            {
                 return Ok((r.port, r.vision));
             }
             let _ = r.child.kill();
@@ -432,30 +532,62 @@ pub fn ensure_running(cfg: &AiConfig, want_vision: bool) -> Result<(u16, bool)> 
         }
     }
     let _reset = Reset;
-    match start(&exe, &model, if vision { mmproj.as_deref() } else { None }, gpu, cfg) {
+    match start(
+        &exe,
+        &model,
+        if vision { mmproj.as_deref() } else { None },
+        gpu,
+        cfg,
+    ) {
         Ok(port) => Ok((port, vision)),
         Err(e) if gpu => {
             // card đồ hoạ / driver Vulkan không chạy được: chuyển sang CPU
             GPU_FAILED.store(true, Ordering::Relaxed);
-            start(&exe, &model, if vision { mmproj.as_deref() } else { None }, false, cfg).map(|p| (p, vision)).map_err(|e2| anyhow!("{e2:#}\n(lần chạy bằng GPU cũng lỗi: {e:#})"))
+            start(
+                &exe,
+                &model,
+                if vision { mmproj.as_deref() } else { None },
+                false,
+                cfg,
+            )
+            .map(|p| (p, vision))
+            .map_err(|e2| anyhow!("{e2:#}\n(lần chạy bằng GPU cũng lỗi: {e:#})"))
         }
         Err(e) => Err(e),
     }
 }
 
-fn start(exe: &Path, model: &Path, mmproj: Option<&Path>, gpu: bool, cfg: &AiConfig) -> Result<u16> {
+fn start(
+    exe: &Path,
+    model: &Path,
+    mmproj: Option<&Path>,
+    gpu: bool,
+    cfg: &AiConfig,
+) -> Result<u16> {
     match start_with(exe, model, mmproj, gpu, cfg, true) {
         // mô hình không hợp với KV-cache nén (kích thước đầu attention lẻ): chạy không nén
-        Err(e) if format!("{e:#}").contains("cache type") => start_with(exe, model, mmproj, gpu, cfg, false),
+        Err(e) if format!("{e:#}").contains("cache type") => {
+            start_with(exe, model, mmproj, gpu, cfg, false)
+        }
         r => r,
     }
 }
 
-fn start_with(exe: &Path, model: &Path, mmproj: Option<&Path>, gpu: bool, cfg: &AiConfig, quant_kv: bool) -> Result<u16> {
+fn start_with(
+    exe: &Path,
+    model: &Path,
+    mmproj: Option<&Path>,
+    gpu: bool,
+    cfg: &AiConfig,
+    quant_kv: bool,
+) -> Result<u16> {
     std::fs::create_dir_all(ai_dir())?;
     let port = free_port()?;
     let log = std::fs::File::create(log_path())?;
-    let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).clamp(1, 8);
+    let threads = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(4)
+        .clamp(1, 8);
     let mut cmd = Command::new(exe);
     cmd.arg("-m").arg(model);
     if let Some(mm) = mmproj {
@@ -467,7 +599,10 @@ fn start_with(exe: &Path, model: &Path, mmproj: Option<&Path>, gpu: bool, cfg: &
         .args(["--reasoning", "off", "--no-webui"]);
     if cfg.idle_min > 0 {
         // nhả mô hình khỏi RAM sau N phút không dùng (0 = giữ luôn)
-        cmd.args(["--sleep-idle-seconds", &(cfg.idle_min.min(600) * 60).to_string()]);
+        cmd.args([
+            "--sleep-idle-seconds",
+            &(cfg.idle_min.min(600) * 60).to_string(),
+        ]);
     }
     if quant_kv {
         // nén KV-cache Q8_0: bớt RAM cho ngữ cảnh gần một nửa
@@ -475,37 +610,58 @@ fn start_with(exe: &Path, model: &Path, mmproj: Option<&Path>, gpu: bool, cfg: &
     }
     if !gpu {
         cmd.args(["-dev", "none"]);
+    } else if cfg.ctx > 8192 {
+        // GPU dùng chung với giao diện (egui-wgpu): ngữ cảnh lớn mà để KV-cache trong VRAM sẽ
+        // chiếm hết bộ nhớ đồ hoạ, wgpu không cấp được buffer và app panic. Giữ KV-cache ở RAM.
+        cmd.arg("-nkvo");
     }
     if let Some(d) = exe.parent() {
         cmd.current_dir(d);
     }
-    cmd.stdin(Stdio::null()).stdout(log.try_clone()?).stderr(log);
+    cmd.stdin(Stdio::null())
+        .stdout(log.try_clone()?)
+        .stderr(log);
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
         cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
     }
-    let mut child = cmd.spawn().with_context(|| format!("Không chạy được {}", exe.display()))?;
+    let mut child = cmd
+        .spawn()
+        .with_context(|| format!("Không chạy được {}", exe.display()))?;
     #[cfg(windows)]
     win_job::attach(&child);
     // chờ nạp mô hình xong (GET /health trả 200)
     let t0 = Instant::now();
-    let a: ureq::Agent = ureq::Agent::config_builder().http_status_as_error(false).timeout_global(Some(Duration::from_secs(3))).build().into();
+    let a: ureq::Agent = ureq::Agent::config_builder()
+        .http_status_as_error(false)
+        .timeout_global(Some(Duration::from_secs(3)))
+        .build()
+        .into();
     loop {
         if let Ok(Some(st)) = child.try_wait() {
             bail!("llama-server dừng khi khởi động ({st}).\n{}", log_tail());
         }
         if let Ok(r) = a.get(&format!("http://127.0.0.1:{port}/health")).call()
-            && r.status().as_u16() == 200 {
-                break;
-            }
+            && r.status().as_u16() == 200
+        {
+            break;
+        }
         if t0.elapsed() > Duration::from_secs(240) {
             let _ = child.kill();
             bail!("llama-server khởi động quá lâu.\n{}", log_tail());
         }
         std::thread::sleep(Duration::from_millis(300));
     }
-    *SERVER.lock().unwrap_or_else(|e| e.into_inner()) = Some(Running { child, port, model: model.to_path_buf(), gpu, vision: mmproj.is_some(), ctx: cfg.ctx, idle_min: cfg.idle_min });
+    *SERVER.lock().unwrap_or_else(|e| e.into_inner()) = Some(Running {
+        child,
+        port,
+        model: model.to_path_buf(),
+        gpu,
+        vision: mmproj.is_some(),
+        ctx: cfg.ctx,
+        idle_min: cfg.idle_min,
+    });
     Ok(port)
 }
 
@@ -520,8 +676,16 @@ pub fn status_line() -> Option<String> {
         "llama-server đang chạy (cổng {}, {}{}{})",
         r.port,
         if r.gpu { "GPU" } else { "CPU" },
-        if r.vision { ", đọc được ảnh" } else { "" },
-        if BUSY.load(Ordering::Relaxed) > 0 { ", đang xử lý" } else { "" }
+        if r.vision {
+            ", đọc được ảnh"
+        } else {
+            ""
+        },
+        if BUSY.load(Ordering::Relaxed) > 0 {
+            ", đang xử lý"
+        } else {
+            ""
+        }
     ))
 }
 
@@ -543,7 +707,8 @@ pub fn preload(cfg: &AiConfig) {
     STARTING.store(true, Ordering::Relaxed);
     std::thread::spawn(move || {
         // panic ở đây không được để STARTING kẹt true (UI sẽ báo "đang khởi động" mãi)
-        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| ensure_running(&cfg, false)));
+        let _ =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| ensure_running(&cfg, false)));
         STARTING.store(false, Ordering::Relaxed);
     });
 }
@@ -574,7 +739,12 @@ mod win_job {
             if !h.is_null() {
                 let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
                 info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-                SetInformationJobObject(h, JobObjectExtendedLimitInformation, &info as *const _ as *const _, std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32);
+                SetInformationJobObject(
+                    h,
+                    JobObjectExtendedLimitInformation,
+                    &info as *const _ as *const _,
+                    std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+                );
             }
             Job(h as isize)
         });
