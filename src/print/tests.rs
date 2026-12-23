@@ -196,6 +196,7 @@ fn print_to_virtual_printer_keeps_true_size() {
         dim: 0,
         watermark: None,
         dpi: 300,
+        vector: false,
         output: Some(out.clone()),
     };
     assert!(gdi::print(&doc, &job, |_, _| true).unwrap());
@@ -601,6 +602,7 @@ fn print_layouts_to_virtual_printer() {
         dim: 0,
         watermark: None,
         dpi: 300,
+        vector: false,
         output: Some(out.clone()),
     };
     assert!(gdi::print(&doc, &job, |_, _| true).unwrap());
@@ -913,6 +915,7 @@ fn print_region_and_watermark_to_virtual_printer() {
             ..Default::default()
         }),
         dpi: 200,
+        vector: false,
         output: Some(out.clone()),
     };
     assert!(gdi::print(&doc, &job, |_, _| true).unwrap());
@@ -976,5 +979,223 @@ fn print_region_and_watermark_to_virtual_printer() {
     );
     if !keep {
         let _ = std::fs::remove_file(&out);
+    }
+}
+
+/// In vector từng loại nội dung rồi so với ảnh PDFium vẽ. Trang nào cũng phải khớp, dù app in trang
+/// đó ở dạng vector hay lui về ảnh.
+#[cfg(windows)]
+#[test]
+#[ignore = "cần máy in ảo Microsoft Print to PDF"]
+fn print_vector_matches_render() {
+    use crate::engine::{AnnotKind, AnnotSpec, Editor, init_pdfium};
+    use pdfium_render::prelude::*;
+    let pdfium = init_pdfium().unwrap();
+    let mut doc = pdfium.create_new_pdf().unwrap();
+    let kinds = [
+        None,
+        Some((AnnotKind::Highlight, 1.0)),
+        Some((AnnotKind::Rect, 0.4)),
+        Some((AnnotKind::Rect, 1.0)),
+        Some((AnnotKind::Arrow, 1.0)),
+        Some((AnnotKind::TextBox, 1.0)),
+    ];
+    let font = doc.fonts_mut().times_bold();
+    for _ in kinds {
+        let size = PdfPagePaperSize::Custom(PdfPoints::new(210.0 * MM), PdfPoints::new(297.0 * MM));
+        let mut page = doc.pages_mut().create_page_at_end(size).unwrap();
+        let r = PdfRect::new_from_values(147.0 * MM, 100.0 * MM, 197.0 * MM, 150.0 * MM);
+        page.objects_mut()
+            .create_path_object_rect(r, None, None, Some(PdfColor::new(0, 0, 255, 255)))
+            .unwrap();
+        page.objects_mut()
+            .create_text_object(
+                PdfPoints::new(100.0),
+                PdfPoints::new(700.0),
+                "HOA DON 0123456",
+                font,
+                PdfPoints::new(40.0),
+            )
+            .unwrap();
+    }
+    // trang cuối: ảnh scan phủ kín
+    let scan = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata/scan.jpg");
+    let scan = image::open(scan).unwrap();
+    let size = PdfPagePaperSize::Custom(PdfPoints::new(210.0 * MM), PdfPoints::new(297.0 * MM));
+    doc.pages_mut()
+        .create_page_at_end(size)
+        .unwrap()
+        .objects_mut()
+        .create_image_object(
+            PdfPoints::new(0.0),
+            PdfPoints::new(0.0),
+            &scan,
+            Some(PdfPoints::new(210.0 * MM)),
+            Some(PdfPoints::new(297.0 * MM)),
+        )
+        .unwrap();
+    let path = std::env::temp_dir().join(format!("pdfedit-vec-{}.pdf", std::process::id()));
+    doc.save_to_file(&path).unwrap();
+    let mut ed = Editor::open(pdfium, &path).unwrap();
+    let _ = std::fs::remove_file(&path);
+    for (i, k) in kinds.iter().enumerate() {
+        let Some((kind, opacity)) = *k else { continue };
+        let mut a = AnnotSpec::new(kind, kind.default_style());
+        a.pts = vec![[90.0, 690.0], [350.0, 740.0]];
+        if kind == AnnotKind::Highlight {
+            // bốn góc: trên-trái, trên-phải, dưới-trái, dưới-phải
+            a.pts = vec![[90.0, 740.0], [350.0, 740.0], [90.0, 690.0], [350.0, 690.0]];
+        }
+        if kind == AnnotKind::Rect {
+            a.style.fill = Some([255, 200, 0]);
+        }
+        a.style.opacity = opacity;
+        a.text = "Ghi chú tiếng Việt: đã kiểm".into();
+        ed.add_annot(i, &a).unwrap();
+    }
+    let bytes = document_bytes(&ed).unwrap();
+    let copy = pdfium.load_pdf_from_byte_vec(bytes, None).unwrap();
+    let device = Device {
+        printer: "Microsoft Print to PDF".into(),
+        paper: Some(9),
+        ..Default::default()
+    };
+    let papers = main_only(gdi::info(&device, &[]).unwrap().metrics);
+    let src: Vec<Src> = (0..=kinds.len())
+        .map(|i| (i, 210.0 * MM, 297.0 * MM))
+        .collect();
+    let mut l = layout(Scaling::Actual);
+    let mut sheets = plan(&src, &papers, &l);
+    // thêm: vùng in (cắt), và mặt giấy xoay 180°
+    l.orient = Orient::Portrait;
+    l.region = Some([75.0 * MM, 75.0 * MM, 175.0 * MM, 125.0 * MM]);
+    sheets.extend(plan(&src[..1], &papers, &l));
+    sheets.extend(arrange_back(&sheets[..1], false, true, &papers));
+    // nội dung xoay 90°
+    sheets.push(Sheet {
+        items: vec![Placed {
+            page: 0,
+            x: 50.0,
+            y: 60.0,
+            w: 148.5 * MM,
+            h: 105.0 * MM,
+            turn: 1,
+            scale: 0.5,
+            clip: None,
+        }],
+        ..Default::default()
+    });
+    let keep = std::env::var_os("PDFEDIT_KEEP").is_some();
+    for gray in [false, true] {
+        let out =
+            std::env::temp_dir().join(format!("pdfedit-vec-{}-{gray}.pdf", std::process::id()));
+        let job = Job {
+            title: "PdfEdit test".into(),
+            device: Device {
+                gray,
+                ..device.clone()
+            },
+            sheets: sheets.clone(),
+            copies: 1,
+            collate: true,
+            content: Content::All,
+            dim: 0,
+            watermark: None,
+            dpi: 300,
+            vector: true,
+            output: Some(out.clone()),
+        };
+        assert!(gdi::print(&copy, &job, |_, _| true).unwrap());
+        let mut res = None;
+        for _ in 0..60 {
+            std::thread::sleep(std::time::Duration::from_millis(250));
+            res = std::fs::read(&out)
+                .ok()
+                .and_then(|b| pdfium.load_pdf_from_byte_vec(b, None).ok());
+            if res.is_some() {
+                break;
+            }
+        }
+        let res = res.expect("không có file kết quả");
+        assert_eq!(res.pages().len() as usize, sheets.len());
+        let (w, h) = (840, 1188);
+        let mut bad = vec![];
+        for (i, s) in sheets.iter().enumerate() {
+            let p = res.pages().get(i as i32).unwrap();
+            let images = p
+                .objects()
+                .iter()
+                .filter(|o| o.object_type() == PdfPageObjectType::Image)
+                .count();
+            let cfg = PdfRenderConfig::new().set_fixed_size(w, h);
+            let got = p
+                .render_with_config(&cfg)
+                .unwrap()
+                .as_image()
+                .unwrap()
+                .to_rgb8();
+            // ảnh mong đợi: vẽ thẳng trang nguồn vào đúng chỗ
+            let mut want = image::RgbImage::from_pixel(w as u32, h as u32, image::Rgb([255; 3]));
+            let it = &s.items[0];
+            let k = w as f32 / (210.0 * MM);
+            let full = ((it.w * k).round() as i32, (it.h * k).round() as i32);
+            let look = Look {
+                gray,
+                ..Default::default()
+            };
+            let view = render::View {
+                full,
+                x: 0,
+                y: 0,
+                w: full.0,
+                h: full.1,
+                turn: it.turn,
+                gray,
+            };
+            let band = render::Art::open(&copy, it.page, &look)
+                .unwrap()
+                .render(&view)
+                .unwrap();
+            let b = visible_box(it, papers.main.area(false));
+            for y in 0..full.1 {
+                for x in 0..full.0 {
+                    let (px, py) = (x as f32 + it.x * k, y as f32 + it.y * k);
+                    let inside = px >= b[0] * k && py >= b[1] * k && px < b[2] * k && py < b[3] * k;
+                    if inside && px < w as f32 && py < h as f32 {
+                        let c = &band.data[y as usize * band.stride + x as usize * 3..];
+                        want.put_pixel(px as u32, py as u32, image::Rgb([c[2], c[1], c[0]]));
+                    }
+                }
+            }
+            // bỏ qua viền răng cưa: chỉ tính điểm lệch màu mạnh mà quanh đó 3×3 cũng không có màu đúng
+            let mut diff = 0;
+            for y in 1..h as u32 - 1 {
+                for x in 1..w as u32 - 1 {
+                    let g = got.get_pixel(x, y).0;
+                    let near = (0..9u32).any(|n| {
+                        let c = want.get_pixel(x + n % 3 - 1, y + n / 3 - 1).0;
+                        (0..3).all(|j| c[j].abs_diff(g[j]) < 60)
+                    });
+                    diff += !near as u32;
+                }
+            }
+            println!(
+                "xám={gray} mặt {i} {:?}: {images} ảnh, lệch {diff} px",
+                kinds.get(i)
+            );
+            if keep {
+                let _ = got.save(out.with_extension(format!("{i}.png")));
+                let _ = want.save(out.with_extension(format!("{i}w.png")));
+            }
+            // chỉ trang tô sáng, trang trong suốt (lui về ảnh) và trang scan có ảnh
+            assert_eq!(images > 0, matches!(i, 1 | 2 | 6), "mặt {i}");
+            if diff > 150 {
+                bad.push(i);
+            }
+        }
+        if !keep {
+            let _ = std::fs::remove_file(&out);
+        }
+        assert!(bad.is_empty(), "xám={gray}: mặt {bad:?} khác bản gốc");
     }
 }

@@ -11,6 +11,7 @@ use windows_sys::Win32::Foundation::{HWND, POINT, SIZE};
 use windows_sys::Win32::Graphics::Gdi::*;
 use windows_sys::Win32::Graphics::Printing::*;
 use windows_sys::Win32::Storage::Xps::*;
+use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
 
 const IDOK: i32 = 1;
 
@@ -471,6 +472,7 @@ pub fn print(doc: &Doc, job: &Job, mut progress: impl FnMut(usize, usize) -> boo
         return Err(os_err("Không kết nối được máy in"));
     }
     let dc = Dc(h);
+    let vector = if job.vector { vector_fn() } else { None };
     let title = wide(&job.title);
     let out = job.output.as_ref().map(|o| wide(&o.to_string_lossy()));
     let di = DOCINFOW {
@@ -506,7 +508,9 @@ pub fn print(doc: &Doc, job: &Job, mut progress: impl FnMut(usize, usize) -> boo
             }
             let area = dc.area();
             for item in &s.items {
-                if !draw(doc, &dc, job, item, &area, &mut || progress(i, total))? {
+                if !draw(doc, &dc, job, vector, item, &area, &mut || {
+                    progress(i, total)
+                })? {
                     return Ok(false);
                 }
             }
@@ -538,6 +542,7 @@ fn draw(
     doc: &Doc,
     dc: &Dc,
     job: &Job,
+    vector: Option<RenderPageFn>,
     item: &super::Placed,
     area: &Area,
     go_on: &mut impl FnMut() -> bool,
@@ -548,6 +553,17 @@ fn draw(
         gray: job.device.gray,
     };
     let page = Art::open(doc, item.page, &look)?;
+    let water = job.watermark.as_ref().filter(|w| w.shown());
+    if let Some(f) = vector
+        && water.is_none()
+        && !page.needs_image()
+    {
+        if !go_on() {
+            return Ok(false);
+        }
+        draw_vector(f, &page, dc, item, area, job.device.gray);
+        return Ok(true);
+    }
     let (dx, dy) = (dc.caps(LOGPIXELSX), dc.caps(LOGPIXELSY));
     // không render cao hơn độ phân giải của máy in
     let dpi = (job.dpi as f32).min(dx.max(dy)).max(36.0);
@@ -563,10 +579,9 @@ fn draw(
     let oy = item.y / 72.0 * dy - dc.caps(PHYSICALOFFSETY);
     let tx = |x: i32| (ox + x as f32 * sx).round() as i32;
     let ty = |y: i32| (oy + y as f32 * sy).round() as i32;
-    let water = match &job.watermark {
-        Some(w) if w.shown() => Some(Water::new(w, item, area, dpi, job.device.gray)?),
-        _ => None,
-    };
+    let water = water
+        .map(|w| Water::new(w, item, area, dpi, job.device.gray))
+        .transpose()?;
     let step = band_rows(x1 - x0);
     let mut y = y0;
     while y < y1 {
@@ -613,6 +628,60 @@ fn draw(
         y += h;
     }
     Ok(true)
+}
+
+/// `FPDF_RenderPage`: PDFium vẽ thẳng vào DC. pdfium-render không lộ hàm này (chỉ có trên Windows)
+/// nên lấy từ thư viện đã nạp.
+type RenderPageFn =
+    unsafe extern "system" fn(HDC, pdfium_render::raw::FPDF_PAGE, i32, i32, i32, i32, i32, i32);
+
+fn vector_fn() -> Option<RenderPageFn> {
+    unsafe {
+        let m = GetModuleHandleW(wide("pdfium.dll").as_ptr());
+        if m.is_null() {
+            return None;
+        }
+        let f = GetProcAddress(m, c"FPDF_RenderPage".as_ptr() as *const u8)?;
+        Some(std::mem::transmute::<
+            unsafe extern "system" fn() -> isize,
+            RenderPageFn,
+        >(f))
+    }
+}
+
+/// Vẽ một trang lên DC ở dạng vector, cắt theo phần được in.
+fn draw_vector(
+    f: RenderPageFn,
+    page: &Art,
+    dc: &Dc,
+    item: &super::Placed,
+    area: &Area,
+    gray: bool,
+) {
+    let (kx, ky) = (dc.caps(LOGPIXELSX) / 72.0, dc.caps(LOGPIXELSY) / 72.0);
+    let (ox, oy) = (dc.caps(PHYSICALOFFSETX), dc.caps(PHYSICALOFFSETY));
+    let tx = |x: f32| (x * kx - ox).round() as i32;
+    let ty = |y: f32| (y * ky - oy).round() as i32;
+    let v = visible_box(item, area);
+    if v[2] <= v[0] || v[3] <= v[1] {
+        return;
+    }
+    let (x, y) = (tx(item.x), ty(item.y));
+    unsafe {
+        let saved = SaveDC(dc.0);
+        IntersectClipRect(dc.0, tx(v[0]), ty(v[1]), tx(v[2]), ty(v[3]));
+        f(
+            dc.0,
+            page.raw(),
+            x,
+            y,
+            tx(item.x + item.w) - x,
+            ty(item.y + item.h) - y,
+            item.turn as i32,
+            super::render::flags(gray),
+        );
+        RestoreDC(dc.0, saved);
+    }
 }
 
 struct Font(HFONT);

@@ -790,6 +790,7 @@ impl App {
             } else {
                 p.set.dpi
             },
+            vector: p.set.vector && !low,
             output: None,
         };
         let pdf = match print::document_bytes(&doc.ed) {
@@ -1258,6 +1259,18 @@ impl PrintUi {
             .on_disabled_hover_text(tr(
                 "Tài liệu chỉ cho phép in chất lượng thấp.",
                 "This document only allows low-quality printing.",
+            ));
+        });
+        ui.add_enabled_ui(!low, |ui| {
+            ui.checkbox(
+                &mut self.set.vector,
+                tr("In vector (chữ và nét sắc hơn)", "Print as vector (sharper text and lines)"),
+            )
+            .on_hover_text(tr(
+                "Gửi chữ và nét vẽ cho máy in thay vì ảnh. Trang có tô sáng, hình trong suốt, chữ chìm \
+                 hoặc làm mờ vẫn in như ảnh ở DPI đã chọn. Nếu bản in sai chữ hoặc thiếu hình, hãy tắt mục này.",
+                "Sends text and lines instead of an image. Pages with highlights, transparency, a watermark \
+                 or dimming still print as images at the chosen DPI. Turn this off if text or graphics print wrongly.",
             ));
         });
         props

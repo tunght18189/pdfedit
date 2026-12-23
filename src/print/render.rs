@@ -9,7 +9,7 @@ use pdfium_render::raw::*;
 /// Trang PDFium đang mở để render nhiều dải liên tiếp.
 pub struct RawPage<'a> {
     b: &'a dyn PdfiumLibraryBindings,
-    pub(super) page: FPDF_PAGE,
+    page: FPDF_PAGE,
 }
 
 impl Drop for RawPage<'_> {
@@ -47,6 +47,14 @@ pub struct View {
     pub gray: bool,
 }
 
+pub(super) fn flags(gray: bool) -> i32 {
+    let mut f = FPDF_ANNOT | FPDF_PRINTING;
+    if gray {
+        f |= FPDF_GRAYSCALE;
+    }
+    f as i32
+}
+
 impl<'a> RawPage<'a> {
     pub fn open(doc: &'a Doc, page: usize) -> Result<Self> {
         let b = doc.raw_bindings();
@@ -72,14 +80,6 @@ impl<'a> RawPage<'a> {
                 }
             }
         }
-    }
-
-    pub(super) fn flags(gray: bool) -> i32 {
-        let mut f = FPDF_ANNOT | FPDF_PRINTING;
-        if gray {
-            f |= FPDF_GRAYSCALE;
-        }
-        f as i32
     }
 
     /// Bỏ nội dung trang khỏi bộ nhớ (không ghi vào tài liệu), để chỉ còn chú thích.
@@ -111,6 +111,20 @@ impl<'a> RawPage<'a> {
                 self.b.FPDFAnnot_SetFlags(a, f);
                 self.b.FPDFPage_CloseAnnot(a);
             }
+        }
+    }
+
+    fn has_highlight(&self) -> bool {
+        unsafe {
+            (0..self.b.FPDFPage_GetAnnotCount(self.page)).any(|i| {
+                let a = self.b.FPDFPage_GetAnnot(self.page, i);
+                if a.is_null() {
+                    return false;
+                }
+                let hit = self.b.FPDFAnnot_GetSubtype(a) == FPDF_ANNOT_HIGHLIGHT as i32;
+                self.b.FPDFPage_CloseAnnot(a);
+                hit
+            })
         }
     }
 
@@ -166,7 +180,7 @@ impl<'a> RawPage<'a> {
                 v.full.0,
                 v.full.1,
                 v.turn as i32,
-                Self::flags(v.gray),
+                flags(v.gray),
             );
             self.b.FPDFBitmap_Destroy(bmp);
         }
@@ -200,6 +214,19 @@ impl<'a> Art<'a> {
             }
         }
         Ok(Art { page: p, over })
+    }
+
+    /// Trang phải in như ảnh vì GDI không vẽ được đúng ở dạng vector.
+    pub fn needs_image(&self) -> bool {
+        // tô sáng hoà màu kiểu nhân: GDI làm bằng phép ROP mà máy in PostScript thường bỏ qua,
+        // khi đó mảng màu sẽ che mất chữ
+        self.over.is_some()
+            || self.page.has_highlight()
+            || unsafe { self.page.b.FPDFPage_HasTransparency(self.page.page) != 0 }
+    }
+
+    pub(super) fn raw(&self) -> FPDF_PAGE {
+        self.page.page
     }
 
     pub fn render(&self, v: &View) -> Result<Band> {

@@ -66,6 +66,8 @@ pub struct PrintSettings {
     pub offset_mm: [f32; 2],
     pub content: Content,
     pub dpi: u32,
+    /// gửi chữ và nét vẽ cho máy in thay vì ảnh; trang không hợp thì vẫn in như ảnh ở `dpi`
+    pub vector: bool,
     /// tự chọn khổ giấy theo kích thước từng trang
     pub paper_auto: bool,
     pub arrange: Arrange,
@@ -95,6 +97,7 @@ impl Default for PrintSettings {
             offset_mm: [0.0, 0.0],
             content: Content::All,
             dpi: 300,
+            vector: false,
             paper_auto: false,
             arrange: Arrange::default(),
             back_reversed: false,
@@ -196,6 +199,7 @@ pub struct Job {
     pub dim: u8,
     pub watermark: Option<Watermark>,
     pub dpi: u32,
+    pub vector: bool,
     /// ghi ra file thay vì cổng máy in (dùng cho kiểm thử tự động)
     pub output: Option<std::path::PathBuf>,
 }

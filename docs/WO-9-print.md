@@ -1,6 +1,6 @@
 # WO-9: In ấn (Ctrl+P)
 
-Trạng thái: **đã duyệt 2026-12-23.** Xong 9-0 (spike) và phần code của 9a, 9b, 9c; cả ba còn chờ in thử ra giấy thật. Chưa làm: 9d, 9e.
+Trạng thái: **đã duyệt 2026-12-23.** Xong 9-0 (spike) và phần code của 9a, 9b, 9c, 9d; cả bốn còn chờ in thử ra giấy thật. Chưa làm: 9e.
 **Giao cho:** Claude Code (model mạnh) cho 9a, 9b, 9d. Sai tỉ lệ hoặc sai thứ tự mặt giấy chỉ lộ ra khi đã in.
 
 ## Bối cảnh
@@ -124,7 +124,7 @@ PDF cấm in (WO-7) thì lệnh In bị chặn kèm giải thích; chỉ cho in 
 **9e. Tiện ích.** Cấu hình theo tên, in lô, bảng tổng hợp chú thích, .prn.
 
 ## Được sửa
-`src/print/` (mới), `src/ui/printui.rs` (mới), `src/main.rs` (chỉ cờ `--print-worker`), `src/lib.rs`, `Cargo.toml` (chỉ hai feature nêu trên), `src/engine.rs` (chỉ thêm hàm render mới). Nối tối thiểu vào `commands.rs`, `ribbon.rs`, `menus.rs`, `icons.rs`, `settings.rs`, `ui/mod.rs`.
+`src/print/` (mới), `src/ui/printui.rs` (mới), `src/main.rs` (chỉ cờ `--print-worker`), `src/lib.rs`, `Cargo.toml` (chỉ hai feature nêu trên, và `Win32_System_LibraryLoader` cho 9d), `src/engine.rs` (chỉ thêm hàm render mới). Nối tối thiểu vào `commands.rs`, `ribbon.rs`, `menus.rs`, `icons.rs`, `settings.rs`, `ui/mod.rs`.
 
 ## Cấm đụng
 `third_party/`, `src/ai/`, `src/sign/`, `src/convert/`, logic Undo, hành vi `render_px` hiện có.
@@ -173,6 +173,14 @@ Từng lát đạt test của mình. 9a chỉ xong khi bản in ra giấy thật
 - Chữ chìm được trộn vào từng dải ảnh (GDI không vẽ chữ trong suốt được). 9d (vector) phải vẽ lớp này riêng.
 - Đầu / chân trang theo từng mặt giấy, riêng sách nhỏ theo từng nửa tờ. Tỉ lệ 100% được giữ nguyên nên chữ có thể đè nội dung.
 - Mở lại hộp thoại thì các mục làm bản in khác tài liệu (làm mờ, chữ chìm, đầu / chân trang, chỉ chú thích, vùng in) đều tắt; chữ đã nhập vẫn nhớ. Lưu theo tên để ở 9e.
+
+## Ghi chú khi làm 9d
+- Lựa chọn "In vector" mặc định tắt cho tới khi thử được trên máy in thật; có nhớ giữa các lần in.
+- Tự lui về đường ảnh theo từng trang khi: có chữ chìm, làm mờ, trang trong suốt (`FPDFPage_HasTransparency`), hoặc có chú thích tô sáng. Tô sáng in vector đúng trên máy in ảo, nhưng PDFium phải hoà màu bằng phép ROP mà máy in PostScript thường bỏ qua (chữ sẽ bị che). CHƯA KIỂM trên máy PostScript.
+- PDF chỉ cho in chất lượng thấp thì luôn in như ảnh.
+- Không lấy được `FPDF_RenderPage` thì in như ảnh, không báo lỗi.
+- Huỷ khi in vector chỉ có tác dụng giữa hai trang.
+- Test `print_vector_matches_render`: in vector ra máy in ảo rồi so từng điểm với ảnh PDFium vẽ (chữ, hình, tô sáng, trong suốt, mũi tên, hộp chữ tiếng Việt, scan, vùng in, xoay 90° và 180°; màu và thang xám).
 
 ## Tham khảo
 - Revu, in: https://support.bluebeam.com/user-manual/menus/file/print.html
