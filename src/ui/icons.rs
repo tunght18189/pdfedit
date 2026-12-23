@@ -13,6 +13,7 @@ pub enum Base {
     Docs,
     Folder,
     Floppy,
+    Printer,
     Clipboard,
     Trash,
     Scissors,
@@ -111,6 +112,7 @@ pub fn for_command(id: &str) -> Option<Icon> {
         "file.open" => (Folder, n),
         "file.save" => (Floppy, n),
         "file.save_as" => (Floppy, B::Pen),
+        "file.print" => (Printer, n),
         "file.save_all" => (Floppy, B::Plus),
         "file.close_tab" => (Tab, B::X),
         "file.exit" => (Exit, n),
@@ -423,6 +425,11 @@ impl Draw<'_> {
                 ]);
                 self.rect(0.3, 0.1, 0.68, 0.36);
                 self.rect(0.26, 0.56, 0.76, 0.9);
+            }
+            Printer => {
+                self.rect(0.28, 0.08, 0.72, 0.34);
+                self.rect(0.08, 0.34, 0.92, 0.72);
+                self.fill_rect(0.28, 0.58, 0.72, 0.92);
             }
             Clipboard => {
                 self.rect(0.18, 0.16, 0.82, 0.92);
@@ -921,6 +928,7 @@ mod tests {
             ("ocrui.rs", include_str!("ocrui.rs")),
             ("pageops.rs", include_str!("pageops.rs")),
             ("panes.rs", include_str!("panes.rs")),
+            ("printui.rs", include_str!("printui.rs")),
             ("ribbon.rs", include_str!("ribbon.rs")),
             ("sigtool.rs", include_str!("sigtool.rs")),
             ("tabbar.rs", include_str!("tabbar.rs")),

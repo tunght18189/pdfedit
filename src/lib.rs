@@ -7,6 +7,7 @@ pub mod geom;
 pub mod install;
 pub mod ocr;
 pub mod paths;
+pub mod print;
 pub mod protect;
 pub mod sign;
 pub mod signature;

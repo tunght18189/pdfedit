@@ -1,0 +1,575 @@
+//! Máy in Windows qua GDI: liệt kê, hỏi khả năng, hộp thoại của driver, và in.
+//! Chỉ được gọi trong tiến trình con (`worker`): mọi hàm ở đây có thể chặn lâu vì máy in mạng.
+
+use super::render::{RawPage, View, band_rows, visible_px};
+use super::{Area, Device, Duplex, Job, MM, Paper, PrinterInfo, Props, plan};
+use crate::engine::Doc;
+use anyhow::{Result, anyhow, bail};
+use std::ptr::{null, null_mut};
+use windows_sys::Win32::Foundation::HWND;
+use windows_sys::Win32::Graphics::Gdi::*;
+use windows_sys::Win32::Graphics::Printing::*;
+use windows_sys::Win32::Storage::Xps::*;
+
+const IDOK: i32 = 1;
+
+fn wide(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain(Some(0)).collect()
+}
+
+fn from_wide(s: &[u16]) -> String {
+    let n = s.iter().position(|&c| c == 0).unwrap_or(s.len());
+    String::from_utf16_lossy(&s[..n])
+}
+
+unsafe fn from_pwstr(p: *const u16) -> String {
+    if p.is_null() {
+        return String::new();
+    }
+    let mut n = 0;
+    unsafe {
+        while *p.add(n) != 0 {
+            n += 1;
+        }
+        String::from_utf16_lossy(std::slice::from_raw_parts(p, n))
+    }
+}
+
+fn os_err(what: &str) -> anyhow::Error {
+    anyhow!("{what}: {}", std::io::Error::last_os_error())
+}
+
+/// Vùng nhớ căn 8 byte cho struct Win32 có phần dữ liệu nối đuôi.
+struct Buf(Vec<u64>);
+impl Buf {
+    fn new(bytes: usize) -> Self {
+        Buf(vec![0; bytes.div_ceil(8).max(1)])
+    }
+    fn ptr<T>(&mut self) -> *mut T {
+        self.0.as_mut_ptr() as *mut T
+    }
+}
+
+/// (máy in mặc định, danh sách tên)
+pub fn list() -> Result<(Option<String>, Vec<String>)> {
+    unsafe {
+        let flags = PRINTER_ENUM_LOCAL | PRINTER_ENUM_CONNECTIONS;
+        let (mut need, mut n) = (0u32, 0u32);
+        // mức 4: đọc từ registry, không hỏi từng máy in mạng
+        EnumPrintersW(flags, null(), 4, null_mut(), 0, &mut need, &mut n);
+        let mut names = vec![];
+        if need > 0 {
+            let mut buf = Buf::new(need as usize);
+            if EnumPrintersW(flags, null(), 4, buf.ptr(), need, &mut need, &mut n) == 0 {
+                return Err(os_err("Không liệt kê được máy in"));
+            }
+            let p: *const PRINTER_INFO_4W = buf.ptr();
+            for i in 0..n as usize {
+                names.push(from_pwstr((*p.add(i)).pPrinterName));
+            }
+        }
+        names.sort_by_key(|s| s.to_lowercase());
+        let mut len = 0u32;
+        GetDefaultPrinterW(null_mut(), &mut len);
+        let mut d = vec![0u16; len as usize + 1];
+        let def = (len > 0 && GetDefaultPrinterW(d.as_mut_ptr(), &mut len) != 0)
+            .then(|| from_wide(&d))
+            .filter(|s| !s.is_empty());
+        Ok((def, names))
+    }
+}
+
+struct Printer {
+    h: PRINTER_HANDLE,
+    name: Vec<u16>,
+}
+
+impl Drop for Printer {
+    fn drop(&mut self) {
+        unsafe {
+            ClosePrinter(self.h);
+        }
+    }
+}
+
+impl Printer {
+    fn open(name: &str) -> Result<Self> {
+        let w = wide(name);
+        let mut h = PRINTER_HANDLE::default();
+        if unsafe { OpenPrinterW(w.as_ptr(), &mut h, null()) } == 0 {
+            return Err(os_err(&format!("Không mở được máy in \"{name}\"")));
+        }
+        Ok(Printer { h, name: w })
+    }
+
+    /// DEVMODE hợp lệ của driver, đã trộn các lựa chọn trong `d`.
+    fn devmode(&self, d: &Device) -> Result<DevMode> {
+        unsafe {
+            let need = DocumentPropertiesW(
+                null_mut(),
+                self.h,
+                self.name.as_ptr(),
+                null_mut(),
+                null(),
+                0,
+            );
+            if need <= 0 {
+                return Err(os_err("Driver máy in không trả về cấu hình"));
+            }
+            let mut dm = DevMode {
+                buf: Buf::new(need as usize),
+                len: need as usize,
+            };
+            let r = DocumentPropertiesW(
+                null_mut(),
+                self.h,
+                self.name.as_ptr(),
+                dm.ptr(),
+                null(),
+                DM_OUT_BUFFER,
+            );
+            if r != IDOK {
+                return Err(os_err("Driver máy in không trả về cấu hình"));
+            }
+            if let Some(saved) = &d.devmode {
+                dm.load(saved);
+            }
+            let m = &mut *dm.ptr();
+            if let Some(p) = d.paper {
+                m.Anonymous1.Anonymous1.dmPaperSize = p;
+                m.dmFields |= DM_PAPERSIZE;
+                m.dmFields &= !(DM_PAPERLENGTH | DM_PAPERWIDTH);
+            }
+            if let Some(b) = d.bin {
+                m.Anonymous1.Anonymous1.dmDefaultSource = b;
+                m.dmFields |= DM_DEFAULTSOURCE;
+            }
+            m.dmDuplex = match d.duplex {
+                Duplex::Off => DMDUP_SIMPLEX,
+                Duplex::LongEdge => DMDUP_VERTICAL,
+                Duplex::ShortEdge => DMDUP_HORIZONTAL,
+            };
+            m.dmColor = if d.gray {
+                DMCOLOR_MONOCHROME
+            } else {
+                DMCOLOR_COLOR
+            };
+            m.dmFields |= DM_DUPLEX | DM_COLOR;
+            // app tự tính tỉ lệ và số bản
+            m.Anonymous1.Anonymous1.dmScale = 100;
+            m.Anonymous1.Anonymous1.dmCopies = 1;
+            self.merge(&mut dm)?;
+            Ok(dm)
+        }
+    }
+
+    /// Cho driver đồng bộ phần riêng của nó với các trường công khai vừa đổi.
+    fn merge(&self, dm: &mut DevMode) -> Result<()> {
+        let r = unsafe {
+            DocumentPropertiesW(
+                null_mut(),
+                self.h,
+                self.name.as_ptr(),
+                dm.ptr(),
+                dm.ptr(),
+                DM_IN_BUFFER | DM_OUT_BUFFER,
+            )
+        };
+        if r != IDOK {
+            return Err(os_err("Driver máy in từ chối cấu hình"));
+        }
+        Ok(())
+    }
+
+    fn set_landscape(&self, dm: &mut DevMode, on: bool) -> Result<()> {
+        let v = if on {
+            DMORIENT_LANDSCAPE
+        } else {
+            DMORIENT_PORTRAIT
+        };
+        unsafe {
+            let m = &mut *dm.ptr();
+            m.Anonymous1.Anonymous1.dmOrientation = v as i16;
+            m.dmFields |= DM_ORIENTATION;
+        }
+        self.merge(dm)
+    }
+
+    fn cap(&self, what: u16, out: *mut u16, dm: *const DEVMODEW) -> i32 {
+        unsafe { DeviceCapabilitiesW(self.name.as_ptr(), null(), what, out, dm) }
+    }
+
+    /// Cặp (mã, tên) cho khổ giấy / khay giấy.
+    fn named(&self, ids: u16, names: u16, width: usize) -> Vec<(i16, String)> {
+        let n = self.cap(ids, null_mut(), null());
+        if n <= 0 || self.cap(names, null_mut(), null()) != n {
+            return vec![];
+        }
+        // dư chỗ phòng khi driver đổi số lượng giữa hai lần gọi
+        let cap = n as usize + 64;
+        let mut i = vec![0u16; cap];
+        let mut s = vec![0u16; cap * width];
+        let got = self
+            .cap(ids, i.as_mut_ptr(), null())
+            .min(self.cap(names, s.as_mut_ptr(), null()))
+            .clamp(0, n) as usize;
+        (0..got)
+            .map(|k| (i[k] as i16, from_wide(&s[k * width..(k + 1) * width])))
+            .filter(|(_, s)| !s.trim().is_empty())
+            .collect()
+    }
+
+    fn status(&self) -> (u32, bool) {
+        unsafe {
+            let mut need = 0;
+            GetPrinterW(self.h, 2, null_mut(), 0, &mut need);
+            if need == 0 {
+                return (0, false);
+            }
+            let mut b = Buf::new(need as usize);
+            if GetPrinterW(self.h, 2, b.ptr(), need, &mut need) == 0 {
+                return (0, false);
+            }
+            let p: *const PRINTER_INFO_2W = b.ptr();
+            (
+                (*p).Status,
+                (*p).Attributes & PRINTER_ATTRIBUTE_WORK_OFFLINE != 0,
+            )
+        }
+    }
+}
+
+struct DevMode {
+    buf: Buf,
+    len: usize,
+}
+
+impl DevMode {
+    fn ptr(&mut self) -> *mut DEVMODEW {
+        self.buf.ptr()
+    }
+
+    fn bytes(&mut self) -> Vec<u8> {
+        let n = self.len;
+        unsafe { std::slice::from_raw_parts(self.ptr() as *const u8, n) }.to_vec()
+    }
+
+    /// Dùng lại DEVMODE của phiên này nếu còn hợp với driver hiện tại.
+    fn load(&mut self, saved: &[u8]) {
+        if saved.len() != self.len {
+            return;
+        }
+        let mut b = Buf::new(saved.len());
+        unsafe {
+            std::ptr::copy_nonoverlapping(saved.as_ptr(), b.ptr::<u8>(), saved.len());
+            let (new, cur) = (&*b.ptr::<DEVMODEW>(), &*self.ptr());
+            if new.dmSize != cur.dmSize
+                || new.dmDriverExtra != cur.dmDriverExtra
+                || new.dmDriverVersion != cur.dmDriverVersion
+            {
+                return;
+            }
+        }
+        self.buf = b;
+    }
+}
+
+struct Dc(HDC);
+impl Drop for Dc {
+    fn drop(&mut self) {
+        unsafe {
+            DeleteDC(self.0);
+        }
+    }
+}
+
+impl Dc {
+    fn caps(&self, i: u32) -> f32 {
+        unsafe { GetDeviceCaps(self.0, i as i32) as f32 }
+    }
+
+    fn area(&self) -> Area {
+        let kx = 72.0 / self.caps(LOGPIXELSX).max(1.0);
+        let ky = 72.0 / self.caps(LOGPIXELSY).max(1.0);
+        let (w, h) = (
+            self.caps(PHYSICALWIDTH) * kx,
+            self.caps(PHYSICALHEIGHT) * ky,
+        );
+        let (left, top) = (
+            self.caps(PHYSICALOFFSETX) * kx,
+            self.caps(PHYSICALOFFSETY) * ky,
+        );
+        Area {
+            w,
+            h,
+            left,
+            top,
+            right: (w - left - self.caps(HORZRES) * kx).max(0.0),
+            bottom: (h - top - self.caps(VERTRES) * ky).max(0.0),
+        }
+    }
+}
+
+pub fn info(d: &Device) -> Result<PrinterInfo> {
+    let p = Printer::open(&d.printer)?;
+    let mut dm = p.devmode(d)?;
+    let mut area = |landscape: bool| -> Result<Area> {
+        p.set_landscape(&mut dm, landscape)?;
+        let h = unsafe { CreateICW(null(), p.name.as_ptr(), null(), dm.ptr()) };
+        if h.is_null() {
+            return Err(os_err("Không đọc được số đo giấy của máy in"));
+        }
+        let a = Dc(h).area();
+        if a.w < 10.0 * MM || a.h < 10.0 * MM {
+            bail!("Máy in báo khổ giấy không hợp lệ");
+        }
+        Ok(a)
+    };
+    let metrics = Paper {
+        portrait: area(false)?,
+        landscape: area(true)?,
+    };
+    let (status, offline) = p.status();
+    let paper = unsafe { (*dm.ptr()).Anonymous1.Anonymous1.dmPaperSize };
+    let mut papers = p.named(DC_PAPERS, DC_PAPERNAMES, 64);
+    // Có driver nhận mã khổ chuẩn (vd. 9 = A4) nhưng liệt kê khổ đó dưới mã riêng (Bluebeam: 138).
+    // Khổ đang có hiệu lực phải luôn nằm trong danh sách, nếu không giao diện sẽ bỏ lựa chọn này.
+    if !papers.iter().any(|x| x.0 == paper) {
+        let mm = |v: f32| (v / MM).round();
+        let a = &metrics.portrait;
+        papers.insert(0, (paper, format!("{} × {} mm", mm(a.w), mm(a.h))));
+    }
+    Ok(PrinterInfo {
+        papers,
+        bins: p.named(DC_BINS, DC_BINNAMES, 24),
+        can_duplex: p.cap(DC_DUPLEX, null_mut(), null()) == 1,
+        can_color: p.cap(DC_COLORDEVICE, null_mut(), null()) == 1,
+        paper,
+        metrics,
+        status,
+        offline,
+    })
+}
+
+/// Mở hộp thoại Thuộc tính của driver. None = người dùng bấm Huỷ.
+pub fn properties(d: &Device, landscape: bool, copies: u32, owner: isize) -> Result<Option<Props>> {
+    let p = Printer::open(&d.printer)?;
+    let mut dm = p.devmode(d)?;
+    p.set_landscape(&mut dm, landscape)?;
+    unsafe {
+        (*dm.ptr()).Anonymous1.Anonymous1.dmCopies = copies.clamp(1, 999) as i16;
+        let r = DocumentPropertiesW(
+            owner as HWND,
+            p.h,
+            p.name.as_ptr(),
+            dm.ptr(),
+            dm.ptr(),
+            DM_IN_BUFFER | DM_IN_PROMPT | DM_OUT_BUFFER,
+        );
+        if r < 0 {
+            return Err(os_err("Không mở được Thuộc tính máy in"));
+        }
+        if r != IDOK {
+            return Ok(None);
+        }
+        let m = &*dm.ptr();
+        let a = m.Anonymous1.Anonymous1;
+        let props = Props {
+            devmode: vec![],
+            paper: a.dmPaperSize,
+            bin: a.dmDefaultSource,
+            landscape: a.dmOrientation == DMORIENT_LANDSCAPE as i16,
+            copies: a.dmCopies.max(1) as u32,
+            duplex: match m.dmDuplex {
+                DMDUP_VERTICAL => Duplex::LongEdge,
+                DMDUP_HORIZONTAL => Duplex::ShortEdge,
+                _ => Duplex::Off,
+            },
+            gray: m.dmColor == DMCOLOR_MONOCHROME,
+        };
+        Ok(Some(Props {
+            devmode: dm.bytes(),
+            ..props
+        }))
+    }
+}
+
+/// In một lệnh. `progress(đã xong, tổng)` gọi sau mỗi mặt giấy, trả về false để huỷ.
+/// Trả về Ok(false) nếu bị huỷ.
+pub fn print(doc: &Doc, job: &Job, mut progress: impl FnMut(usize, usize) -> bool) -> Result<bool> {
+    let p = Printer::open(&job.device.printer)?;
+    let mut dm = p.devmode(&job.device)?;
+    let duplex = job.device.duplex != Duplex::Off;
+    let copies = job.copies.clamp(1, 999);
+    // Số bản: hoặc driver làm, hoặc app tự lặp; không bao giờ cả hai.
+    let driver_copies = copies > 1
+        && p.cap(DC_COPIES, null_mut(), null()) >= copies as i32
+        && (!job.collate || p.cap(DC_COLLATE, null_mut(), null()) == 1);
+    if driver_copies {
+        unsafe {
+            let m = &mut *dm.ptr();
+            m.Anonymous1.Anonymous1.dmCopies = copies as i16;
+            m.dmCollate = if job.collate {
+                DMCOLLATE_TRUE
+            } else {
+                DMCOLLATE_FALSE
+            };
+            m.dmFields |= DM_COPIES | DM_COLLATE;
+        }
+    }
+    let app_copies = if driver_copies { 1 } else { copies };
+    let sheets = plan::repeat(job.sheets.clone(), app_copies, job.collate, duplex);
+    let Some(first) = sheets.first() else {
+        bail!("Không có trang nào để in");
+    };
+    let mut landscape = first.landscape;
+    p.set_landscape(&mut dm, landscape)?;
+    let h = unsafe { CreateDCW(null(), p.name.as_ptr(), null(), dm.ptr()) };
+    if h.is_null() {
+        return Err(os_err("Không kết nối được máy in"));
+    }
+    let dc = Dc(h);
+    let title = wide(&job.title);
+    let out = job.output.as_ref().map(|o| wide(&o.to_string_lossy()));
+    let di = DOCINFOW {
+        cbSize: size_of::<DOCINFOW>() as i32,
+        lpszDocName: title.as_ptr(),
+        lpszOutput: out.as_ref().map_or(null(), |o| o.as_ptr()),
+        lpszDatatype: null(),
+        fwType: 0,
+    };
+    if unsafe { StartDocW(dc.0, &di) } <= 0 {
+        let e = std::io::Error::last_os_error();
+        // ERROR_CANCELLED: người dùng bấm Huỷ ở hộp thoại chọn file của máy in ảo
+        if e.raw_os_error() == Some(1223) {
+            return Ok(false);
+        }
+        bail!("Không bắt đầu được lệnh in: {e}");
+    }
+    let mut run = || -> Result<bool> {
+        let total = sheets.len();
+        for (i, s) in sheets.iter().enumerate() {
+            if !progress(i, total) {
+                return Ok(false);
+            }
+            if s.landscape != landscape {
+                landscape = s.landscape;
+                p.set_landscape(&mut dm, landscape)?;
+                if unsafe { ResetDCW(dc.0, dm.ptr()) }.is_null() {
+                    return Err(os_err("Không đổi được hướng giấy"));
+                }
+            }
+            if unsafe { StartPage(dc.0) } <= 0 {
+                return Err(os_err("Máy in không nhận trang"));
+            }
+            let area = dc.area();
+            for item in &s.items {
+                if !draw(doc, &dc, job, item, &area, &mut || progress(i, total))? {
+                    return Ok(false);
+                }
+            }
+            if unsafe { EndPage(dc.0) } <= 0 {
+                return Err(os_err("Máy in không nhận trang"));
+            }
+        }
+        Ok(progress(total, total))
+    };
+    let r = run();
+    unsafe {
+        match r {
+            Ok(true) => {
+                if EndDoc(dc.0) <= 0 {
+                    return Err(os_err("Không kết thúc được lệnh in"));
+                }
+            }
+            _ => {
+                AbortDoc(dc.0);
+            }
+        }
+    }
+    r
+}
+
+/// Vẽ một trang lên DC theo từng dải. Trả về Ok(false) nếu bị huỷ giữa chừng.
+fn draw(
+    doc: &Doc,
+    dc: &Dc,
+    job: &Job,
+    item: &super::Placed,
+    area: &Area,
+    go_on: &mut impl FnMut() -> bool,
+) -> Result<bool> {
+    let page = RawPage::open(doc, item.page)?;
+    if job.content == super::Content::DocOnly {
+        page.strip_markups();
+    }
+    let (dx, dy) = (dc.caps(LOGPIXELSX), dc.caps(LOGPIXELSY));
+    // không render cao hơn độ phân giải của máy in
+    let dpi = (job.dpi as f32).min(dx.max(dy)).max(36.0);
+    let Some((full, [x0, y0, x1, y1])) = visible_px(item, area, dpi) else {
+        return Ok(true);
+    };
+    // pixel render -> pixel máy in (gốc DC là góc vùng in được, không phải mép giấy)
+    let (sx, sy) = (
+        item.w / 72.0 * dx / full.0 as f32,
+        item.h / 72.0 * dy / full.1 as f32,
+    );
+    let ox = item.x / 72.0 * dx - dc.caps(PHYSICALOFFSETX);
+    let oy = item.y / 72.0 * dy - dc.caps(PHYSICALOFFSETY);
+    let tx = |x: i32| (ox + x as f32 * sx).round() as i32;
+    let ty = |y: i32| (oy + y as f32 * sy).round() as i32;
+    let step = band_rows(x1 - x0);
+    let mut y = y0;
+    while y < y1 {
+        if !go_on() {
+            return Ok(false);
+        }
+        let h = step.min(y1 - y);
+        let band = page.render(&View {
+            full,
+            x: x0,
+            y,
+            w: x1 - x0,
+            h,
+            rotated: item.rotated,
+            gray: job.device.gray,
+        })?;
+        if !band.is_white() {
+            let bi = BITMAPINFO {
+                bmiHeader: BITMAPINFOHEADER {
+                    biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                    biWidth: band.w,
+                    biHeight: -band.h, // âm: hàng đầu ở trên
+                    biPlanes: 1,
+                    biBitCount: 24,
+                    biCompression: BI_RGB,
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            let r = unsafe {
+                SetStretchBltMode(dc.0, COLORONCOLOR);
+                StretchDIBits(
+                    dc.0,
+                    tx(x0),
+                    ty(y),
+                    tx(x1) - tx(x0),
+                    ty(y + h) - ty(y),
+                    0,
+                    0,
+                    band.w,
+                    band.h,
+                    band.data.as_ptr() as *const _,
+                    &bi,
+                    DIB_RGB_COLORS,
+                    SRCCOPY,
+                )
+            };
+            if r == 0 || r == -1 {
+                return Err(os_err("Máy in không nhận ảnh trang"));
+            }
+        }
+        y += h;
+    }
+    Ok(true)
+}
