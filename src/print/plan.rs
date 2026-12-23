@@ -4,6 +4,7 @@
 use super::MM;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use std::sync::Arc;
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum Orient {
@@ -457,9 +458,25 @@ fn fits(w: f32, h: f32, a: &Area) -> bool {
     w <= a.w + E && h <= a.h + E
 }
 
+/// Bảng tổng hợp chú thích.
+#[derive(Clone, Debug, Default)]
+pub struct Summary {
+    pub title: String,
+    pub notes: Arc<Vec<Note>>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Note {
+    /// trang, loại, người viết, ngày
+    pub head: String,
+    pub text: String,
+}
+
 #[derive(Clone, Debug)]
 pub struct Layout {
     pub stamp: Stamp,
+    /// in thêm bảng tổng hợp chú thích sau tài liệu
+    pub summary: Option<Summary>,
     /// tổng số trang của tài liệu, cho {tổng}
     pub total: usize,
     /// chỉ in vùng này của mỗi trang: [trái, trên, phải, dưới], point, theo kích thước hiển thị
@@ -553,10 +570,123 @@ pub fn plan(pages: &[Src], papers: &Papers, l: &Layout) -> Vec<Sheet> {
             stamp(s, &a, l, i + 1, n);
         }
     }
+    if let Some(m) = &l.summary
+        && !m.notes.is_empty()
+    {
+        // bảng bắt đầu ở một tờ mới
+        if duplex {
+            pad_even(&mut sheets);
+        }
+        let landscape = sheets.first().is_some_and(|s| s.landscape);
+        sheets.extend(summary(m, papers.main.area(landscape), landscape));
+    }
     if l.reverse {
         reverse(&mut sheets, duplex);
     }
     sheets
+}
+
+/// Bề rộng gần đúng của chữ Arial, tính dư một chút cho chữ có dấu và ký tự lạ.
+fn text_width(s: &str, size: f32) -> f32 {
+    // độ rộng chuẩn của Arial / Helvetica cho mã 32..=126, phần nghìn cỡ chữ
+    const W: [u16; 95] = [
+        278, 278, 355, 556, 556, 889, 667, 191, 333, 333, 389, 584, 278, 333, 278, 278, 556, 556,
+        556, 556, 556, 556, 556, 556, 556, 556, 278, 278, 584, 584, 584, 556, 1015, 667, 667, 722,
+        722, 667, 611, 778, 722, 278, 500, 667, 556, 833, 722, 778, 667, 778, 722, 667, 611, 722,
+        667, 944, 667, 667, 611, 278, 278, 278, 469, 556, 333, 556, 556, 500, 556, 556, 278, 556,
+        556, 222, 222, 500, 222, 833, 556, 556, 556, 556, 333, 500, 278, 556, 500, 722, 500, 500,
+        500, 334, 260, 334, 584,
+    ];
+    let one = |c: char| match c {
+        ' '..='~' => W[c as usize - 32] as u32,
+        c if c.is_lowercase() => 610,
+        c if c.is_uppercase() => 860,
+        _ => 1000,
+    };
+    s.chars().map(one).sum::<u32>() as f32 / 1000.0 * size
+}
+
+/// Ngắt dòng theo từ; từ dài hơn cả dòng thì ngắt giữa từ.
+fn wrap(s: &str, size: f32, width: f32) -> Vec<String> {
+    let mut out = vec![];
+    for para in s.replace("\r\n", "\n").split(['\n', '\r']) {
+        let mut line = String::new();
+        for word in para.split_whitespace() {
+            let joined = if line.is_empty() {
+                word.to_string()
+            } else {
+                format!("{line} {word}")
+            };
+            if text_width(&joined, size) <= width {
+                line = joined;
+                continue;
+            }
+            if !line.is_empty() {
+                out.push(std::mem::take(&mut line));
+            }
+            for c in word.chars() {
+                line.push(c);
+                if line.chars().count() > 1 && text_width(&line, size) > width {
+                    line.pop();
+                    out.push(std::mem::replace(&mut line, c.to_string()));
+                }
+            }
+        }
+        if !line.is_empty() {
+            out.push(line);
+        }
+    }
+    out
+}
+
+fn summary(m: &Summary, a: &Area, landscape: bool) -> Vec<Sheet> {
+    const HEAD: f32 = 8.0;
+    const BODY: f32 = 10.0;
+    let edge = 15.0 * MM;
+    let (x0, x1) = (a.left.max(edge), a.w - a.right.max(edge));
+    let (top, bottom) = (a.top.max(edge), a.h - a.bottom.max(edge));
+    let blank = || Sheet {
+        landscape,
+        ..Default::default()
+    };
+    let mut out = vec![blank()];
+    let mut y = top;
+    // đặt một dòng; `keep` = chỗ phải còn lại phía dưới để không tách khỏi dòng sau
+    let mut put = |text: String, x: f32, size: f32, keep: f32| {
+        if y + size * LINE + keep > bottom && y > top {
+            out.push(blank());
+            y = top;
+        }
+        if let Some(s) = out.last_mut() {
+            s.marks.push(Mark::Text(Text {
+                at: [x, y],
+                text,
+                size,
+                align: Align::Left,
+                turn: 0,
+            }));
+        }
+        y += size * LINE;
+    };
+    let indent = 10.0;
+    for t in wrap(&m.title, 13.0, x1 - x0) {
+        put(t, x0, 13.0, 30.0);
+    }
+    for n in m.notes.iter() {
+        put(String::new(), x0, 5.0, HEAD + BODY * 2.0);
+        for t in wrap(&n.head, HEAD, x1 - x0) {
+            put(t, x0, HEAD, BODY * LINE);
+        }
+        for t in wrap(&n.text, BODY, x1 - x0 - indent) {
+            put(t, x0 + indent, BODY, 0.0);
+        }
+    }
+    // dòng trống chỉ để giãn cách
+    for s in &mut out {
+        s.marks
+            .retain(|m| !matches!(m, Mark::Text(t) if t.text.is_empty()));
+    }
+    out
 }
 
 /// Đổi khung của vùng in `c` thành khung cả trang w × h, chỉ để lộ vùng đó.

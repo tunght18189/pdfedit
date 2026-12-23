@@ -1,6 +1,6 @@
 # WO-9: In ấn (Ctrl+P)
 
-Trạng thái: **đã duyệt 2026-12-23.** Xong 9-0 (spike) và phần code của 9a, 9b, 9c, 9d; cả bốn còn chờ in thử ra giấy thật. Chưa làm: 9e.
+Trạng thái: **đã duyệt 2026-12-23.** Xong 9-0 (spike) và phần code của cả 9a, 9b, 9c, 9d, 9e; còn chờ in thử ra giấy thật.
 **Giao cho:** Claude Code (model mạnh) cho 9a, 9b, 9d. Sai tỉ lệ hoặc sai thứ tự mặt giấy chỉ lộ ra khi đã in.
 
 ## Bối cảnh
@@ -181,6 +181,13 @@ Từng lát đạt test của mình. 9a chỉ xong khi bản in ra giấy thật
 - Không lấy được `FPDF_RenderPage` thì in như ảnh, không báo lỗi.
 - Huỷ khi in vector chỉ có tác dụng giữa hai trang.
 - Test `print_vector_matches_render`: in vector ra máy in ảo rồi so từng điểm với ảnh PDFium vẽ (chữ, hình, tô sáng, trong suốt, mũi tên, hộp chữ tiếng Việt, scan, vùng in, xoay 90° và 180°; màu và thang xám).
+
+## Ghi chú khi làm 9e
+- Cấu hình theo tên ở `Settings.print_presets`. Lưu cả bố cục, chữ chìm, đầu / chân trang (kể cả trạng thái bật); không gồm số bản, khoảng trang, vùng in và DEVMODE của driver. Máy in không còn thì giữ máy đang chọn.
+- In nhiều tài liệu nằm ngay trong hộp thoại In ("In kèm tài liệu khác"), không có hộp thoại riêng: dùng chung mọi thiết lập và xem trước. Mỗi tài liệu là một lệnh in, chạy lần lượt; file được mở lại đúng lúc in. File không mở được thì bỏ qua và báo cuối lượt; máy in lỗi hoặc người dùng dừng thì bỏ các tài liệu còn lại. Đóng app giữa chừng thì lệnh đang in vẫn chạy nốt, các tài liệu sau không in.
+- File có mật khẩu: phải mở trong app rồi "Thêm tab đang mở".
+- Bảng tổng hợp chú thích là các mặt giấy chỉ có `Mark::Text`, ngắt dòng theo bảng độ rộng Arial gần đúng (`text_width`) vì `plan` không đo được phông thật.
+- In ra file chỉ cho một tài liệu. Hai mặt thủ công thì mặt sau ghi ra `<tên>-mat-sau.prn`.
 
 ## Tham khảo
 - Revu, in: https://support.bluebeam.com/user-manual/menus/file/print.html

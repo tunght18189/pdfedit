@@ -6,6 +6,7 @@ const A4: (f32, f32) = (595.28, 841.89);
 fn layout(scaling: Scaling) -> Layout {
     Layout {
         stamp: Stamp::default(),
+        summary: None,
         total: 9,
         region: None,
         arrange: Arrange::default(),
@@ -1198,4 +1199,67 @@ fn print_vector_matches_render() {
         }
         assert!(bad.is_empty(), "xám={gray}: mặt {bad:?} khác bản gốc");
     }
+}
+
+#[test]
+fn comment_summary_pages() {
+    let papers = Papers::default();
+    let mut l = layout(Scaling::Actual);
+    let long = "Kiểm tra lại số lượng và đơn giá của mặt hàng này. ".repeat(12);
+    let notes: Vec<Note> = (0..40)
+        .map(|i| Note {
+            head: format!("Trang {} · Ghi chú · Người soát", i + 1),
+            text: format!("[{i}]\n{long}{}", "x".repeat(300)),
+        })
+        .collect();
+    l.summary = Some(Summary {
+        title: "Tổng hợp chú thích: hoá đơn.pdf".into(),
+        notes: notes.into(),
+    });
+    let s = plan(&a4s(1), &papers, &l);
+    assert!(s.len() > 5);
+    assert!(
+        s[1..]
+            .iter()
+            .all(|s| s.items.is_empty() && !s.marks.is_empty())
+    );
+    let a = papers.main.portrait;
+    let mut seen = vec![];
+    for s in &s[1..] {
+        let mut last = 0.0;
+        for t in texts(s) {
+            assert!(
+                t.at[1] >= last && t.at[1] + t.size <= a.h - a.bottom,
+                "{t:?}"
+            );
+            assert!(t.at[0] >= a.left && t.text.chars().count() < 130);
+            last = t.at[1] + t.size;
+            seen.push(t.text.clone());
+        }
+        // tiêu đề của một chú thích không đứng một mình ở cuối trang
+        assert!(!texts(s).last().unwrap().text.contains(" · Ghi chú · "));
+    }
+    for i in 0..40 {
+        assert!(seen.contains(&format!("[{i}]")), "mất chú thích {i}");
+    }
+    // hai mặt: bảng bắt đầu ở tờ mới; không có chú thích thì không thêm trang
+    l.duplex = true;
+    let s = plan(&a4s(1), &papers, &l);
+    assert!(s[1].marks.is_empty() && !s[2].marks.is_empty());
+    l.summary = Some(Summary::default());
+    assert_eq!(plan(&a4s(1), &papers, &l).len(), 1);
+}
+
+#[test]
+fn page_sizes_match_geometry() {
+    use crate::engine::{Editor, init_pdfium};
+    let Ok(pdfium) = init_pdfium() else {
+        eprintln!("bỏ qua: không nạp được PDFium");
+        return;
+    };
+    let mut ed = Editor::new_empty(pdfium).unwrap();
+    ed.insert_blank(0).unwrap();
+    ed.rotate_pages(&[0], true).unwrap();
+    let g = ed.geom(0).unwrap();
+    assert_eq!(page_sizes(&ed), [(g.disp_w, g.disp_h)]);
 }

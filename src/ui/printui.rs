@@ -9,12 +9,17 @@ use super::i18n::tr;
 use super::pageops::parse_range;
 use super::view;
 use eframe::egui::{self, Color32, Pos2, Rect, TextureHandle, Vec2, pos2, vec2};
-use pdfedit::print::plan::{self, Align, Arrange, Layout, Mark, Mode, Order, Papers, Shape, Sheet};
+use pdfedit::engine::Editor;
+use pdfedit::print::plan::{
+    self, Align, Arrange, Layout, Mark, Mode, Note, Order, Papers, Shape, Sheet, Src, Summary,
+};
 use pdfedit::print::worker::{self, Event, Request, Running};
 use pdfedit::print::{
     self, Content, Device, Duplex, Job, LOW_QUALITY_DPI, Look, Orient, Permission, PrintSettings,
     PrinterInfo, Scaling, Subset,
 };
+use std::collections::VecDeque;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 
@@ -29,6 +34,10 @@ enum Scope {
 
 /// Điều kiện để dùng lại ảnh xem trước: (tài liệu, trang, phiên bản trang, rộng, cao, cách vẽ).
 type TexKey = (u64, usize, u64, u32, u32, Look);
+
+type NotesKey = (u64, u64, Vec<usize>);
+/// Lệnh in, bytes PDF, và mặt sau nếu in hai mặt thủ công.
+type Prepared = (Job, Arc<Vec<u8>>, Option<Back>);
 
 enum Asking {
     List,
@@ -51,6 +60,34 @@ struct Active {
     back: Option<Back>,
     /// lệnh này chính là lượt in mặt sau
     is_back: bool,
+    to_file: Option<PathBuf>,
+}
+
+/// Tài liệu in thêm trong cùng một lượt.
+struct Extra {
+    src: Source,
+    name: String,
+    pages: usize,
+    /// các khổ trang khác nhau, để tự chọn khổ giấy
+    sizes: Vec<(f32, f32)>,
+    /// khoảng trang; rỗng = tất cả
+    range: String,
+}
+
+#[derive(Clone, PartialEq)]
+enum Source {
+    /// tài liệu đang mở
+    Doc(u64),
+    File(PathBuf),
+}
+
+/// Các tài liệu còn chờ in, với thiết lập chụp lại lúc bấm In.
+struct Batch {
+    cfg: Box<PrintUi>,
+    queue: VecDeque<Extra>,
+    total: usize,
+    done: usize,
+    failed: Vec<String>,
 }
 
 /// Mặt sau đang chờ người dùng lật giấy.
@@ -90,6 +127,20 @@ pub struct PrintUi {
     tex: Vec<(TexKey, TextureHandle)>,
     job: Option<Active>,
     back: Option<Back>,
+    /// tài liệu in kèm, và những thứ đang chờ đọc để thêm vào
+    more: Vec<Extra>,
+    adding: VecDeque<Source>,
+    add_errors: Vec<String>,
+    batch: Option<Batch>,
+    /// kết quả lượt in nhiều file khi có lỗi
+    report: Option<String>,
+    /// ghi lệnh in ra file thay vì gửi tới máy in
+    to_file: bool,
+    presets: Vec<(String, PrintSettings)>,
+    presets_changed: bool,
+    preset_name: String,
+    /// bảng tổng hợp đã đọc: (tài liệu, phiên bản, các trang) -> nội dung
+    notes: Option<(NotesKey, Arc<Vec<Note>>)>,
 }
 
 impl PrintUi {
@@ -245,6 +296,126 @@ impl PrintUi {
         }
     }
 
+    /// Các trang sẽ in kèm kích thước, đã lọc chẵn / lẻ và dọc / ngang; trang không đọc được trả riêng.
+    fn sized(&self, ed: &Editor, pages: &[usize]) -> (Vec<Src>, Option<usize>) {
+        let mut bad = None;
+        let v = plan::subset(pages, self.subset)
+            .into_iter()
+            .filter_map(|i| match ed.geom(i) {
+                Ok(g) => Some((i, g.disp_w, g.disp_h)),
+                Err(_) => {
+                    bad = Some(i);
+                    None
+                }
+            })
+            .filter(|&(_, w, h)| self.shape.keeps(w, h))
+            .collect();
+        (v, bad)
+    }
+
+    /// Các khổ giấy cần dùng khi tự chọn khổ theo trang.
+    fn wanted(&self, sizes: impl Iterator<Item = (f32, f32)>) -> Vec<i16> {
+        let mut want = vec![];
+        let Some(i) = &self.info else { return want };
+        if !self.set.paper_auto || self.set.arrange.mode != Mode::Normal {
+            return want;
+        }
+        for (w, h) in sizes {
+            let (w, h) = match self.region.map(|r| plan::crop(&r, w, h)) {
+                Some(Some(c)) => (c[2] - c[0], c[3] - c[1]),
+                _ => (w, h),
+            };
+            if let Some(id) = plan::match_size(i.sizes.iter().copied(), &i.metrics, w, h)
+                && !want.contains(&id)
+            {
+                want.push(id);
+            }
+        }
+        want
+    }
+
+    fn papers(&self, want: &[i16]) -> Papers {
+        self.info.as_ref().map_or_else(Papers::default, |i| Papers {
+            main: i.metrics,
+            auto: i
+                .extra
+                .iter()
+                .copied()
+                .filter(|x| want.contains(&x.0))
+                .collect(),
+        })
+    }
+
+    /// Bản chụp thiết lập để in tiếp các file khác sau khi hộp thoại đã đóng.
+    fn snapshot(&self) -> PrintUi {
+        PrintUi {
+            set: self.set.clone(),
+            info: self.info.clone(),
+            devmode: self.devmode.clone(),
+            subset: self.subset,
+            shape: self.shape,
+            region: self.region,
+            reverse: self.reverse,
+            copies: self.copies,
+            ..Default::default()
+        }
+    }
+
+    /// Lệnh in cho một tài liệu; mặt sau trả riêng nếu in hai mặt thủ công.
+    fn make_job(
+        &self,
+        ed: &Editor,
+        title: &str,
+        sheets: Vec<Sheet>,
+        papers: Papers,
+    ) -> Result<Prepared, String> {
+        let device = self
+            .device()
+            .ok_or_else(|| tr("Chưa chọn máy in", "No printer selected").to_string())?;
+        let low = print::permission(ed) == Permission::LowQuality;
+        let look = self.set.look();
+        let mut job = Job {
+            title: title.into(),
+            device,
+            sheets,
+            copies: self.copies,
+            collate: self.set.collate,
+            content: look.content,
+            dim: look.dim,
+            watermark: Some(self.set.watermark.clone()).filter(|w| w.shown()),
+            dpi: if low {
+                self.set.dpi.min(LOW_QUALITY_DPI)
+            } else {
+                self.set.dpi
+            },
+            vector: self.set.vector && !low,
+            output: None,
+        };
+        let pdf = Arc::new(print::document_bytes(ed).map_err(|e| format!("{e:#}"))?);
+        let mut back = None;
+        if self.duplex() == Duplex::Manual {
+            let sheets = std::mem::take(&mut job.sheets);
+            let (front, rear) = plan::split_manual(sheets, job.copies, job.collate);
+            job.copies = 1; // đã nhân bản khi tách
+            job.sheets = front;
+            // một trang duy nhất: không có gì để in ở mặt sau
+            if rear
+                .iter()
+                .any(|s| !s.items.is_empty() || !s.marks.is_empty())
+            {
+                back = Some(Back {
+                    job: Job {
+                        sheets: rear,
+                        ..job.clone()
+                    },
+                    papers,
+                    pdf: pdf.clone(),
+                });
+            }
+        }
+        Ok((job, pdf, back))
+    }
+
     fn launch(
         &mut self,
         ctx: &egui::Context,
@@ -254,6 +425,7 @@ impl PrintUi {
         is_back: bool,
     ) -> Result<(), String> {
         let title = job.title.clone();
+        let to_file = job.output.clone();
         let wake = ctx.clone();
         let run = worker::start(job, pdf, move || wake.request_repaint())
             .map_err(|e| format!("{e:#}"))?;
@@ -265,12 +437,13 @@ impl PrintUi {
             cancelled: false,
             back,
             is_back,
+            to_file,
         });
         Ok(())
     }
 
     /// `title`, `total`: tên file và số trang cho đầu / chân trang.
-    fn layout(&self, title: &str, total: usize) -> Layout {
+    fn layout(&self, title: &str, total: usize, notes: Option<Arc<Vec<Note>>>) -> Layout {
         let mut stamp = self.set.stamp.clone();
         let now = chrono::Local::now();
         let (date, time) = (
@@ -289,6 +462,10 @@ impl PrintUi {
         }
         Layout {
             stamp,
+            summary: notes.map(|notes| Summary {
+                title: format!("{}: {title}", tr("Tổng hợp chú thích", "Comment summary")),
+                notes,
+            }),
             total,
             region: self.region,
             arrange: self.set.arrange,
@@ -483,8 +660,14 @@ impl App {
             if p.set.content == Content::MarkupsOnly {
                 p.set.content = Content::All;
             }
+            p.set.summary = false;
             p.region = None;
             p.shape = Shape::All;
+            p.more.clear();
+            p.adding.clear();
+            p.add_errors.clear();
+            p.to_file = false;
+            p.presets = self.settings.print_presets.clone();
             p.scope = Scope::All;
             p.range.clear();
             p.subset = Subset::All;
@@ -543,6 +726,8 @@ impl App {
     pub(super) fn print_window(&mut self, ctx: &egui::Context) {
         self.drive_print();
         self.back_window(ctx);
+        self.next_in_batch(ctx);
+        self.report_window(ctx);
         if !self.print.open {
             return;
         }
@@ -550,6 +735,7 @@ impl App {
             self.picking_hint(ctx);
             return;
         }
+        self.read_one_extra(ctx);
         let doc_id = self.print.doc_id;
         let view = self
             .panes
@@ -570,7 +756,14 @@ impl App {
         let can_pick = view.is_some();
         let (cur_page, selected, seen) = view.unwrap_or((0, vec![0], None));
         let low = print::permission(&doc.ed) == Permission::LowQuality;
-        let title = doc.title();
+        let title = clean_title(doc);
+        let other_tabs: Vec<u64> = self
+            .panes
+            .iter()
+            .flat_map(|p| &p.tabs)
+            .map(|t| t.doc)
+            .filter(|&d| d != doc_id)
+            .collect();
         let p = &mut self.print;
 
         let pages = match p.scope {
@@ -579,50 +772,28 @@ impl App {
             Scope::Selected => selected.iter().copied().filter(|&i| i < n).collect(),
             Scope::Range => parse_range(&p.range, n),
         };
-        let pages = plan::subset(&pages, p.subset);
-        let mut bad_page = None;
-        let sized: Vec<(usize, f32, f32)> = pages
-            .iter()
-            .filter_map(|&i| match doc.ed.geom(i) {
-                Ok(g) => Some((i, g.disp_w, g.disp_h)),
-                Err(_) => {
-                    bad_page = Some(i);
-                    None
-                }
-            })
-            .collect();
-        let sized: Vec<_> = sized
-            .into_iter()
-            .filter(|&(_, w, h)| p.shape.keeps(w, h))
-            .collect();
-        let mut want = vec![];
-        if p.set.paper_auto
-            && p.set.arrange.mode == Mode::Normal
-            && let Some(i) = &p.info
-        {
-            for &(_, w, h) in &sized {
-                let (w, h) = match p.region.map(|r| plan::crop(&r, w, h)) {
-                    Some(Some(c)) => (c[2] - c[0], c[3] - c[1]),
-                    _ => (w, h),
-                };
-                if let Some(id) = plan::match_size(i.sizes.iter().copied(), &i.metrics, w, h)
-                    && !want.contains(&id)
-                {
-                    want.push(id);
+        let (sized, bad_page) = p.sized(&doc.ed, &pages);
+        let sizes = sized.iter().map(|&(_, w, h)| (w, h));
+        let want = p.wanted(sizes.chain(p.more.iter().flat_map(|m| m.sizes.iter().copied())));
+        p.poll(ctx, want.clone());
+        let papers = p.papers(&want);
+        let notes = p.set.summary.then(|| {
+            let key = (
+                doc_id,
+                doc.ed.version(),
+                sized.iter().map(|x| x.0).collect::<Vec<_>>(),
+            );
+            match &p.notes {
+                Some((k, n)) if *k == key => n.clone(),
+                _ => {
+                    let n = Arc::new(read_notes(&doc.ed, &sized));
+                    p.notes = Some((key, n.clone()));
+                    n
                 }
             }
-        }
-        p.poll(ctx, want.clone());
-        let papers = p.info.as_ref().map_or_else(Papers::default, |i| Papers {
-            main: i.metrics,
-            auto: i
-                .extra
-                .iter()
-                .copied()
-                .filter(|x| want.contains(&x.0))
-                .collect(),
         });
-        let sheets = plan::plan(&sized, &papers, &p.layout(&title, n));
+        let no_notes = notes.as_ref().is_some_and(|n| n.is_empty());
+        let sheets = plan::plan(&sized, &papers, &p.layout(&title, n, notes));
         p.sheet = p.sheet.min(sheets.len().saturating_sub(1));
         let cut = sheets.iter().filter(|s| s.overflows(&papers)).count();
 
@@ -647,6 +818,7 @@ impl App {
                             .max_height((ctx.content_rect().height() - 170.0).max(200.0))
                             .show(ui, |ui| {
                                 ui.add_enabled_ui(!asking_props, |ui| {
+                                    p.preset_row(ui);
                                     props = p.controls(
                                         ui,
                                         cur_page,
@@ -656,6 +828,7 @@ impl App {
                                         can_pick.then_some(seen),
                                     );
                                     p.extras(ui);
+                                    p.more_files(ui, &other_tabs);
                                 });
                             });
                     });
@@ -679,6 +852,12 @@ impl App {
                         ),
                     );
                 }
+                if no_notes {
+                    ui.weak(tr(
+                        "Các trang được in không có chú thích nào để tổng hợp.",
+                        "The printed pages have no comments to summarise.",
+                    ));
+                }
                 if cut > 0 {
                     ui.colored_label(
                         ui.visuals().warn_fg_color,
@@ -701,8 +880,18 @@ impl App {
                         tr("trang", "page(s)"),
                         tr("tờ giấy", "sheet(s)")
                     ));
+                    if !p.more.is_empty() {
+                        ui.label(format!(
+                            "+ {} {}",
+                            p.more.len(),
+                            tr("tài liệu khác", "more document(s)")
+                        ));
+                    }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let busy = p.job.is_some() || p.back.is_some();
+                        let busy = p.job.is_some()
+                            || p.back.is_some()
+                            || p.batch.is_some()
+                            || !p.adding.is_empty();
                         let can = p.settled() && !sheets.is_empty() && !busy;
                         let b = egui::Button::new(egui::RichText::new(tr("In", "Print")).strong())
                             .min_size(vec2(84.0, 26.0));
@@ -712,7 +901,7 @@ impl App {
                                 "Còn mặt sau của lệnh in trước chưa in.",
                                 "The back sides of the previous job are still waiting.",
                             ));
-                        } else if p.job.is_some() {
+                        } else if p.job.is_some() || p.batch.is_some() {
                             r.on_disabled_hover_text(tr(
                                 "Đang in tài liệu khác, chờ xong rồi in tiếp.",
                                 "Another document is printing; wait for it to finish.",
@@ -741,6 +930,7 @@ impl App {
                             p.subset = Subset::All;
                             p.shape = Shape::All;
                             p.region = None;
+                            p.to_file = false;
                         }
                         if p.query.is_some() {
                             ui.spinner();
@@ -761,71 +951,246 @@ impl App {
             };
             p.ask(ctx, Asking::Props(device.printer), req);
         }
+        if std::mem::take(&mut p.presets_changed) {
+            self.settings.print_presets = p.presets.clone();
+            self.settings.save();
+        }
         if start {
-            self.start_print(ctx, sheets, papers, low);
+            self.start_print(ctx, sheets, papers);
         } else if !open || close {
             self.print.open = false;
             self.print.tex.clear();
         }
     }
 
-    fn start_print(&mut self, ctx: &egui::Context, sheets: Vec<Sheet>, papers: Papers, low: bool) {
+    fn start_print(&mut self, ctx: &egui::Context, sheets: Vec<Sheet>, papers: Papers) {
         let Some(doc) = self.docs.iter().find(|d| d.id == self.print.doc_id) else {
             return;
         };
         let p = &mut self.print;
-        let Some(device) = p.device() else { return };
-        let title = doc.title();
-        let mut job = Job {
-            title,
-            device,
-            sheets,
-            copies: p.copies,
-            collate: p.set.collate,
-            content: p.set.look().content,
-            dim: p.set.look().dim,
-            watermark: Some(p.set.watermark.clone()).filter(|w| w.shown()),
-            dpi: if low {
-                p.set.dpi.min(LOW_QUALITY_DPI)
-            } else {
-                p.set.dpi
-            },
-            vector: p.set.vector && !low,
-            output: None,
-        };
-        let pdf = match print::document_bytes(&doc.ed) {
-            Ok(b) => Arc::new(b),
-            Err(e) => {
-                p.error = Some(format!("{e:#}"));
-                return;
-            }
-        };
-        let mut back = None;
-        if p.duplex() == Duplex::Manual {
-            let sheets = std::mem::take(&mut job.sheets);
-            let (front, rear) = plan::split_manual(sheets, job.copies, job.collate);
-            job.copies = 1; // đã nhân bản khi tách
-            job.sheets = front;
-            // một trang duy nhất: không có gì để in ở mặt sau
-            if rear.iter().any(|s| !s.items.is_empty()) {
-                back = Some(Back {
-                    job: Job {
-                        sheets: rear,
-                        ..job.clone()
-                    },
-                    papers,
-                    pdf: pdf.clone(),
-                });
+        let title = clean_title(doc);
+        // in ra file chỉ cho một tài liệu (nút bị mờ khi có tài liệu in kèm)
+        let mut output = None;
+        if p.to_file && p.more.is_empty() {
+            let stem = title.rsplit_once('.').map_or(title.as_str(), |x| x.0);
+            let pick = rfd::FileDialog::new()
+                .add_filter(tr("File lệnh in", "Print file"), &["prn"])
+                .set_file_name(format!("{stem}.prn"))
+                .save_file();
+            match pick {
+                Some(f) => output = Some(f),
+                None => return,
             }
         }
-        match p.launch(ctx, job, pdf, back, false) {
+        let r = p
+            .make_job(&doc.ed, &title, sheets, papers)
+            .and_then(|(mut job, pdf, mut back)| {
+                if let (Some(b), Some(f)) = (&mut back, &output) {
+                    b.job.output = Some(back_file(f));
+                }
+                job.output = output;
+                p.launch(ctx, job, pdf, back, false)
+            });
+        match r {
             Ok(()) => {
+                if !p.more.is_empty() {
+                    p.batch = Some(Batch {
+                        cfg: Box::new(p.snapshot()),
+                        total: p.more.len() + 1,
+                        queue: std::mem::take(&mut p.more).into(),
+                        done: 0,
+                        failed: vec![],
+                    });
+                }
                 p.open = false;
                 p.tex.clear();
+                p.notes = None;
                 self.settings.print = p.set.clone();
                 self.settings.save();
             }
             Err(e) => p.error = Some(e),
+        }
+    }
+
+    /// Đọc một tài liệu vừa thêm (mỗi khung hình một file để giao diện không đứng lâu).
+    fn read_one_extra(&mut self, ctx: &egui::Context) {
+        let Some(src) = self.print.adding.pop_front() else {
+            return;
+        };
+        ctx.request_repaint();
+        let main = self.docs.iter().find(|d| d.id == self.print.doc_id);
+        let same_file = |p: &PathBuf| main.is_some_and(|d| d.ed.path.as_ref() == Some(p));
+        if self.print.more.iter().any(|m| m.src == src)
+            || matches!(&src, Source::File(p) if same_file(p))
+        {
+            return;
+        }
+        let name = self.source_name(&src);
+        let r = self.with_source(&src, |ed| {
+            let mut sizes: Vec<(f32, f32)> = vec![];
+            for s in print::page_sizes(ed) {
+                if !sizes.contains(&s) {
+                    sizes.push(s);
+                }
+            }
+            (ed.page_count(), sizes)
+        });
+        match r {
+            Ok((pages, sizes)) => self.print.more.push(Extra {
+                src,
+                name,
+                pages,
+                sizes,
+                range: String::new(),
+            }),
+            Err(e) => self.print.add_errors.push(format!("{name}: {e}")),
+        }
+    }
+
+    fn source_name(&self, src: &Source) -> String {
+        match src {
+            Source::Doc(id) => self.doc(*id).map(clean_title).unwrap_or_default(),
+            Source::File(p) => p
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default(),
+        }
+    }
+
+    /// Mở tài liệu để đọc / in (file thì mở riêng, không thành tab).
+    fn with_source<T>(&self, src: &Source, f: impl FnOnce(&Editor) -> T) -> Result<T, String> {
+        let check = |ed: &Editor| {
+            if print::permission(ed) == Permission::Denied {
+                return Err(tr("tài liệu không cho phép in", "printing is not allowed").to_string());
+            }
+            Ok(())
+        };
+        match src {
+            Source::Doc(id) => {
+                let d = self
+                    .doc(*id)
+                    .ok_or_else(|| tr("tài liệu đã đóng", "the document was closed").to_string())?;
+                check(&d.ed)?;
+                Ok(f(&d.ed))
+            }
+            Source::File(path) => {
+                let pdfium = self.pdfium.ok_or_else(|| {
+                    tr("chưa nạp được PDFium", "PDFium is not loaded").to_string()
+                })?;
+                let ed = if super::is_pdf(path) {
+                    Editor::open(pdfium, path)
+                } else {
+                    Editor::open_image(pdfium, path)
+                }
+                .map_err(|e| {
+                    if super::protect::password_required(&e).is_some() {
+                        tr(
+                            "có mật khẩu; hãy mở file trong app rồi dùng \"Thêm tab đang mở\"",
+                            "password protected; open it in the app, then use \"Add open tabs\"",
+                        )
+                        .to_string()
+                    } else {
+                        format!("{e:#}")
+                    }
+                })?;
+                check(&ed)?;
+                Ok(f(&ed))
+            }
+        }
+    }
+
+    /// In tài liệu kế tiếp khi lệnh trước (và mặt sau của nó) đã xong.
+    fn next_in_batch(&mut self, ctx: &egui::Context) {
+        if self.print.job.is_some() || self.print.back.is_some() {
+            return;
+        }
+        let Some(mut b) = self.print.batch.take() else {
+            return;
+        };
+        let Some(x) = b.queue.pop_front() else {
+            self.status = format!(
+                "{} {}/{} {}",
+                tr("Đã gửi tới máy in", "Sent to printer:"),
+                b.done,
+                b.total,
+                tr("tài liệu", "documents")
+            );
+            if !b.failed.is_empty() {
+                self.print.report = Some(b.failed.join("\n"));
+            }
+            return;
+        };
+        if let Source::Doc(id) = x.src {
+            let tabs: Vec<u64> = self
+                .panes
+                .iter()
+                .flat_map(|p| &p.tabs)
+                .filter(|t| t.doc == id)
+                .map(|t| t.id)
+                .collect();
+            self.flush_edits(|t| tabs.contains(&t));
+        }
+        let cfg = &b.cfg;
+        let r = self.with_source(&x.src, |ed| {
+            let n = ed.page_count();
+            let pages = if x.range.trim().is_empty() {
+                (0..n).collect()
+            } else {
+                parse_range(&x.range, n)
+            };
+            let (sized, bad) = cfg.sized(ed, &pages);
+            if let Some(i) = bad {
+                return Err(format!(
+                    "{} {}",
+                    tr("không đọc được trang", "cannot read page"),
+                    i + 1
+                ));
+            }
+            let papers = cfg.papers(&cfg.wanted(sized.iter().map(|&(_, w, h)| (w, h))));
+            let notes = cfg.set.summary.then(|| Arc::new(read_notes(ed, &sized)));
+            let sheets = plan::plan(&sized, &papers, &cfg.layout(&x.name, n, notes));
+            if sheets.is_empty() {
+                return Err(tr("không có trang nào để in", "no pages to print").to_string());
+            }
+            cfg.make_job(ed, &x.name, sheets, papers)
+        });
+        let r = r
+            .and_then(|r| r)
+            .and_then(|(job, pdf, back)| self.print.launch(ctx, job, pdf, back, false));
+        if let Err(e) = r {
+            b.failed.push(format!("{}: {e}", x.name));
+            ctx.request_repaint();
+        }
+        self.print.batch = Some(b);
+    }
+
+    /// Báo những tài liệu không in được trong lượt in nhiều file.
+    fn report_window(&mut self, ctx: &egui::Context) {
+        let Some(text) = self.print.report.clone() else {
+            return;
+        };
+        let mut close = false;
+        egui::Window::new(tr(
+            "Một số tài liệu chưa in được",
+            "Some documents were not printed",
+        ))
+        .id(egui::Id::unique("print_report"))
+        .collapsible(false)
+        .resizable(false)
+        .pivot(egui::Align2::CENTER_CENTER)
+        .default_pos(ctx.content_rect().center())
+        .show(ctx, |ui| {
+            ui.set_max_width(460.0);
+            egui::ScrollArea::vertical()
+                .max_height(260.0)
+                .show(ui, |ui| {
+                    ui.label(&text);
+                });
+            ui.add_space(6.0);
+            close = ui.button(tr("Đóng", "Close")).clicked();
+        });
+        if close {
+            self.print.report = None;
         }
     }
 
@@ -938,7 +1303,29 @@ impl App {
         if (end == Ok(true)) != j.is_back {
             self.print.back = j.back.take();
         }
+        if let Some(b) = &mut self.print.batch {
+            match &end {
+                Ok(true) if !j.is_back => b.done += 1,
+                Ok(true) => {}
+                // người dùng dừng: bỏ cả các tài liệu còn lại
+                Ok(false) => b.queue.clear(),
+                // máy in lỗi thì các file sau cũng sẽ lỗi: dừng và báo
+                Err(e) => {
+                    b.failed.push(format!("{}: {e}", j.title));
+                    b.failed.extend(
+                        b.queue
+                            .drain(..)
+                            .map(|x| format!("{}: {}", x.name, tr("chưa in", "not printed"))),
+                    );
+                }
+            }
+        }
         self.status = match end {
+            Ok(true) if j.to_file.is_some() => format!(
+                "{} {}",
+                tr("Đã ghi lệnh in vào", "Print file saved:"),
+                j.to_file.take().unwrap_or_default().display()
+            ),
             Ok(true) => format!(
                 "{} {}",
                 tr("Đã gửi tới máy in:", "Sent to printer:"),
@@ -963,9 +1350,17 @@ impl App {
             let now = (j.done + 1).min(j.total);
             format!("{} {now}/{}", tr("Đang in mặt", "Printing side"), j.total)
         };
+        let text = match &self.print.batch {
+            Some(b) => format!(
+                "[{}/{}] {text}",
+                (b.total - b.queue.len()).min(b.total),
+                b.total
+            ),
+            None => text,
+        };
         ui.add(
             egui::ProgressBar::new(j.done as f32 / j.total.max(1) as f32)
-                .desired_width(150.0)
+                .desired_width(170.0)
                 .text(text),
         );
         if ui
@@ -977,6 +1372,46 @@ impl App {
             j.run.cancel();
         }
     }
+}
+
+/// Tên tài liệu không kèm dấu * của bản chưa lưu.
+fn clean_title(d: &super::tab::DocSlot) -> String {
+    d.title().trim_end_matches('*').to_string()
+}
+
+/// File cho mặt sau khi vừa in ra file vừa in hai mặt thủ công.
+fn back_file(f: &std::path::Path) -> PathBuf {
+    let stem = f.file_stem().unwrap_or_default().to_string_lossy();
+    let ext = f.extension().unwrap_or_default().to_string_lossy();
+    f.with_file_name(format!("{stem}-mat-sau.{ext}"))
+}
+
+/// Chú thích của các trang sẽ in, cho bảng tổng hợp.
+fn read_notes(ed: &Editor, pages: &[Src]) -> Vec<Note> {
+    let mut out = vec![];
+    for &(page, ..) in pages {
+        for a in ed.annots(page).unwrap_or_default() {
+            if !a.editable() {
+                continue;
+            }
+            let (kind, text) = match &a.spec {
+                Some(s) => (
+                    super::annotui::kind_name(s.kind).to_string(),
+                    s.text.clone(),
+                ),
+                None => (a.subtype.clone(), String::new()),
+            };
+            let text = if text.is_empty() { a.contents } else { text };
+            let mut head = format!("{} {} · {kind}", tr("Trang", "Page"), page + 1);
+            for part in [a.author, pdfedit::engine::pretty_date(&a.date)] {
+                if !part.trim().is_empty() {
+                    head = format!("{head} · {part}");
+                }
+            }
+            out.push(Note { head, text });
+        }
+    }
+    out
 }
 
 /// Cửa sổ chính, làm chủ cho hộp thoại của driver (gọi ngay khi bấm nút nên đang ở trước).
@@ -992,6 +1427,147 @@ fn owner_window() -> isize {
 }
 
 impl PrintUi {
+    /// Lưu / dùng lại cấu hình theo tên.
+    fn preset_row(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            let now = self.presets.iter().position(|(_, s)| {
+                // máy in có thể đã đổi vì máy cũ không còn
+                PrintSettings {
+                    printer: self.set.printer.clone(),
+                    ..s.clone()
+                } == self.set
+            });
+            let name = now.map_or(tr("Cấu hình đã lưu", "Saved presets"), |i| {
+                self.presets[i].0.as_str()
+            });
+            let mut pick = None;
+            egui::ComboBox::from_id_salt("print_preset")
+                .width(200.0)
+                .selected_text(name)
+                .show_ui(ui, |ui| {
+                    if self.presets.is_empty() {
+                        ui.weak(tr("Chưa có cấu hình nào", "No presets yet"));
+                    }
+                    for (i, (name, _)) in self.presets.iter().enumerate() {
+                        if ui.selectable_label(now == Some(i), name).clicked() {
+                            pick = Some(i);
+                        }
+                    }
+                });
+            if let Some(i) = pick {
+                let set = self.presets[i].1.clone();
+                let printer = set
+                    .printer
+                    .clone()
+                    .filter(|p| self.printers.contains(p))
+                    .or(self.set.printer.clone());
+                self.preset_name = self.presets[i].0.clone();
+                self.pick_printer(printer.clone());
+                self.set = PrintSettings { printer, ..set };
+                self.devmode = None;
+                self.sheet = 0;
+            }
+            ui.menu_button(tr("Lưu…", "Save…"), |ui| {
+                ui.label(tr("Tên cấu hình", "Preset name"));
+                let r = ui.text_edit_singleline(&mut self.preset_name);
+                let name = self.preset_name.trim().to_string();
+                let old = self.presets.iter().position(|(n, _)| *n == name);
+                let label = if old.is_some() {
+                    tr("Ghi đè", "Replace")
+                } else {
+                    tr("Lưu", "Save")
+                };
+                let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                let click = ui
+                    .add_enabled(!name.is_empty(), egui::Button::new(label))
+                    .clicked();
+                if (click || enter) && !name.is_empty() {
+                    match old {
+                        Some(i) => self.presets[i].1 = self.set.clone(),
+                        None => self.presets.push((name, self.set.clone())),
+                    }
+                    self.presets_changed = true;
+                    ui.close();
+                }
+            })
+            .response
+            .on_hover_text(tr(
+                "Lưu máy in, giấy, tỉ lệ, bố cục, nội dung. Không gồm số bản, khoảng trang và \
+                 thiết lập riêng trong Thuộc tính của máy in.",
+                "Saves printer, paper, scale, layout and content. Copies, page range and the \
+                 driver's own Properties are not included.",
+            ));
+            if let Some(i) = now
+                && ui
+                    .button("🗑")
+                    .on_hover_text(tr("Xoá cấu hình này", "Delete this preset"))
+                    .clicked()
+            {
+                self.presets.remove(i);
+                self.presets_changed = true;
+            }
+        });
+    }
+
+    /// Danh sách tài liệu in kèm bằng cùng thiết lập.
+    fn more_files(&mut self, ui: &mut egui::Ui, tabs: &[u64]) {
+        heading(ui, tr("In kèm tài liệu khác", "Also print other documents"));
+        let mut remove = None;
+        egui::Grid::new("print_more").num_columns(3).show(ui, |ui| {
+            for (i, m) in self.more.iter_mut().enumerate() {
+                ui.add_sized(
+                    [210.0, 20.0],
+                    egui::Label::new(format!("{} ({})", m.name, m.pages)).truncate(),
+                )
+                .on_hover_text(&m.name);
+                ui.add_sized(
+                    [110.0, 22.0],
+                    egui::TextEdit::singleline(&mut m.range)
+                        .hint_text(tr("mọi trang", "all pages")),
+                );
+                if ui.button("✕").clicked() {
+                    remove = Some(i);
+                }
+                ui.end_row();
+            }
+        });
+        if let Some(i) = remove {
+            self.more.remove(i);
+        }
+        ui.horizontal(|ui| {
+            if ui.button(tr("Thêm file…", "Add files…")).clicked()
+                && let Some(files) = rfd::FileDialog::new()
+                    .add_filter(tr("PDF / Ảnh", "PDF / Images"), &super::OPEN_EXT)
+                    .pick_files()
+            {
+                self.add_errors.clear();
+                self.adding.extend(files.into_iter().map(Source::File));
+            }
+            if ui
+                .add_enabled(
+                    !tabs.is_empty(),
+                    egui::Button::new(tr("Thêm tab đang mở", "Add open tabs")),
+                )
+                .clicked()
+            {
+                self.add_errors.clear();
+                self.adding.extend(tabs.iter().map(|&t| Source::Doc(t)));
+            }
+            if !self.adding.is_empty() {
+                ui.spinner();
+            }
+        });
+        if !self.more.is_empty() {
+            ui.weak(tr(
+                "Mỗi tài liệu là một lệnh in riêng, cùng thiết lập với tài liệu đang xem.",
+                "Each document is a separate job with the same settings as this one.",
+            ));
+        }
+        for e in &self.add_errors {
+            ui.colored_label(ui.visuals().warn_fg_color, e);
+        }
+    }
+
     /// Cột thiết lập. Trả về true nếu bấm nút Thuộc tính.
     fn controls(
         &mut self,
@@ -1037,6 +1613,14 @@ impl PrintUi {
                 " "
             });
         }
+        ui.add_enabled(
+            self.more.is_empty(),
+            egui::Checkbox::new(&mut self.to_file, tr("In ra file (.prn)", "Print to file (.prn)")),
+        )
+        .on_hover_text(tr(
+            "Ghi lệnh in ra file theo ngôn ngữ của máy in đang chọn, để gửi tới đúng loại máy đó sau.",
+            "Saves the job in the selected printer's own language, to be sent to that printer model later.",
+        ));
         let (can_duplex, can_color) = self
             .info
             .as_ref()
@@ -1306,6 +1890,14 @@ impl PrintUi {
                 }
             });
         });
+        ui.checkbox(
+            &mut self.set.summary,
+            tr("Kèm bảng tổng hợp chú thích", "Add a comment summary"),
+        )
+        .on_hover_text(tr(
+            "In thêm danh sách chú thích của các trang được in, ở những tờ sau cùng.",
+            "Prints a list of the comments on the printed pages, after the document.",
+        ));
         let st = &mut self.set.stamp;
         ui.checkbox(&mut st.on, tr("Đầu / chân trang", "Header / footer"));
         if st.on {
@@ -1604,7 +2196,12 @@ impl PrintUi {
                 it.scale * 100.0
             );
         } else {
-            line = format!("{} · {line}", tr("Mặt trắng", "Blank side"));
+            let what = if sheet.marks.is_empty() {
+                tr("Mặt trắng", "Blank side")
+            } else {
+                tr("Tổng hợp chú thích", "Comment summary")
+            };
+            line = format!("{what} · {line}");
         }
         let a = &self.set.arrange;
         if a.mode == Mode::Tile

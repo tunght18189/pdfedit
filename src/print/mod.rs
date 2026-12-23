@@ -79,6 +79,8 @@ pub struct PrintSettings {
     pub dim_percent: u8,
     pub stamp: Stamp,
     pub watermark: Watermark,
+    /// in thêm bảng tổng hợp chú thích
+    pub summary: bool,
 }
 
 impl Default for PrintSettings {
@@ -106,6 +108,7 @@ impl Default for PrintSettings {
             dim_percent: 60,
             stamp: Stamp::default(),
             watermark: Watermark::default(),
+            summary: false,
         }
     }
 }
@@ -200,7 +203,7 @@ pub struct Job {
     pub watermark: Option<Watermark>,
     pub dpi: u32,
     pub vector: bool,
-    /// ghi ra file thay vì cổng máy in (dùng cho kiểm thử tự động)
+    /// ghi ra file thay vì cổng máy in
     pub output: Option<std::path::PathBuf>,
 }
 
@@ -245,4 +248,20 @@ pub fn document_bytes(ed: &crate::engine::Editor) -> anyhow::Result<Vec<u8>> {
     } else {
         Ok(ed.doc.save_to_bytes()?)
     }
+}
+
+/// Kích thước hiển thị của mọi trang, không phải mở từng trang.
+pub fn page_sizes(ed: &crate::engine::Editor) -> Vec<(f32, f32)> {
+    let b = ed.doc.raw_bindings();
+    (0..ed.page_count())
+        .filter_map(|i| {
+            let mut s = pdfium_render::raw::FS_SIZEF {
+                width: 0.0,
+                height: 0.0,
+            };
+            let ok =
+                unsafe { b.FPDF_GetPageSizeByIndexF(ed.doc.raw_handle(), i as i32, &mut s) != 0 };
+            ok.then_some((s.width, s.height))
+        })
+        .collect()
 }
