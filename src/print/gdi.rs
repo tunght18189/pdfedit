@@ -1,13 +1,13 @@
 //! Máy in Windows qua GDI: liệt kê, hỏi khả năng, hộp thoại của driver, và in.
 //! Chỉ được gọi trong tiến trình con (`worker`): mọi hàm ở đây có thể chặn lâu vì máy in mạng.
 
-use super::plan::{MARK_FONT, Mark};
-use super::render::{RawPage, View, band_rows, visible_px};
-use super::{Area, Device, Duplex, Job, MM, Paper, PrinterInfo, Props, plan};
+use super::plan::{Align, Mark, Watermark, visible_box};
+use super::render::{Art, Band, View, band_rows, blend_mask, visible_px};
+use super::{Area, Device, Duplex, Job, Look, MM, Paper, PrinterInfo, Props, plan};
 use crate::engine::Doc;
 use anyhow::{Result, anyhow, bail};
 use std::ptr::{null, null_mut};
-use windows_sys::Win32::Foundation::{HWND, POINT};
+use windows_sys::Win32::Foundation::{HWND, POINT, SIZE};
 use windows_sys::Win32::Graphics::Gdi::*;
 use windows_sys::Win32::Graphics::Printing::*;
 use windows_sys::Win32::Storage::Xps::*;
@@ -510,7 +510,7 @@ pub fn print(doc: &Doc, job: &Job, mut progress: impl FnMut(usize, usize) -> boo
                     return Ok(false);
                 }
             }
-            draw_marks(&dc, &s.marks);
+            draw_marks(&dc, &s.marks)?;
             if unsafe { EndPage(dc.0) } <= 0 {
                 return Err(os_err("Máy in không nhận trang"));
             }
@@ -542,10 +542,12 @@ fn draw(
     area: &Area,
     go_on: &mut impl FnMut() -> bool,
 ) -> Result<bool> {
-    let page = RawPage::open(doc, item.page)?;
-    if job.content == super::Content::DocOnly {
-        page.strip_markups();
-    }
+    let look = Look {
+        content: job.content,
+        dim: job.dim,
+        gray: job.device.gray,
+    };
+    let page = Art::open(doc, item.page, &look)?;
     let (dx, dy) = (dc.caps(LOGPIXELSX), dc.caps(LOGPIXELSY));
     // không render cao hơn độ phân giải của máy in
     let dpi = (job.dpi as f32).min(dx.max(dy)).max(36.0);
@@ -561,6 +563,10 @@ fn draw(
     let oy = item.y / 72.0 * dy - dc.caps(PHYSICALOFFSETY);
     let tx = |x: i32| (ox + x as f32 * sx).round() as i32;
     let ty = |y: i32| (oy + y as f32 * sy).round() as i32;
+    let water = match &job.watermark {
+        Some(w) if w.shown() => Some(Water::new(w, item, area, dpi, job.device.gray)?),
+        _ => None,
+    };
     let step = band_rows(x1 - x0);
     let mut y = y0;
     while y < y1 {
@@ -568,7 +574,7 @@ fn draw(
             return Ok(false);
         }
         let h = step.min(y1 - y);
-        let band = page.render(&View {
+        let mut band = page.render(&View {
             full,
             x: x0,
             y,
@@ -577,19 +583,11 @@ fn draw(
             turn: item.turn,
             gray: job.device.gray,
         })?;
+        if let Some(w) = &water {
+            w.apply(&mut band, x0, y)?;
+        }
         if !band.is_white() {
-            let bi = BITMAPINFO {
-                bmiHeader: BITMAPINFOHEADER {
-                    biSize: size_of::<BITMAPINFOHEADER>() as u32,
-                    biWidth: band.w,
-                    biHeight: -band.h, // âm: hàng đầu ở trên
-                    biPlanes: 1,
-                    biBitCount: 24,
-                    biCompression: BI_RGB,
-                    ..Default::default()
-                },
-                ..Default::default()
-            };
+            let bi = bitmap_info(band.w, band.h);
             let r = unsafe {
                 SetStretchBltMode(dc.0, COLORONCOLOR);
                 StretchDIBits(
@@ -617,35 +615,170 @@ fn draw(
     Ok(true)
 }
 
-/// Vẽ viền trang, dấu cắt và nhãn tờ.
-fn draw_marks(dc: &Dc, marks: &[Mark]) {
-    if marks.is_empty() {
-        return;
+struct Font(HFONT);
+impl Drop for Font {
+    fn drop(&mut self) {
+        unsafe {
+            DeleteObject(self.0);
+        }
     }
-    let (kx, ky) = (dc.caps(LOGPIXELSX) / 72.0, dc.caps(LOGPIXELSY) / 72.0);
-    let (ox, oy) = (dc.caps(PHYSICALOFFSETX), dc.caps(PHYSICALOFFSETY));
-    let at = |x: f32, y: f32| ((x * kx - ox).round() as i32, (y * ky - oy).round() as i32);
+}
+
+/// Arial cao `px` pixel, nghiêng `angle` độ ngược chiều kim đồng hồ.
+fn font(px: f32, angle: f32) -> Result<Font> {
     let face = wide("Arial");
-    unsafe {
-        let pen = CreatePen(PS_SOLID, (0.4 * kx).round().max(1.0) as i32, 0);
-        let font = CreateFontW(
-            -(MARK_FONT * ky).round() as i32,
+    let tenths = (angle * 10.0).round() as i32;
+    let f = unsafe {
+        CreateFontW(
+            -(px.round().max(1.0) as i32),
             0,
-            0,
-            0,
+            tenths,
+            tenths,
             FW_NORMAL as i32,
             0,
             0,
             0,
             DEFAULT_CHARSET as u32,
-            OUT_DEFAULT_PRECIS as u32,
+            OUT_TT_PRECIS as u32,
             CLIP_DEFAULT_PRECIS as u32,
-            DEFAULT_QUALITY as u32,
+            ANTIALIASED_QUALITY as u32,
             0,
             face.as_ptr(),
-        );
-        let (old_pen, old_font) = (SelectObject(dc.0, pen), SelectObject(dc.0, font));
-        SetBkMode(dc.0, TRANSPARENT as i32);
+        )
+    };
+    if f.is_null() {
+        bail!("Không tạo được phông chữ để in");
+    }
+    Ok(Font(f))
+}
+
+/// Chữ chìm của một trang, toạ độ theo pixel render của trang đó.
+struct Water<'a> {
+    set: &'a Watermark,
+    text: Vec<u16>,
+    dc: Dc,
+    font: Font,
+    /// điểm giữa đường chân chữ
+    at: [f32; 2],
+    color: [u8; 3],
+}
+
+impl<'a> Water<'a> {
+    fn new(
+        set: &'a Watermark,
+        item: &super::Placed,
+        area: &Area,
+        dpi: f32,
+        gray: bool,
+    ) -> Result<Self> {
+        let k = dpi / 72.0;
+        let v = visible_box(item, area);
+        let dc = Dc(unsafe { CreateCompatibleDC(null_mut()) });
+        if dc.0.is_null() {
+            return Err(os_err("Không tạo được chữ chìm"));
+        }
+        let text: Vec<u16> = set.text.trim().encode_utf16().collect();
+        // đo bề rộng ở cỡ lớn cho chính xác
+        const REF: f32 = 1000.0;
+        let unit = {
+            let f = font(REF, 0.0)?;
+            let mut size = SIZE { cx: 0, cy: 0 };
+            unsafe {
+                let old = SelectObject(dc.0, f.0);
+                GetTextExtentPoint32W(dc.0, text.as_ptr(), text.len() as i32, &mut size);
+                SelectObject(dc.0, old);
+            }
+            size.cx as f32 / REF
+        };
+        let (mut w, mut h) = (v[2] - v[0], v[3] - v[1]);
+        if item.turn % 2 == 1 {
+            (w, h) = (h, w);
+        }
+        let px = set.font_size(w, h, unit) * k;
+        // chữ xoay cùng trang
+        let angle = set.angle - 90.0 * item.turn as f32;
+        // chữ hoa cao khoảng 0,72 cỡ chữ: hạ đường chân chữ nửa chừng đó để chữ nằm chính giữa
+        let (sin, cos) = angle.to_radians().sin_cos();
+        let drop = px * 0.36;
+        let at = [
+            ((v[0] + v[2]) / 2.0 - item.x) * k + drop * sin,
+            ((v[1] + v[3]) / 2.0 - item.y) * k + drop * cos,
+        ];
+        let [r, g, b] = set.color;
+        let l = (r as u32 * 30 + g as u32 * 59 + b as u32 * 11) / 100;
+        Ok(Water {
+            set,
+            text,
+            dc,
+            font: font(px, angle)?,
+            at,
+            color: if gray { [l as u8; 3] } else { set.color },
+        })
+    }
+
+    /// Vẽ lên dải ảnh có góc trên-trái ở pixel (x0, y0) của trang.
+    fn apply(&self, band: &mut Band, x0: i32, y0: i32) -> Result<()> {
+        let bi = bitmap_info(band.w, band.h);
+        let mut bits: *mut core::ffi::c_void = null_mut();
+        unsafe {
+            let bmp = CreateDIBSection(self.dc.0, &bi, DIB_RGB_COLORS, &mut bits, null_mut(), 0);
+            if bmp.is_null() || bits.is_null() {
+                return Err(os_err("Không tạo được chữ chìm"));
+            }
+            let mask = std::slice::from_raw_parts_mut(bits as *mut u8, band.data.len());
+            mask.fill(255);
+            let (old_bmp, old_font) = (
+                SelectObject(self.dc.0, bmp),
+                SelectObject(self.dc.0, self.font.0),
+            );
+            SetBkMode(self.dc.0, TRANSPARENT as i32);
+            SetTextAlign(self.dc.0, TA_CENTER | TA_BASELINE);
+            TextOutW(
+                self.dc.0,
+                self.at[0].round() as i32 - x0,
+                self.at[1].round() as i32 - y0,
+                self.text.as_ptr(),
+                self.text.len() as i32,
+            );
+            GdiFlush();
+            blend_mask(band, mask, self.color, self.set.opacity);
+            SelectObject(self.dc.0, old_bmp);
+            SelectObject(self.dc.0, old_font);
+            DeleteObject(bmp);
+        }
+        Ok(())
+    }
+}
+
+/// Ảnh 24 bit, hàng đầu ở trên.
+fn bitmap_info(w: i32, h: i32) -> BITMAPINFO {
+    BITMAPINFO {
+        bmiHeader: BITMAPINFOHEADER {
+            biSize: size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: w,
+            biHeight: -h,
+            biPlanes: 1,
+            biBitCount: 24,
+            biCompression: BI_RGB,
+            ..Default::default()
+        },
+        ..Default::default()
+    }
+}
+
+/// Vẽ viền trang, dấu cắt, nhãn tờ, đầu / chân trang.
+fn draw_marks(dc: &Dc, marks: &[Mark]) -> Result<()> {
+    if marks.is_empty() {
+        return Ok(());
+    }
+    let (kx, ky) = (dc.caps(LOGPIXELSX) / 72.0, dc.caps(LOGPIXELSY) / 72.0);
+    let (ox, oy) = (dc.caps(PHYSICALOFFSETX), dc.caps(PHYSICALOFFSETY));
+    let at = |x: f32, y: f32| ((x * kx - ox).round() as i32, (y * ky - oy).round() as i32);
+    unsafe {
+        let pen = CreatePen(PS_SOLID, (0.4 * kx).round().max(1.0) as i32, 0);
+        let old_pen = SelectObject(dc.0, pen);
+        let old_bk = SetBkMode(dc.0, TRANSPARENT as i32);
+        let mut r = Ok(());
         for m in marks {
             match m {
                 Mark::Line([x0, y0, x1, y1]) => {
@@ -653,16 +786,35 @@ fn draw_marks(dc: &Dc, marks: &[Mark]) {
                     MoveToEx(dc.0, a.0, a.1, null_mut());
                     LineTo(dc.0, b.0, b.1);
                 }
-                Mark::Text { at: p, text } => {
-                    let (x, y) = at(p[0], p[1]);
-                    let t: Vec<u16> = text.encode_utf16().collect();
+                Mark::Text(m) => {
+                    let f = match font(m.size * ky, -90.0 * m.turn as f32) {
+                        Ok(f) => f,
+                        Err(e) => {
+                            r = Err(e);
+                            break;
+                        }
+                    };
+                    let old = SelectObject(dc.0, f.0);
+                    let old_align = SetTextAlign(
+                        dc.0,
+                        TA_TOP
+                            | match m.align {
+                                Align::Left => TA_LEFT,
+                                Align::Center => TA_CENTER,
+                                Align::Right => TA_RIGHT,
+                            },
+                    );
+                    let (x, y) = at(m.at[0], m.at[1]);
+                    let t: Vec<u16> = m.text.encode_utf16().collect();
                     TextOutW(dc.0, x, y, t.as_ptr(), t.len() as i32);
+                    SetTextAlign(dc.0, old_align);
+                    SelectObject(dc.0, old);
                 }
             }
         }
+        SetBkMode(dc.0, old_bk);
         SelectObject(dc.0, old_pen);
-        SelectObject(dc.0, old_font);
         DeleteObject(pen);
-        DeleteObject(font);
+        r
     }
 }

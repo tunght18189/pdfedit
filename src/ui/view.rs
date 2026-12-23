@@ -41,6 +41,32 @@ fn disp_rect_to_page(g: &PageGeom, a: Pos2, b: Pos2) -> R {
     .transform(&g.to_page)
 }
 
+/// Phần trang đang thấy trên màn hình (trang chiếm nhiều chỗ nhất): (trang, [trái, trên, phải, dưới])
+/// theo toạ độ hiển thị của trang khi không xoay lúc xem.
+pub fn visible_region(tab: &Tab, ed: &Editor) -> Option<(usize, [f32; 4])> {
+    let area = |r: &Rect| r.width().max(0.0) * r.height().max(0.0);
+    let (page, full, seen) = tab
+        .page_screen
+        .iter()
+        .enumerate()
+        .filter_map(|(i, r)| r.map(|r| (i, r, r.intersect(tab.view_screen))))
+        .filter(|(_, _, s)| s.is_positive())
+        .max_by(|a, b| area(&a.2).total_cmp(&area(&b.2)))?;
+    let g = view_geom(ed, page, tab.view_rot).ok()?;
+    let r = disp_rect_to_page(
+        &g,
+        s2d(full, tab.zoom, seen.min),
+        s2d(full, tab.zoom, seen.max),
+    );
+    Some((page, page_to_display(ed, page, &r)?))
+}
+
+/// Khung theo toạ độ trang PDF -> toạ độ hiển thị (gốc trên-trái).
+pub fn page_to_display(ed: &Editor, page: usize, r: &R) -> Option<[f32; 4]> {
+    let d = r.transform(&ed.geom(page).ok()?.to_disp);
+    Some([d.x0, d.y0, d.x1, d.y1])
+}
+
 fn cursor_for_dir(v: Vec2) -> CursorIcon {
     let mut a = v.y.atan2(v.x).to_degrees();
     if a < 0.0 {
@@ -273,8 +299,10 @@ impl App {
         let layout = self.settings.layout;
         let night = self.settings.night;
         let sharp = self.settings.sharp_text;
-        let tool_now = self.tool;
-        let lasso = self.lasso;
+        // đang kéo khung chọn vùng in: dùng thao tác kéo vùng, không phải công cụ hiện tại
+        let picking = self.print.picking;
+        let tool_now = if picking { Tool::Snapshot } else { self.tool };
+        let lasso = self.lasso && !picking;
 
         let Some((tab, doc)) = pane_cur!(self, pane) else {
             let p = ui.painter_at(view);
@@ -589,6 +617,7 @@ impl App {
             tab.scroll = out.state.clamped_offset();
         }
         tab.page_screen = screen_rects.clone();
+        tab.view_screen = view;
         let zoom = tab.zoom;
         let painter = ui.painter_at(view);
 

@@ -259,6 +259,7 @@ fn cancel_all(a: &mut App, ctx: &egui::Context) {
     }
     a.placing = None;
     a.poly = None;
+    a.print.picking = false;
     if let Some((t, _)) = cur!(a) {
         t.drag = Drag::None;
         t.sel = None;

@@ -1020,6 +1020,10 @@ impl App {
         if !region.is_valid() {
             return;
         }
+        if self.print.picking {
+            self.picked_print_region(page, &region);
+            return;
+        }
         let fill = self.fill_color(page, &region);
         let tool = self.tool;
         let Some((tab, doc)) = cur!(self) else { return };

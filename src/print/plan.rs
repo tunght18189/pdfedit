@@ -3,6 +3,7 @@
 
 use super::MM;
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum Orient {
@@ -247,11 +248,159 @@ pub struct Placed {
 pub enum Mark {
     /// [x0, y0, x1, y1]
     Line([f32; 4]),
-    /// góc trên-trái của chữ
-    Text { at: [f32; 2], text: String },
+    Text(Text),
 }
 
-/// Cỡ chữ của `Mark::Text`.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Text {
+    /// đỉnh dòng chữ, tại mép trái / giữa / mép phải tuỳ `align`
+    pub at: [f32; 2],
+    pub text: String,
+    pub size: f32,
+    pub align: Align,
+    /// số lần xoay 90° quanh `at`
+    pub turn: u8,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Align {
+    Left,
+    Center,
+    Right,
+}
+
+/// Đầu / chân trang chỉ có trên bản in.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(default)]
+pub struct Stamp {
+    pub on: bool,
+    /// [đầu trang, chân trang] × [trái, giữa, phải]; hiểu {trang} {tổng} {tờ} {số tờ}
+    pub cells: [[String; 3]; 2],
+    pub size: f32,
+    /// khoảng cách tới mép giấy
+    pub inset_mm: f32,
+    /// chừa chỗ để chữ không đè nội dung
+    pub reserve: bool,
+}
+
+impl Default for Stamp {
+    fn default() -> Self {
+        let mut cells: [[String; 3]; 2] = Default::default();
+        cells[1][1] = "{trang}/{tổng}".into();
+        Stamp {
+            on: false,
+            cells,
+            size: 9.0,
+            inset_mm: 8.0,
+            reserve: true,
+        }
+    }
+}
+
+impl Stamp {
+    fn used(&self, row: usize) -> bool {
+        self.on && self.cells[row].iter().any(|c| !c.trim().is_empty())
+    }
+
+    /// Cao độ đỉnh dòng chữ ở đầu trang / chân trang.
+    fn line_y(&self, row: usize, a: &Area) -> f32 {
+        let inset = self.inset_mm.max(0.0) * MM;
+        if row == 0 {
+            a.top.max(inset)
+        } else {
+            a.h - a.bottom.max(inset) - self.size * LINE
+        }
+    }
+
+    /// Phần giấy chừa ở trên và dưới.
+    fn strips(&self, a: &Area, force: bool) -> [f32; 2] {
+        let gap = self.size * 0.4;
+        let on = |row| (self.reserve || force) && self.used(row);
+        [
+            if on(0) {
+                self.line_y(0, a) + self.size * LINE + gap
+            } else {
+                0.0
+            },
+            if on(1) {
+                a.h - self.line_y(1, a) + gap
+            } else {
+                0.0
+            },
+        ]
+    }
+}
+
+/// Chiều cao một dòng so với cỡ chữ.
+const LINE: f32 = 1.2;
+
+/// Chữ chìm chỉ có trên bản in.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(default)]
+pub struct Watermark {
+    pub on: bool,
+    pub text: String,
+    /// 100 = dài hết khung trang
+    pub percent: f32,
+    /// độ, ngược chiều kim đồng hồ
+    pub angle: f32,
+    /// 0..=100
+    pub opacity: f32,
+    pub color: [u8; 3],
+}
+
+impl Default for Watermark {
+    fn default() -> Self {
+        Watermark {
+            on: false,
+            text: "BẢN SAO".into(),
+            percent: 80.0,
+            angle: 45.0,
+            opacity: 20.0,
+            color: [90, 90, 90],
+        }
+    }
+}
+
+impl Watermark {
+    pub fn shown(&self) -> bool {
+        self.on && !self.text.trim().is_empty() && self.opacity > 0.0
+    }
+
+    /// Cỡ chữ cho khung w × h; `unit` = bề rộng của chữ khi cỡ chữ là 1.
+    pub fn font_size(&self, w: f32, h: f32, unit: f32) -> f32 {
+        let (sin, cos) = self.angle.to_radians().sin_cos();
+        let (sin, cos) = (sin.abs(), cos.abs());
+        // khung chữ (unit × 1) xoay đi phải nằm gọn trong khung trang
+        let (bw, bh) = (unit * cos + sin, unit * sin + cos);
+        let full = (w / bw.max(0.01)).min(h / bh.max(0.01));
+        (full * self.percent.clamp(5.0, 100.0) / 100.0).max(1.0)
+    }
+}
+
+/// Phần của khung trang thực sự hiện trên tờ giấy: [trái, trên, phải, dưới].
+pub fn visible_box(p: &Placed, a: &Area) -> [f32; 4] {
+    let c = p.clip.unwrap_or([0.0, 0.0, a.w, a.h]);
+    [
+        p.x.max(c[0]).max(0.0),
+        p.y.max(c[1]).max(0.0),
+        (p.x + p.w).min(c[2]).min(a.w),
+        (p.y + p.h).min(c[3]).min(a.h),
+    ]
+}
+
+/// Vùng in [trái, trên, phải, dưới] cắt vào khổ trang; None = nằm ngoài trang.
+pub fn crop(region: &[f32; 4], w: f32, h: f32) -> Option<[f32; 4]> {
+    let r = [
+        region[0].max(0.0),
+        region[1].max(0.0),
+        region[2].min(w),
+        region[3].min(h),
+    ];
+    (r[2] - r[0] >= 1.0 && r[3] - r[1] >= 1.0).then_some(r)
+}
+
+/// Cỡ chữ của nhãn tờ.
 pub const MARK_FONT: f32 = 7.0;
 
 /// Một mặt giấy. `items` rỗng = mặt trắng.
@@ -268,10 +417,13 @@ impl Sheet {
     /// Có trang nào tràn ra ngoài tờ giấy không (nội dung sẽ bị cắt).
     pub fn overflows(&self, papers: &Papers) -> bool {
         let a = papers.get(self.paper).area(self.landscape);
-        // trang chia nhiều tờ: phần ngoài tờ này nằm ở tờ khác
-        self.items
-            .iter()
-            .any(|p| p.clip.is_none() && (p.x < -E || p.y < -E || !fits(p.x + p.w, p.y + p.h, a)))
+        // chia tờ / vùng in: phần ngoài `clip` vốn không định in ở tờ này
+        self.items.iter().any(|p| {
+            let c = p.clip.unwrap_or([f32::MIN, f32::MIN, f32::MAX, f32::MAX]);
+            p.x.max(c[0]) < -E
+                || p.y.max(c[1]) < -E
+                || !fits((p.x + p.w).min(c[2]), (p.y + p.h).min(c[3]), a)
+        })
     }
 
     /// Xoay cả mặt giấy 180° (giấy được nạp lại ngược đầu).
@@ -289,8 +441,10 @@ impl Sheet {
                 Mark::Line([x0, y0, x1, y1]) => {
                     (*x0, *y0, *x1, *y1) = (a.w - *x0, a.h - *y0, a.w - *x1, a.h - *y1);
                 }
-                // nhãn chỉ có khi chia tờ, vốn luôn in một mặt
-                Mark::Text { .. } => {}
+                Mark::Text(t) => {
+                    t.at = [a.w - t.at[0], a.h - t.at[1]];
+                    t.turn = (t.turn + 2) % 4;
+                }
             }
         }
     }
@@ -303,8 +457,13 @@ fn fits(w: f32, h: f32, a: &Area) -> bool {
     w <= a.w + E && h <= a.h + E
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct Layout {
+    pub stamp: Stamp,
+    /// tổng số trang của tài liệu, cho {tổng}
+    pub total: usize,
+    /// chỉ in vùng này của mỗi trang: [trái, trên, phải, dưới], point, theo kích thước hiển thị
+    pub region: Option<[f32; 4]>,
     pub arrange: Arrange,
     pub orient: Orient,
     pub scaling: Scaling,
@@ -334,29 +493,183 @@ pub type Src = (usize, f32, f32);
 
 /// Dàn các trang lên những mặt giấy, theo thứ tự in.
 pub fn plan(pages: &[Src], papers: &Papers, l: &Layout) -> Vec<Sheet> {
+    let full = pages;
+    // vùng in: dàn như thể trang chỉ có vùng đó, rồi mở khung ra cả trang ở `expand`
+    let pages: Vec<Src> = pages
+        .iter()
+        .filter_map(|&(p, w, h)| match &l.region {
+            None => Some((p, w, h)),
+            Some(r) => crop(r, w, h).map(|c| (p, c[2] - c[0], c[3] - c[1])),
+        })
+        .collect();
     if pages.is_empty() {
         return vec![];
     }
+    let mode = l.arrange.mode;
+    // nhãn tờ và nội dung chia tờ không được nằm dưới đầu / chân trang
+    let force = mode == Mode::Tile;
+    let reserved = |p: &Paper| {
+        let one = |a: &Area| {
+            let [t, b] = l.stamp.strips(a, force);
+            Area {
+                top: a.top.max(t),
+                bottom: a.bottom.max(b),
+                ..*a
+            }
+        };
+        Paper {
+            portrait: one(&p.portrait),
+            landscape: one(&p.landscape),
+        }
+    };
+    let main = reserved(&papers.main);
     let mut duplex = l.duplex;
-    let mut sheets = match l.arrange.mode {
-        Mode::Normal => normal(pages, papers, l),
-        Mode::NUp => n_up(pages, &papers.main, l),
+    let mut sheets = match mode {
+        Mode::Normal => normal(&pages, papers, l),
+        Mode::NUp => n_up(&pages, &main, l),
         Mode::Tile => {
             duplex = false;
-            pages
-                .iter()
-                .flat_map(|&p| tile(p, &papers.main, l))
-                .collect()
+            pages.iter().flat_map(|&p| tile(p, &main, l)).collect()
         }
         Mode::Booklet => {
             duplex = true;
-            booklet(pages, &papers.main, l.arrange.right_binding)
+            booklet(&pages, &main, l.arrange.right_binding)
         }
     };
+    if let Some(r) = &l.region {
+        let size: HashMap<usize, (f32, f32)> = full.iter().map(|&(p, w, h)| (p, (w, h))).collect();
+        for it in sheets.iter_mut().flat_map(|s| &mut s.items) {
+            if let Some(&(w, h)) = size.get(&it.page)
+                && let Some(c) = crop(r, w, h)
+            {
+                expand(it, w, h, c);
+            }
+        }
+    }
+    if l.stamp.used(0) || l.stamp.used(1) {
+        let n = sheets.len();
+        for (i, s) in sheets.iter_mut().enumerate() {
+            let a = *papers.get(s.paper).area(s.landscape);
+            stamp(s, &a, l, i + 1, n);
+        }
+    }
     if l.reverse {
         reverse(&mut sheets, duplex);
     }
     sheets
+}
+
+/// Đổi khung của vùng in `c` thành khung cả trang w × h, chỉ để lộ vùng đó.
+fn expand(it: &mut Placed, w: f32, h: f32, c: [f32; 4]) {
+    let k = it.scale;
+    let mut see = [it.x, it.y, it.x + it.w, it.y + it.h];
+    if let Some(o) = it.clip {
+        see = [
+            see[0].max(o[0]),
+            see[1].max(o[1]),
+            see[2].min(o[2]),
+            see[3].min(o[3]),
+        ];
+    }
+    it.clip = Some(see);
+    // xoay 90° theo chiều kim đồng hồ: điểm (px, py) của trang thành (h - py, px)
+    if it.turn % 2 == 1 {
+        (it.x, it.y) = (it.x - (h - c[3]) * k, it.y - c[0] * k);
+        (it.w, it.h) = (h * k, w * k);
+    } else {
+        (it.x, it.y) = (it.x - c[0] * k, it.y - c[1] * k);
+        (it.w, it.h) = (w * k, h * k);
+    }
+}
+
+/// Đầu / chân trang: theo từng mặt giấy; riêng sách nhỏ theo từng nửa tờ. Mặt trắng thì bỏ qua.
+fn stamp(s: &mut Sheet, a: &Area, l: &Layout, sheet: usize, sheets: usize) {
+    let st = &l.stamp;
+    let inset = st.inset_mm.max(0.0) * MM;
+    let (left, right) = (a.left.max(inset), a.w - a.right.max(inset));
+    let number = |v: Option<usize>| v.map_or(0, |p| p + 1);
+    let frames: Vec<(f32, f32, usize, usize)> = if l.arrange.mode == Mode::Booklet {
+        let (mid, gap) = (a.w / 2.0, inset.max(4.0 * MM));
+        s.items
+            .iter()
+            .map(|p| {
+                let v = visible_box(p, a);
+                let (x0, x1) = if (v[0] + v[2]) / 2.0 < mid {
+                    (left, mid - gap)
+                } else {
+                    (mid + gap, right)
+                };
+                (x0, x1, p.page + 1, p.page + 1)
+            })
+            .collect()
+    } else if s.items.is_empty() {
+        vec![]
+    } else {
+        let lo = number(s.items.iter().map(|p| p.page).min());
+        let hi = number(s.items.iter().map(|p| p.page).max());
+        vec![(left, right, lo, hi)]
+    };
+    for (x0, x1, lo, hi) in frames {
+        let page = if lo == hi {
+            lo.to_string()
+        } else {
+            format!("{lo}–{hi}")
+        };
+        for (row, cells) in st.cells.iter().enumerate() {
+            let y = st.line_y(row, a);
+            let places = [
+                (Align::Left, x0),
+                (Align::Center, (x0 + x1) / 2.0),
+                (Align::Right, x1),
+            ];
+            for (cell, (align, x)) in cells.iter().zip(places) {
+                if cell.trim().is_empty() {
+                    continue;
+                }
+                let text = fill_tokens(
+                    cell,
+                    &[
+                        (&["{trang}", "{page}"], &page),
+                        (&["{tổng}", "{total}"], &l.total.to_string()),
+                        (&["{tờ}", "{sheet}"], &sheet.to_string()),
+                        (&["{số tờ}", "{sheets}"], &sheets.to_string()),
+                    ],
+                );
+                s.marks.push(Mark::Text(Text {
+                    at: [x, y],
+                    text,
+                    size: st.size,
+                    align,
+                    turn: 0,
+                }));
+            }
+        }
+    }
+}
+
+/// Thay các mã trong ngoặc nhọn, một lượt từ trái sang phải (giá trị vừa thay không bị thay tiếp).
+pub fn fill_tokens(s: &str, tokens: &[(&[&str], &str)]) -> String {
+    let mut out = String::new();
+    let mut rest = s;
+    while let Some(i) = rest.find('{') {
+        out.push_str(&rest[..i]);
+        rest = &rest[i..];
+        let hit = tokens
+            .iter()
+            .flat_map(|(names, v)| names.iter().map(move |n| (*n, *v)))
+            .find(|(n, _)| rest.starts_with(n));
+        match hit {
+            Some((n, v)) => {
+                out.push_str(v);
+                rest = &rest[n.len()..];
+            }
+            None => {
+                out.push('{');
+                rest = &rest[1..];
+            }
+        }
+    }
+    out + rest
 }
 
 fn normal(pages: &[Src], papers: &Papers, l: &Layout) -> Vec<Sheet> {
@@ -609,8 +922,11 @@ fn tile((page, w, h): Src, paper: &Paper, l: &Layout) -> Vec<Sheet> {
                 }
             }
             if ar.labels {
-                marks.push(Mark::Text {
+                marks.push(Mark::Text(Text {
                     at: [l0 + 2.0, b0 + 1.0],
+                    size: MARK_FONT,
+                    align: Align::Left,
+                    turn: 0,
                     text: format!(
                         "{} · {}{} / {}{}",
                         page + 1,
@@ -619,7 +935,7 @@ fn tile((page, w, h): Src, paper: &Paper, l: &Layout) -> Vec<Sheet> {
                         letters(rows - 1),
                         cols
                     ),
-                });
+                }));
             }
             out.push(Sheet {
                 landscape,
@@ -645,15 +961,17 @@ fn place(page: usize, w: f32, h: f32, turned: bool, a: &Area, l: &Layout) -> Pla
     let (w, h) = if turned { (h, w) } else { (w, h) };
     let (w, h) = (w.max(1.0), h.max(1.0));
     let margins = matches!(l.scaling, Scaling::FitMargins | Scaling::ReduceMargins);
+    let [t, b] = l.stamp.strips(a, false);
     let (rx, ry, rw, rh) = if margins {
+        let (t, b) = (a.top.max(t), a.bottom.max(b));
         (
             a.left,
-            a.top,
+            t,
             (a.w - a.left - a.right).max(1.0),
-            (a.h - a.top - a.bottom).max(1.0),
+            (a.h - t - b).max(1.0),
         )
     } else {
-        (0.0, 0.0, a.w, a.h)
+        (0.0, t, a.w, (a.h - t - b).max(1.0))
     };
     let fit = (rw / w).min(rh / h);
     // khổ giấy driver báo có sai số làm tròn: lệch dưới 0,2% coi như vừa khít, giữ đúng 100%

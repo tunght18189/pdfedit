@@ -5,6 +5,9 @@ const A4: (f32, f32) = (595.28, 841.89);
 
 fn layout(scaling: Scaling) -> Layout {
     Layout {
+        stamp: Stamp::default(),
+        total: 9,
+        region: None,
         arrange: Arrange::default(),
         orient: Orient::Auto,
         scaling,
@@ -190,6 +193,8 @@ fn print_to_virtual_printer_keeps_true_size() {
         copies: 2,
         collate: true,
         content: Content::All,
+        dim: 0,
+        watermark: None,
         dpi: 300,
         output: Some(out.clone()),
     };
@@ -264,7 +269,14 @@ fn encrypted_copy_and_document_only() {
             .filter(|p| p.0[0] > 200 && p.0[1] < 60 && p.0[2] < 60)
             .count()
     };
-    let shot = |c, gray| red(render::preview(&ed, 0, 200, 200, c, gray).unwrap());
+    let shot = |content, gray| {
+        let look = Look {
+            content,
+            dim: 0,
+            gray,
+        };
+        red(render::preview(&ed, 0, 200, 200, &look).unwrap())
+    };
     assert!(shot(Content::All, false) > 10_000);
     assert_eq!(shot(Content::All, true), 0, "thang xám");
     assert_eq!(shot(Content::DocOnly, false), 0);
@@ -446,7 +458,7 @@ fn tiles_cover_page_with_overlap() {
         if last { v.next_back() } else { v.next() }
     };
     near(seam(&s[0], true).unwrap(), seam(&s[1], false).unwrap());
-    let Some(Mark::Text { text, .. }) = s[1].marks.last() else {
+    let Some(Mark::Text(Text { text, .. })) = s[1].marks.last() else {
         panic!("thiếu nhãn")
     };
     assert!(text.starts_with("3 · A2 / "), "{text}");
@@ -586,6 +598,8 @@ fn print_layouts_to_virtual_printer() {
         copies: 1,
         collate: true,
         content: Content::All,
+        dim: 0,
+        watermark: None,
         dpi: 300,
         output: Some(out.clone()),
     };
@@ -649,6 +663,318 @@ fn print_layouts_to_virtual_printer() {
     if std::env::var_os("PDFEDIT_KEEP").is_some() {
         println!("giữ {}", out.display());
     } else {
+        let _ = std::fs::remove_file(&out);
+    }
+}
+
+fn texts(s: &Sheet) -> Vec<&Text> {
+    s.marks
+        .iter()
+        .filter_map(|m| match m {
+            Mark::Text(t) => Some(t),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn region_shows_only_part_of_page() {
+    let papers = Papers::default();
+    // vùng 100×50 pt, bắt đầu ở (200, 300)
+    let region = [200.0, 300.0, 300.0, 350.0];
+    for m in [Mode::Normal, Mode::NUp, Mode::Booklet, Mode::Tile] {
+        let mut l = mode(m);
+        l.scaling = Scaling::Actual;
+        l.region = Some(region);
+        let s = plan(&a4s(1), &papers, &l);
+        let (p, k) = (s[0].items[0], s[0].items[0].scale);
+        let c = p.clip.unwrap();
+        near((c[2] - c[0]) / k, 100.0);
+        near((c[3] - c[1]) / k, 50.0);
+        near((c[0] - p.x) / k, 200.0);
+        near((c[1] - p.y) / k, 300.0);
+        near(p.w / k, A4.0);
+        assert!(!s[0].overflows(&papers));
+    }
+    // nội dung xoay 90°: (px, py) -> (h - py, px)
+    let mut l = layout(Scaling::Actual);
+    l.duplex = true;
+    l.region = Some([0.0, 0.0, 100.0, 50.0]);
+    let pages = [(0, 90.0, 400.0), (1, A4.0, A4.1)];
+    let s = plan(&pages, &papers, &l); // trang 0 cắt còn 90×50 (ngang), trang 1 là 100×50
+    assert_eq!([s[0].items[0].turn, s[1].items[0].turn], [0, 0]);
+    let pages = [(0, 40.0, 400.0), (1, A4.0, A4.1)];
+    let p = plan(&pages, &papers, &l)[1].items[0]; // trang đầu dọc: trang 1 phải xoay
+    assert_eq!(p.turn, 1);
+    let c = p.clip.unwrap();
+    near(c[2] - c[0], 50.0);
+    near(c[3] - c[1], 100.0);
+    near(p.x + p.w, c[2]); // góc trên-trái của trang nằm ở góc trên-phải
+    near(p.y, c[1]);
+    // vùng lớn hơn giấy ở 100% phải báo bị cắt; vùng nằm ngoài trang thì bỏ trang
+    l.region = Some([0.0, 0.0, 880.0, 100.0]);
+    assert!(plan(&[(0, 900.0, 900.0)], &papers, &l)[0].overflows(&papers));
+    l.region = Some([700.0, 0.0, 800.0, 100.0]);
+    assert_eq!(
+        plan(&[(0, 900.0, 900.0), (1, A4.0, A4.1)], &papers, &l).len(),
+        1
+    );
+}
+
+#[test]
+fn header_footer_text_and_space() {
+    let papers = Papers::default();
+    let mut l = layout(Scaling::ReducePaper);
+    l.total = 12;
+    l.stamp.on = true;
+    l.stamp.cells[0][2] = "tờ {tờ}/{số tờ} {lạ}".into();
+    let s = plan(&a4s(3), &papers, &l);
+    let t = texts(&s[1]);
+    assert_eq!(t[0].text, "tờ 2/3 {lạ}");
+    assert_eq!((t[0].align, t[1].align), (Align::Right, Align::Center));
+    assert_eq!(t[1].text, "2/12");
+    // trang được thu nhỏ để không nằm dưới chữ
+    let p = s[1].items[0];
+    assert!(p.scale < 1.0);
+    assert!(p.y >= t[0].at[1] + t[0].size && p.y + p.h <= t[1].at[1]);
+    l.stamp.reserve = false;
+    assert_eq!(plan(&a4s(3), &papers, &l)[1].items[0].scale, 1.0);
+    l.stamp.reserve = true;
+    // nhiều trang / tờ: dải số trang; các bố cục khác không đè chữ
+    l.arrange.mode = Mode::NUp;
+    assert_eq!(texts(&plan(&a4s(3), &papers, &l)[0])[1].text, "1–2/12");
+    for m in [Mode::NUp, Mode::Booklet, Mode::Tile] {
+        l.arrange.mode = m;
+        l.arrange.tile_percent = 200.0;
+        for s in plan(&a4s(5), &papers, &l) {
+            let a = papers.main.area(s.landscape);
+            for (p, t) in s
+                .items
+                .iter()
+                .flat_map(|p| texts(&s).into_iter().map(move |t| (p, t)))
+            {
+                let v = visible_box(p, a);
+                assert!(
+                    t.at[1] + t.size <= v[1] + 0.1 || t.at[1] >= v[3] - 0.1,
+                    "{m:?} {t:?} {v:?}"
+                );
+            }
+        }
+    }
+    // sách nhỏ: mỗi nửa tờ một số trang, mặt trắng thì không có
+    l.arrange.mode = Mode::Booklet;
+    l.stamp.cells[0][2].clear();
+    let s = plan(&a4s(5), &papers, &l);
+    let all: Vec<Vec<&str>> = s
+        .iter()
+        .map(|s| texts(s).iter().map(|t| t.text.as_str()).collect())
+        .collect();
+    assert_eq!(
+        all,
+        [
+            vec!["1/12"],
+            vec!["2/12"],
+            vec!["3/12"],
+            vec!["4/12", "5/12"]
+        ]
+    );
+    // xoay 180° thì chữ xoay theo
+    let r = arrange_back(&s, false, true, &papers);
+    assert_eq!(texts(&r[0])[0].turn, 2);
+}
+
+#[test]
+fn watermark_fits_its_box() {
+    let mut w = Watermark {
+        percent: 100.0,
+        ..Default::default()
+    };
+    for angle in [0.0, 45.0, 90.0, -30.0] {
+        w.angle = angle;
+        for unit in [0.6, 4.0, 20.0] {
+            let s = w.font_size(500.0, 700.0, unit);
+            let (sin, cos) = f32::to_radians(angle).sin_cos();
+            let bw = s * (unit * cos.abs() + sin.abs());
+            let bh = s * (unit * sin.abs() + cos.abs());
+            assert!(bw <= 500.5 && bh <= 700.5 && (bw > 499.0 || bh > 699.0));
+        }
+    }
+    let mut band = render::Band {
+        w: 2,
+        h: 1,
+        stride: 8,
+        data: vec![255; 8],
+    };
+    render::blend_mask(
+        &mut band,
+        &[0, 0, 0, 255, 255, 255, 0, 0],
+        [255, 0, 0],
+        50.0,
+    );
+    assert_eq!(band.data[3..6], [255; 3]);
+    assert!((126..=129).contains(&band.data[0]) && band.data[2] == 255);
+}
+
+/// Chỉ chú thích / làm mờ nội dung: đo màu trên ảnh, và tài liệu gốc không đổi.
+#[test]
+fn markups_only_and_dim() {
+    use crate::engine::{AnnotKind, AnnotSpec, Editor, init_pdfium};
+    use pdfium_render::prelude::*;
+    let Ok(pdfium) = init_pdfium() else {
+        eprintln!("bỏ qua: không nạp được PDFium");
+        return;
+    };
+    // nội dung: khối đen nửa trên; chú thích: khối đỏ nửa dưới
+    let mut doc = pdfium.create_new_pdf().unwrap();
+    let size = PdfPagePaperSize::Custom(PdfPoints::new(200.0), PdfPoints::new(200.0));
+    let mut page = doc.pages_mut().create_page_at_end(size).unwrap();
+    let r = PdfRect::new_from_values(110.0, 10.0, 190.0, 190.0);
+    page.objects_mut()
+        .create_path_object_rect(r, None, None, Some(PdfColor::new(0, 0, 0, 255)))
+        .unwrap();
+    drop(page);
+    let path = std::env::temp_dir().join(format!("pdfedit-look-{}.pdf", std::process::id()));
+    doc.save_to_file(&path).unwrap();
+    let mut ed = Editor::open(pdfium, &path).unwrap();
+    let _ = std::fs::remove_file(&path);
+    let mut a = AnnotSpec::new(AnnotKind::Rect, AnnotKind::Rect.default_style());
+    a.pts = vec![[10.0, 10.0], [190.0, 90.0]]; // toạ độ trang, gốc dưới-trái
+    a.style.fill = Some([255, 0, 0]);
+    a.style.opacity = 1.0;
+    ed.add_annot(0, &a).unwrap();
+    let shot = |content, dim| {
+        let look = Look {
+            content,
+            dim,
+            gray: false,
+        };
+        let i = render::preview(&ed, 0, 200, 200, &look).unwrap();
+        (i.get_pixel(100, 50).0, i.get_pixel(100, 150).0)
+    };
+    let (black, red, white) = ([0, 0, 0, 255], [255, 0, 0, 255], [255; 4]);
+    assert_eq!(shot(Content::All, 0), (black, red));
+    assert_eq!(shot(Content::MarkupsOnly, 0), (white, red));
+    assert_eq!(shot(Content::DocOnly, 0), (black, white));
+    let (c, m) = shot(Content::All, 60);
+    assert!((150..=156).contains(&c[0]), "{c:?}");
+    assert_eq!(m, red);
+    assert_eq!(
+        shot(Content::All, 0),
+        (black, red),
+        "tài liệu gốc giữ nguyên"
+    );
+}
+
+/// Vùng in, chữ chìm, đầu / chân trang: in ra máy in ảo, đo vị trí, lưu ảnh nếu PDFEDIT_KEEP.
+#[cfg(windows)]
+#[test]
+#[ignore = "cần máy in ảo Microsoft Print to PDF"]
+fn print_region_and_watermark_to_virtual_printer() {
+    use pdfium_render::prelude::*;
+    let pdfium = crate::engine::init_pdfium().unwrap();
+    let mut doc = pdfium.create_new_pdf().unwrap();
+    let size = PdfPagePaperSize::Custom(PdfPoints::new(210.0 * MM), PdfPoints::new(297.0 * MM));
+    let mut page = doc.pages_mut().create_page_at_end(size).unwrap();
+    // khung xanh 50×50 mm, cách trái 100, trên 100
+    let r = PdfRect::new_from_values(147.0 * MM, 100.0 * MM, 197.0 * MM, 150.0 * MM);
+    page.objects_mut()
+        .create_path_object_rect(r, None, None, Some(PdfColor::new(0, 0, 255, 255)))
+        .unwrap();
+    drop(page);
+    let device = Device {
+        printer: "Microsoft Print to PDF".into(),
+        paper: Some(9),
+        ..Default::default()
+    };
+    let papers = main_only(gdi::info(&device, &[]).unwrap().metrics);
+    let src = [(0, 210.0 * MM, 297.0 * MM)];
+    let mut l = layout(Scaling::Actual);
+    l.stamp.on = true;
+    l.stamp.cells[0][0] = "Phiếu xuất kho số 0123".into();
+    let whole = plan(&src, &papers, &l);
+    // vùng 100×100 mm quanh khung: khung phải nằm ở 25..75 mm của vùng, vùng nằm giữa giấy
+    let mut l2 = layout(Scaling::Actual);
+    l2.region = Some([75.0 * MM, 75.0 * MM, 175.0 * MM, 175.0 * MM]);
+    let part = plan(&src, &papers, &l2);
+    let turned = arrange_back(&whole, false, true, &papers);
+    let out = std::env::temp_dir().join(format!("pdfedit-print-c-{}.pdf", std::process::id()));
+    let job = Job {
+        title: "PdfEdit test".into(),
+        device,
+        sheets: [whole, part, turned].concat(),
+        copies: 1,
+        collate: true,
+        content: Content::All,
+        dim: 0,
+        watermark: Some(Watermark {
+            on: true,
+            color: [255, 0, 0],
+            opacity: 40.0,
+            ..Default::default()
+        }),
+        dpi: 200,
+        output: Some(out.clone()),
+    };
+    assert!(gdi::print(&doc, &job, |_, _| true).unwrap());
+    let mut res = None;
+    for _ in 0..60 {
+        std::thread::sleep(std::time::Duration::from_millis(250));
+        res = std::fs::read(&out)
+            .ok()
+            .and_then(|b| pdfium.load_pdf_from_byte_vec(b, None).ok());
+        if res.is_some() {
+            break;
+        }
+    }
+    let res = res.expect("không có file kết quả");
+    let keep = std::env::var_os("PDFEDIT_KEEP").is_some();
+    // khung [x0, y0, x1, y1] (mm) của các pixel thoả điều kiện
+    let bounds = |i: i32, hit: fn([u8; 4]) -> bool| {
+        let k = 5.0;
+        let cfg = PdfRenderConfig::new().set_fixed_size((210.0 * k) as i32, (297.0 * k) as i32);
+        let p = res.pages().get(i).unwrap();
+        let img = p.render_with_config(&cfg).unwrap().as_image().unwrap();
+        if keep {
+            let _ = img.save(out.with_extension(format!("{i}.png")));
+        }
+        let mut b = [f32::MAX, f32::MAX, 0.0f32, 0.0f32];
+        for (x, y, c) in img.to_rgba8().enumerate_pixels() {
+            if hit(c.0) {
+                let (x, y) = (x as f32 / k, y as f32 / k);
+                b = [b[0].min(x), b[1].min(y), b[2].max(x), b[3].max(y)];
+            }
+        }
+        println!("mặt {i}: {b:?}");
+        b
+    };
+    let blue = |c: [u8; 4]| c[2] > 130 && c[0] < 130 && c[1] < 60;
+    let red = |c: [u8; 4]| c[0] > 220 && c[1] < 190 && c[2] < 190;
+    let black = |c: [u8; 4]| c[0] < 90 && c[1] < 90 && c[2] < 90;
+    let ok = |got: [f32; 4], want: [f32; 4], tol: f32| {
+        for k in 0..4 {
+            assert!((got[k] - want[k]).abs() < tol, "{got:?}, cần {want:?}");
+        }
+    };
+    // vùng in giữa giấy: từ (55, 98.5); khung ở +25 mm
+    ok(bounds(1, blue), [80.0, 123.5, 130.0, 173.5], 0.6);
+    // chữ chìm nằm gọn trong vùng, tâm trùng tâm vùng
+    let w = bounds(1, red);
+    assert!(w[0] >= 55.0 && w[1] >= 98.0 && w[2] <= 155.5 && w[3] <= 199.0);
+    assert!(((w[0] + w[2]) / 2.0 - 105.0).abs() < 4.0, "{w:?}");
+    assert!(((w[1] + w[3]) / 2.0 - 148.5).abs() < 4.0, "{w:?}");
+    // đầu trang ở trên cùng bên trái, số trang ở dưới giữa; xoay 180° thì đối xứng
+    let t = bounds(0, black);
+    assert!(
+        (t[0] - 8.0).abs() < 1.5 && t[1] < 12.0 && t[3] > 280.0,
+        "{t:?}"
+    );
+    let u = bounds(2, black);
+    ok(
+        u,
+        [210.0 - t[2], 297.0 - t[3], 210.0 - t[0], 297.0 - t[1]],
+        0.8,
+    );
+    if !keep {
         let _ = std::fs::remove_file(&out);
     }
 }

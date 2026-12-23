@@ -1,6 +1,6 @@
 //! Render một phần trang PDF ở độ phân giải máy in, từng dải một để không tốn bộ nhớ.
 
-use super::{Content, Placed};
+use super::{Content, Look, Placed};
 use crate::engine::Doc;
 use anyhow::{Result, anyhow};
 use pdfium_render::prelude::*;
@@ -82,19 +82,78 @@ impl<'a> RawPage<'a> {
         f as i32
     }
 
+    /// Bỏ nội dung trang khỏi bộ nhớ (không ghi vào tài liệu), để chỉ còn chú thích.
+    fn drop_content(&self) {
+        unsafe {
+            for i in (0..self.b.FPDFPage_CountObjects(self.page)).rev() {
+                let o = self.b.FPDFPage_GetObject(self.page, i);
+                if !o.is_null() && self.b.FPDFPage_RemoveObject(self.page, o) != 0 {
+                    self.b.FPDFPageObj_Destroy(o);
+                }
+            }
+        }
+    }
+
+    /// Ẩn / hiện chú thích bằng cờ. `flags` = cờ gốc; `show(là trường biểu mẫu)`.
+    fn show_annots(&self, flags: &[i32], show: impl Fn(bool) -> bool) {
+        unsafe {
+            for (i, &f) in flags.iter().enumerate() {
+                let a = self.b.FPDFPage_GetAnnot(self.page, i as i32);
+                if a.is_null() {
+                    continue;
+                }
+                let widget = self.b.FPDFAnnot_GetSubtype(a) == FPDF_ANNOT_WIDGET as i32;
+                let f = if show(widget) {
+                    f
+                } else {
+                    f | FPDF_ANNOT_FLAG_HIDDEN as i32
+                };
+                self.b.FPDFAnnot_SetFlags(a, f);
+                self.b.FPDFPage_CloseAnnot(a);
+            }
+        }
+    }
+
+    fn annot_flags(&self) -> Vec<i32> {
+        unsafe {
+            (0..self.b.FPDFPage_GetAnnotCount(self.page))
+                .map(|i| {
+                    let a = self.b.FPDFPage_GetAnnot(self.page, i);
+                    if a.is_null() {
+                        return 0;
+                    }
+                    let f = self.b.FPDFAnnot_GetFlags(a);
+                    self.b.FPDFPage_CloseAnnot(a);
+                    f
+                })
+                .collect()
+        }
+    }
+
     pub fn render(&self, v: &View) -> Result<Band> {
         if v.w <= 0 || v.h <= 0 {
             return Err(anyhow!("Vùng in rỗng"));
         }
         let stride = (v.w as usize * 3).next_multiple_of(4);
-        let mut data = vec![255u8; stride * v.h as usize];
+        let mut band = Band {
+            w: v.w,
+            h: v.h,
+            stride,
+            data: vec![255u8; stride * v.h as usize],
+        };
+        self.render_over(v, &mut band)?;
+        Ok(band)
+    }
+
+    /// Vẽ đè lên ảnh đã có.
+    fn render_over(&self, v: &View, band: &mut Band) -> Result<()> {
         unsafe {
             let bmp = self.b.FPDFBitmap_CreateEx(
                 v.w,
                 v.h,
                 FPDFBitmap_BGR as i32,
-                data.as_mut_ptr() as *mut _,
-                stride as i32,
+                band.data.as_mut_ptr() as *mut _,
+                band.stride as i32,
             );
             if bmp.is_null() {
                 return Err(anyhow!("Không tạo được ảnh {}×{}", v.w, v.h));
@@ -111,12 +170,74 @@ impl<'a> RawPage<'a> {
             );
             self.b.FPDFBitmap_Destroy(bmp);
         }
-        Ok(Band {
-            w: v.w,
-            h: v.h,
-            stride,
-            data,
-        })
+        Ok(())
+    }
+}
+
+/// Trang đã chuẩn bị theo `Look`. CHỈ dùng trên bản sao để in: có thể sửa chú thích của tài liệu.
+pub struct Art<'a> {
+    page: RawPage<'a>,
+    /// làm mờ: trang chỉ còn chú thích, cờ gốc của chú thích, và tỉ lệ mờ
+    over: Option<(RawPage<'a>, Vec<i32>, u8)>,
+}
+
+impl<'a> Art<'a> {
+    pub fn open(doc: &'a Doc, page: usize, look: &Look) -> Result<Self> {
+        let p = RawPage::open(doc, page)?;
+        let mut over = None;
+        match look.content {
+            Content::All if look.dim > 0 => {
+                let o = RawPage::open(doc, page)?;
+                o.drop_content();
+                let flags = o.annot_flags();
+                over = Some((o, flags, look.dim));
+            }
+            Content::All => {}
+            Content::DocOnly => p.strip_markups(),
+            Content::MarkupsOnly => {
+                p.drop_content();
+                p.show_annots(&p.annot_flags(), |widget| !widget);
+            }
+        }
+        Ok(Art { page: p, over })
+    }
+
+    pub fn render(&self, v: &View) -> Result<Band> {
+        let Some((over, flags, dim)) = &self.over else {
+            return self.page.render(v);
+        };
+        // hai lần mở trang dùng chung danh sách chú thích nên ẩn / hiện bằng cờ giữa hai lượt vẽ
+        over.show_annots(flags, |widget| widget);
+        let mut band = self.page.render(v)?;
+        let keep = 100 - *dim as u32;
+        for c in &mut band.data {
+            *c = 255 - ((255 - *c as u32) * keep / 100) as u8;
+        }
+        over.show_annots(flags, |widget| !widget);
+        over.render_over(v, &mut band)?;
+        over.show_annots(flags, |_| true);
+        Ok(band)
+    }
+}
+
+/// Trộn chữ chìm vào ảnh. `mask`: ảnh cùng cỡ, chữ đen trên nền trắng.
+pub fn blend_mask(band: &mut Band, mask: &[u8], color: [u8; 3], opacity: f32) {
+    let bgr = [color[2], color[1], color[0]];
+    let k = (opacity.clamp(0.0, 100.0) * 2.56) as i32;
+    for (row, m) in band
+        .data
+        .chunks_mut(band.stride)
+        .zip(mask.chunks(band.stride))
+    {
+        for x in 0..band.w as usize {
+            let a = (255 - m[x * 3] as i32) * k / 255;
+            if a > 0 {
+                for c in 0..3 {
+                    let v = row[x * 3 + c] as i32;
+                    row[x * 3 + c] = (v + (bgr[c] as i32 - v) * a / 256) as u8;
+                }
+            }
+        }
     }
 }
 
@@ -126,8 +247,7 @@ pub fn preview(
     page: usize,
     w: u32,
     h: u32,
-    content: Content,
-    gray: bool,
+    look: &Look,
 ) -> Result<image::RgbaImage> {
     let v = View {
         full: (w as i32, h as i32),
@@ -136,15 +256,13 @@ pub fn preview(
         w: w as i32,
         h: h as i32,
         turn: 0,
-        gray,
+        gray: look.gray,
     };
-    let band = if content == Content::DocOnly {
-        // xoá chú thích trên bản sao một trang, không đụng tài liệu đang mở
+    let band = if look.content != Content::All || look.dim > 0 {
+        // làm trên bản sao một trang, không đụng tài liệu đang mở
         let bytes = ed.pages_to_bytes(&[page])?;
         let copy = ed.pdfium.load_pdf_from_byte_vec(bytes, None)?;
-        let p = RawPage::open(&copy, 0)?;
-        p.strip_markups();
-        p.render(&v)?
+        Art::open(&copy, 0, look)?.render(&v)?
     } else {
         RawPage::open(&ed.doc, page)?.render(&v)?
     };

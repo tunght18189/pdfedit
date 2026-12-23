@@ -11,7 +11,9 @@ pub mod render;
 mod tests;
 pub mod worker;
 
-pub use plan::{Area, Arrange, Mode, Orient, Paper, Papers, Placed, Scaling, Sheet, Subset};
+pub use plan::{
+    Area, Arrange, Mode, Orient, Paper, Papers, Placed, Scaling, Sheet, Stamp, Subset, Watermark,
+};
 
 use serde::{Deserialize, Serialize};
 
@@ -41,6 +43,8 @@ pub enum Content {
     All,
     /// chỉ tài liệu: bỏ chú thích, giữ trường biểu mẫu và chữ ký
     DocOnly,
+    /// chỉ chú thích, trên nền trắng
+    MarkupsOnly,
 }
 
 /// Lựa chọn in được nhớ trong `settings.json`. Số bản và khoảng trang cố ý không nhớ
@@ -68,6 +72,11 @@ pub struct PrintSettings {
     /// hai mặt thủ công: xấp giấy nạp lại bị ngược thứ tự / ngược đầu
     pub back_reversed: bool,
     pub back_turned: bool,
+    /// làm mờ nội dung trang để nổi chú thích
+    pub dim: bool,
+    pub dim_percent: u8,
+    pub stamp: Stamp,
+    pub watermark: Watermark,
 }
 
 impl Default for PrintSettings {
@@ -90,8 +99,35 @@ impl Default for PrintSettings {
             arrange: Arrange::default(),
             back_reversed: false,
             back_turned: false,
+            dim: false,
+            dim_percent: 60,
+            stamp: Stamp::default(),
+            watermark: Watermark::default(),
         }
     }
+}
+
+impl PrintSettings {
+    pub fn look(&self) -> Look {
+        Look {
+            content: self.content,
+            dim: if self.dim && self.content == Content::All {
+                self.dim_percent.min(95)
+            } else {
+                0
+            },
+            gray: self.gray,
+        }
+    }
+}
+
+/// Trang được vẽ thế nào, dùng chung cho xem trước và in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub struct Look {
+    pub content: Content,
+    /// % làm mờ nội dung trang (chú thích giữ nguyên); 0 = không
+    pub dim: u8,
+    pub gray: bool,
 }
 
 /// Thiết lập máy in cho một lệnh in / một lần hỏi thông tin.
@@ -157,6 +193,8 @@ pub struct Job {
     pub copies: u32,
     pub collate: bool,
     pub content: Content,
+    pub dim: u8,
+    pub watermark: Option<Watermark>,
     pub dpi: u32,
     /// ghi ra file thay vì cổng máy in (dùng cho kiểm thử tự động)
     pub output: Option<std::path::PathBuf>,

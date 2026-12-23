@@ -7,11 +7,12 @@
 use super::App;
 use super::i18n::tr;
 use super::pageops::parse_range;
+use super::view;
 use eframe::egui::{self, Color32, Pos2, Rect, TextureHandle, Vec2, pos2, vec2};
-use pdfedit::print::plan::{self, Arrange, Layout, Mark, Mode, Order, Papers, Shape, Sheet};
+use pdfedit::print::plan::{self, Align, Arrange, Layout, Mark, Mode, Order, Papers, Shape, Sheet};
 use pdfedit::print::worker::{self, Event, Request, Running};
 use pdfedit::print::{
-    self, Content, Device, Duplex, Job, LOW_QUALITY_DPI, Orient, Permission, PrintSettings,
+    self, Content, Device, Duplex, Job, LOW_QUALITY_DPI, Look, Orient, Permission, PrintSettings,
     PrinterInfo, Scaling, Subset,
 };
 use std::sync::Arc;
@@ -26,8 +27,8 @@ enum Scope {
     Range,
 }
 
-/// Điều kiện để dùng lại ảnh xem trước: (tài liệu, trang, phiên bản trang, rộng, cao, nội dung, xám).
-type TexKey = (u64, usize, u64, u32, u32, Content, bool);
+/// Điều kiện để dùng lại ảnh xem trước: (tài liệu, trang, phiên bản trang, rộng, cao, cách vẽ).
+type TexKey = (u64, usize, u64, u32, u32, Look);
 
 enum Asking {
     List,
@@ -64,6 +65,10 @@ struct Back {
 #[derive(Default)]
 pub struct PrintUi {
     pub open: bool,
+    /// hộp thoại tạm ẩn để người dùng kéo khung vùng in trên trang
+    pub picking: bool,
+    /// vùng in: [trái, trên, phải, dưới], point, toạ độ hiển thị của trang
+    region: Option<[f32; 4]>,
     doc_id: u64,
     set: PrintSettings,
     scope: Scope,
@@ -264,8 +269,28 @@ impl PrintUi {
         Ok(())
     }
 
-    fn layout(&self) -> Layout {
+    /// `title`, `total`: tên file và số trang cho đầu / chân trang.
+    fn layout(&self, title: &str, total: usize) -> Layout {
+        let mut stamp = self.set.stamp.clone();
+        let now = chrono::Local::now();
+        let (date, time) = (
+            now.format("%d/%m/%Y").to_string(),
+            now.format("%H:%M").to_string(),
+        );
+        for cell in stamp.cells.iter_mut().flatten() {
+            *cell = plan::fill_tokens(
+                cell,
+                &[
+                    (&["{file}"], title),
+                    (&["{ngày}", "{date}"], &date),
+                    (&["{giờ}", "{time}"], &time),
+                ],
+            );
+        }
         Layout {
+            stamp,
+            total,
+            region: self.region,
             arrange: self.set.arrange,
             orient: self.set.orient,
             scaling: self.set.scaling,
@@ -352,6 +377,7 @@ fn subset_label(s: Subset) -> &'static str {
 fn content_label(c: Content) -> &'static str {
     match c {
         Content::All => tr("Tài liệu và chú thích", "Document and markups"),
+        Content::MarkupsOnly => tr("Chỉ chú thích", "Markups only"),
         Content::DocOnly => tr("Chỉ tài liệu (bỏ chú thích)", "Document only"),
     }
 }
@@ -450,6 +476,14 @@ impl App {
             p.set = self.settings.print.clone();
             // bố cục không nhớ, để lần sau không in nhầm thành sách nhỏ
             p.set.arrange.mode = Mode::Normal;
+            // tương tự với những thứ làm bản in khác hẳn tài liệu; chữ đã nhập thì vẫn nhớ
+            p.set.stamp.on = false;
+            p.set.watermark.on = false;
+            p.set.dim = false;
+            if p.set.content == Content::MarkupsOnly {
+                p.set.content = Content::All;
+            }
+            p.region = None;
             p.shape = Shape::All;
             p.scope = Scope::All;
             p.range.clear();
@@ -463,6 +497,47 @@ impl App {
             p.ask(ctx, Asking::List, Request::List);
         }
         p.open = true;
+        p.picking = false;
+    }
+
+    /// Người dùng vừa kéo xong khung vùng in.
+    pub(super) fn picked_print_region(&mut self, page: usize, region: &pdfedit::geom::Region) {
+        let doc_id = self.print.doc_id;
+        let same = cur_ref!(self).is_some_and(|(t, _)| t.doc == doc_id);
+        let r = self
+            .docs
+            .iter()
+            .find(|d| d.id == doc_id && same)
+            .and_then(|d| view::page_to_display(&d.ed, page, &region.bbox()));
+        if let Some(r) = r {
+            self.print.set_region(page, r);
+        }
+        self.print.picking = false;
+    }
+
+    /// Dải nhắc khi đang chọn vùng in.
+    fn picking_hint(&mut self, ctx: &egui::Context) {
+        let doc_id = self.print.doc_id;
+        if !cur_ref!(self).is_some_and(|(t, _)| t.doc == doc_id) {
+            self.print.picking = false; // đã chuyển sang tài liệu khác
+            return;
+        }
+        egui::Area::new(egui::Id::unique("print_pick"))
+            .anchor(egui::Align2::CENTER_BOTTOM, vec2(0.0, -48.0))
+            .order(egui::Order::Foreground)
+            .show(ctx, |ui| {
+                egui::Frame::popup(ui.style()).show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(tr(
+                            "Kéo khung quanh vùng cần in trên trang.",
+                            "Drag a box around the area to print.",
+                        ));
+                        if ui.button(tr("Huỷ (Esc)", "Cancel (Esc)")).clicked() {
+                            self.print.picking = false;
+                        }
+                    });
+                });
+            });
     }
 
     pub(super) fn print_window(&mut self, ctx: &egui::Context) {
@@ -471,20 +546,29 @@ impl App {
         if !self.print.open {
             return;
         }
+        if self.print.picking {
+            self.picking_hint(ctx);
+            return;
+        }
         let doc_id = self.print.doc_id;
         let view = self
             .panes
             .get(self.focus)
             .and_then(|p| p.tabs.get(p.active))
             .filter(|t| t.doc == doc_id)
-            .map(|t| (t.page, t.selected_pages()));
+            .map(|t| {
+                let doc = self.docs.iter().find(|d| d.id == doc_id);
+                let seen = doc.and_then(|d| view::visible_region(t, &d.ed));
+                (t.page, t.selected_pages(), seen)
+            });
         let Some(doc) = self.docs.iter().find(|d| d.id == doc_id) else {
             self.print.open = false;
             return;
         };
         let n = doc.ed.page_count();
         // chuyển sang tab khác khi hộp thoại đang mở: vẫn in tài liệu ban đầu
-        let (cur_page, selected) = view.unwrap_or((0, vec![0]));
+        let can_pick = view.is_some();
+        let (cur_page, selected, seen) = view.unwrap_or((0, vec![0], None));
         let low = print::permission(&doc.ed) == Permission::LowQuality;
         let title = doc.title();
         let p = &mut self.print;
@@ -517,6 +601,10 @@ impl App {
             && let Some(i) = &p.info
         {
             for &(_, w, h) in &sized {
+                let (w, h) = match p.region.map(|r| plan::crop(&r, w, h)) {
+                    Some(Some(c)) => (c[2] - c[0], c[3] - c[1]),
+                    _ => (w, h),
+                };
                 if let Some(id) = plan::match_size(i.sizes.iter().copied(), &i.metrics, w, h)
                     && !want.contains(&id)
                 {
@@ -534,7 +622,7 @@ impl App {
                 .filter(|x| want.contains(&x.0))
                 .collect(),
         });
-        let sheets = plan::plan(&sized, &papers, &p.layout());
+        let sheets = plan::plan(&sized, &papers, &p.layout(&title, n));
         p.sheet = p.sheet.min(sheets.len().saturating_sub(1));
         let cut = sheets.iter().filter(|s| s.overflows(&papers)).count();
 
@@ -559,7 +647,15 @@ impl App {
                             .max_height((ctx.content_rect().height() - 170.0).max(200.0))
                             .show(ui, |ui| {
                                 ui.add_enabled_ui(!asking_props, |ui| {
-                                    props = p.controls(ui, cur_page, n, &selected, low);
+                                    props = p.controls(
+                                        ui,
+                                        cur_page,
+                                        n,
+                                        &selected,
+                                        low,
+                                        can_pick.then_some(seen),
+                                    );
+                                    p.extras(ui);
                                 });
                             });
                     });
@@ -644,6 +740,7 @@ impl App {
                             p.reverse = false;
                             p.subset = Subset::All;
                             p.shape = Shape::All;
+                            p.region = None;
                         }
                         if p.query.is_some() {
                             ui.spinner();
@@ -685,7 +782,9 @@ impl App {
             sheets,
             copies: p.copies,
             collate: p.set.collate,
-            content: p.set.content,
+            content: p.set.look().content,
+            dim: p.set.look().dim,
+            watermark: Some(p.set.watermark.clone()).filter(|w| w.shown()),
             dpi: if low {
                 p.set.dpi.min(LOW_QUALITY_DPI)
             } else {
@@ -900,6 +999,7 @@ impl PrintUi {
         n: usize,
         selected: &[usize],
         low: bool,
+        pick: Option<Option<(usize, [f32; 4])>>,
     ) -> bool {
         let mut props = false;
         heading(ui, tr("Máy in", "Printer"));
@@ -1026,6 +1126,45 @@ impl PrintUi {
             );
         });
         ui.checkbox(&mut self.reverse, tr("Đảo thứ tự", "Reverse order"));
+        ui.horizontal(|ui| {
+            ui.label(match &self.region {
+                None => tr("Vùng in: cả trang", "Print area: whole page").to_string(),
+                Some(r) => format!(
+                    "{} {:.0} × {:.0} mm",
+                    tr("Vùng in:", "Print area:"),
+                    (r[2] - r[0]) / print::MM,
+                    (r[3] - r[1]) / print::MM
+                ),
+            });
+            ui.add_enabled_ui(pick.is_some(), |ui| {
+                self.picking = ui
+                    .button(tr("Kéo khung…", "Draw…"))
+                    .on_hover_text(tr(
+                        "Chọn một vùng trên trang. Vùng áp dụng cho mọi trang được in.",
+                        "Pick an area on the page. It applies to every printed page.",
+                    ))
+                    .clicked();
+            });
+            let seen = pick.flatten();
+            if ui
+                .add_enabled(
+                    seen.is_some(),
+                    egui::Button::new(tr("Vùng đang xem", "Current view")),
+                )
+                .clicked()
+                && let Some((page, r)) = seen
+            {
+                self.set_region(page, r);
+            }
+            if self.region.is_some()
+                && ui
+                    .button("✕")
+                    .on_hover_text(tr("In cả trang", "Print whole pages"))
+                    .clicked()
+            {
+                self.region = None;
+            }
+        });
 
         heading(ui, tr("Giấy", "Paper"));
         ui.horizontal(|ui| {
@@ -1101,7 +1240,7 @@ impl PrintUi {
                 "print_content",
                 220.0,
                 &mut self.set.content,
-                &[Content::All, Content::DocOnly],
+                &[Content::All, Content::DocOnly, Content::MarkupsOnly],
                 content_label,
             );
             ui.add_enabled_ui(!low, |ui| {
@@ -1122,6 +1261,156 @@ impl PrintUi {
             ));
         });
         props
+    }
+
+    /// Đặt vùng in lấy từ một trang; ban đầu chỉ in trang đó.
+    fn set_region(&mut self, page: usize, r: [f32; 4]) {
+        self.region = Some(r);
+        self.scope = Scope::Range;
+        self.range = (page + 1).to_string();
+        self.subset = Subset::All;
+        self.shape = Shape::All;
+        self.sheet = 0;
+    }
+
+    /// Làm mờ, đầu / chân trang, chữ chìm.
+    fn extras(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            ui.add_enabled_ui(self.set.content == Content::All, |ui| {
+                ui.checkbox(
+                    &mut self.set.dim,
+                    tr(
+                        "Làm mờ nội dung, nổi chú thích",
+                        "Dim content, keep markups",
+                    ),
+                );
+                if self.set.dim {
+                    ui.add(
+                        egui::DragValue::new(&mut self.set.dim_percent)
+                            .range(10..=95)
+                            .suffix(" %"),
+                    );
+                }
+            });
+        });
+        let st = &mut self.set.stamp;
+        ui.checkbox(&mut st.on, tr("Đầu / chân trang", "Header / footer"));
+        if st.on {
+            ui.indent("print_stamp", |ui| {
+                egui::Grid::new("print_stamp_grid")
+                    .num_columns(4)
+                    .show(ui, |ui| {
+                        ui.label("");
+                        ui.weak(tr("Trái", "Left"));
+                        ui.weak(tr("Giữa", "Centre"));
+                        ui.weak(tr("Phải", "Right"));
+                        ui.end_row();
+                        for (cells, name) in st
+                            .cells
+                            .iter_mut()
+                            .zip([tr("Đầu", "Header"), tr("Chân", "Footer")])
+                        {
+                            ui.label(name);
+                            for c in cells {
+                                ui.add_sized([96.0, 22.0], egui::TextEdit::singleline(c));
+                            }
+                            ui.end_row();
+                        }
+                    });
+                ui.weak(tr(
+                    "Mã: {trang} {tổng} {tờ} {số tờ} {file} {ngày} {giờ}",
+                    "Codes: {page} {total} {sheet} {sheets} {file} {date} {time}",
+                ));
+                ui.horizontal(|ui| {
+                    ui.label(tr("Cỡ chữ", "Size"));
+                    ui.add(egui::DragValue::new(&mut st.size).range(5.0..=36.0).speed(0.2));
+                    ui.label(tr("Cách mép", "From edge"));
+                    mm_drag(ui, &mut st.inset_mm, 50.0);
+                });
+                ui.checkbox(
+                    &mut st.reserve,
+                    tr("Chừa chỗ, không đè nội dung", "Keep clear of the page content"),
+                )
+                .on_hover_text(tr(
+                    "Trang được thu nhỏ một chút. Ở tỉ lệ 100% trang giữ nguyên cỡ nên chữ vẫn có thể đè lên.",
+                    "Pages shrink a little. At 100% the page keeps its size, so text may still overlap.",
+                ));
+            });
+        }
+        let w = &mut self.set.watermark;
+        ui.checkbox(&mut w.on, tr("Chữ chìm", "Watermark"));
+        if w.on {
+            ui.indent("print_water", |ui| {
+                ui.horizontal(|ui| {
+                    ui.add(egui::TextEdit::singleline(&mut w.text).desired_width(200.0));
+                    ui.color_edit_button_srgb(&mut w.color);
+                });
+                ui.horizontal(|ui| {
+                    ui.add(
+                        egui::DragValue::new(&mut w.percent)
+                            .range(10.0..=100.0)
+                            .max_decimals(0)
+                            .prefix(tr("Cỡ ", "Size "))
+                            .suffix(" %"),
+                    );
+                    ui.add(
+                        egui::DragValue::new(&mut w.angle)
+                            .range(-90.0..=90.0)
+                            .max_decimals(0)
+                            .prefix(tr("Nghiêng ", "Angle "))
+                            .suffix("°"),
+                    );
+                    ui.add(
+                        egui::DragValue::new(&mut w.opacity)
+                            .range(5.0..=100.0)
+                            .max_decimals(0)
+                            .prefix(tr("Đậm ", "Opacity "))
+                            .suffix(" %"),
+                    );
+                });
+            });
+        }
+    }
+
+    /// Chữ chìm của một trang trong xem trước, cùng cách tính với lúc in.
+    fn preview_watermark(
+        &self,
+        painter: &egui::Painter,
+        it: &pdfedit::print::Placed,
+        a: &pdfedit::print::Area,
+        k: f32,
+        origin: Pos2,
+    ) {
+        let w = &self.set.watermark;
+        let v = plan::visible_box(it, a);
+        let (mut bw, mut bh) = (v[2] - v[0], v[3] - v[1]);
+        if !w.shown() || bw <= 0.0 || bh <= 0.0 {
+            return;
+        }
+        if it.turn % 2 == 1 {
+            (bw, bh) = (bh, bw);
+        }
+        let [r, g, b] = w.color;
+        let mut color = Color32::from_rgb(r, g, b);
+        if self.set.gray {
+            let l = (r as u32 * 30 + g as u32 * 59 + b as u32 * 11) / 100;
+            color = Color32::from_gray(l as u8);
+        }
+        let color = color.gamma_multiply(w.opacity / 100.0);
+        let lay = |size: f32| {
+            painter.layout_no_wrap(
+                w.text.trim().to_string(),
+                egui::FontId::proportional(size),
+                color,
+            )
+        };
+        const REF: f32 = 40.0;
+        let size = w.font_size(bw, bh, lay(REF).size().x / REF) * k;
+        let galley = lay(size.max(1.0));
+        let centre = origin + vec2((v[0] + v[2]) / 2.0 * k, (v[1] + v[3]) / 2.0 * k);
+        let angle = (90.0 * it.turn as f32 - w.angle).to_radians();
+        let half = egui::emath::Rot2::from_angle(angle) * (galley.size() / 2.0);
+        painter.add(egui::epaint::TextShape::new(centre - half, galley, color).with_angle(angle));
     }
 
     fn scale_controls(&mut self, ui: &mut egui::Ui) {
@@ -1206,6 +1495,7 @@ impl PrintUi {
                 Ok(Some((key, id))) => {
                     used.push(key);
                     painter.add(textured(id, r, it.turn));
+                    self.preview_watermark(&painter, it, a, k, page.min);
                 }
                 Ok(None) => {
                     painter.rect_filled(r, 0.0, Color32::from_gray(235));
@@ -1231,13 +1521,17 @@ impl PrintUi {
                         egui::Stroke::new(1.0, Color32::BLACK),
                     );
                 }
-                Mark::Text { at, text } => {
-                    // đúng cỡ khi in; đọc rõ thì xem dòng chú thích dưới ảnh
+                // đúng cỡ khi in; nhãn tờ đọc ở dòng chú thích dưới ảnh
+                Mark::Text(t) => {
                     inside.text(
-                        on_page(at[0], at[1]),
-                        egui::Align2::LEFT_TOP,
-                        text,
-                        egui::FontId::proportional(plan::MARK_FONT * k),
+                        on_page(t.at[0], t.at[1]),
+                        match t.align {
+                            Align::Left => egui::Align2::LEFT_TOP,
+                            Align::Center => egui::Align2::CENTER_TOP,
+                            Align::Right => egui::Align2::RIGHT_TOP,
+                        },
+                        &t.text,
+                        egui::FontId::proportional(t.size * k),
                         Color32::BLACK,
                     );
                 }
@@ -1299,10 +1593,16 @@ impl PrintUi {
         } else {
             line = format!("{} · {line}", tr("Mặt trắng", "Blank side"));
         }
-        for m in &sheet.marks {
-            if let Mark::Text { text, .. } = m {
-                line = format!("{line} · {} {text}", tr("nhãn", "label"));
-            }
+        let a = &self.set.arrange;
+        if a.mode == Mode::Tile
+            && a.labels
+            && sheet.items.iter().any(|p| p.clip.is_some())
+            && let Some(t) = sheet.marks.iter().find_map(|m| match m {
+                Mark::Text(t) if t.size == plan::MARK_FONT => Some(&t.text),
+                _ => None,
+            })
+        {
+            line = format!("{line} · {} {t}", tr("nhãn", "label"));
         }
         ui.label(egui::RichText::new(line).small());
         ui.label(
@@ -1335,15 +1635,15 @@ impl PrintUi {
         let px = |v: f32| ((v * ppp * f).round() as u32).max(8);
         let (w, h) = (px(size.x), px(size.y));
         let ver = doc.ed.page_versions.get(it.page).copied().unwrap_or(0);
-        let key = (doc.id, it.page, ver, w, h, self.set.content, self.set.gray);
+        let key = (doc.id, it.page, ver, w, h, self.set.look());
         if let Some((_, t)) = self.tex.iter().find(|(k, _)| *k == key) {
             return Ok(Some((key, t.id())));
         }
         if !may_render {
             return Ok(None);
         }
-        let img = print::render::preview(&doc.ed, it.page, w, h, key.5, key.6)
-            .map_err(|e| format!("{e:#}"))?;
+        let img =
+            print::render::preview(&doc.ed, it.page, w, h, &key.5).map_err(|e| format!("{e:#}"))?;
         let img = egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], img.as_raw());
         let t = ui
             .ctx()

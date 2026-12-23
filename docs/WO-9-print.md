@@ -1,6 +1,6 @@
 # WO-9: In ấn (Ctrl+P)
 
-Trạng thái: **đã duyệt 2026-12-23.** Xong 9-0 (spike) và phần code của 9a, 9b; cả hai còn chờ in thử ra giấy thật. Chưa làm: 9c, 9d, 9e.
+Trạng thái: **đã duyệt 2026-12-23.** Xong 9-0 (spike) và phần code của 9a, 9b, 9c; cả ba còn chờ in thử ra giấy thật. Chưa làm: 9d, 9e.
 **Giao cho:** Claude Code (model mạnh) cho 9a, 9b, 9d. Sai tỉ lệ hoặc sai thứ tự mặt giấy chỉ lộ ra khi đã in.
 
 ## Bối cảnh
@@ -165,6 +165,14 @@ Từng lát đạt test của mình. 9a chỉ xong khi bản in ra giấy thật
 - Sách nhỏ luôn dùng tờ ngang, lật cạnh ngắn; máy một mặt thì chuyển sang hai mặt thủ công. Chưa bù độ dày giấy (creep), chưa chia tập.
 - Khổ giấy tự động: chỉ nhận khổ lệch tối đa 3 mm, không khớp thì dùng khổ đang chọn (không tự lấy khổ lớn hơn, vì máy sẽ dừng đòi giấy). Hai mặt mà khác khổ thì chèn mặt trắng.
 - Hai mặt thủ công: mặt sau chờ trong bộ nhớ, đóng app là mất. Mặt sau in lỗi hoặc bị huỷ thì in lại được.
+
+## Ghi chú khi làm 9c
+- Vùng in: `plan` dàn như thể trang chỉ có vùng đó, rồi `expand` mở khung ra cả trang kèm `clip`. Vùng áp dụng cho mọi trang được in; ngay sau khi chọn thì chỉ in trang vừa chọn.
+- Làm mờ: vẽ trang (ẩn chú thích), pha trắng, rồi vẽ đè chú thích. Hai lần mở cùng một trang dùng chung danh sách chú thích nên phải ẩn / hiện bằng cờ Hidden giữa hai lượt. Trường biểu mẫu tính là nội dung.
+- Mọi cách vẽ khác "tài liệu và chú thích" đều sửa chú thích, nên xem trước chạy trên bản sao một trang.
+- Chữ chìm được trộn vào từng dải ảnh (GDI không vẽ chữ trong suốt được). 9d (vector) phải vẽ lớp này riêng.
+- Đầu / chân trang theo từng mặt giấy, riêng sách nhỏ theo từng nửa tờ. Tỉ lệ 100% được giữ nguyên nên chữ có thể đè nội dung.
+- Mở lại hộp thoại thì các mục làm bản in khác tài liệu (làm mờ, chữ chìm, đầu / chân trang, chỉ chú thích, vùng in) đều tắt; chữ đã nhập vẫn nhớ. Lưu theo tên để ở 9e.
 
 ## Tham khảo
 - Revu, in: https://support.bluebeam.com/user-manual/menus/file/print.html

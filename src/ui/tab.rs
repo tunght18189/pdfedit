@@ -143,6 +143,8 @@ pub struct Tab {
     pub thumb_rects: Vec<Rect>,
     /// khung từng trang trên màn hình ở khung hình trước
     pub page_screen: Vec<Option<Rect>>,
+    /// khung xem trên màn hình ở khung hình trước
+    pub view_screen: Rect,
     /// (trang, toạ độ hiển thị) dưới con trỏ chuột
     pub hover: Option<(usize, Pos2)>,
     /// xoay chỉ khi xem (không ghi vào file): 0..3 = 0°, 90°, 180°, 270° theo chiều kim đồng hồ
@@ -175,6 +177,7 @@ impl Tab {
             thumb_drag: None,
             thumb_rects: vec![],
             page_screen: vec![],
+            view_screen: Rect::NOTHING,
             hover: None,
             view_rot: 0,
             seen_doc_version: 0,
