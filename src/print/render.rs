@@ -42,7 +42,8 @@ pub struct View {
     pub y: i32,
     pub w: i32,
     pub h: i32,
-    pub rotated: bool,
+    /// số lần xoay 90° theo chiều kim đồng hồ
+    pub turn: u8,
     pub gray: bool,
 }
 
@@ -105,7 +106,7 @@ impl<'a> RawPage<'a> {
                 -v.y,
                 v.full.0,
                 v.full.1,
-                v.rotated as i32,
+                v.turn as i32,
                 Self::flags(v.gray),
             );
             self.b.FPDFBitmap_Destroy(bmp);
@@ -134,7 +135,7 @@ pub fn preview(
         y: 0,
         w: w as i32,
         h: h as i32,
-        rotated: false,
+        turn: 0,
         gray,
     };
     let band = if content == Content::DocOnly {
@@ -161,11 +162,20 @@ pub fn preview(
 /// (kích thước cả trang, x0, y0, x1, y1) với gốc là góc trên-trái của trang.
 pub fn visible_px(p: &Placed, a: &super::Area, dpi: f32) -> Option<((i32, i32), [i32; 4])> {
     let k = dpi / 72.0;
+    let mut r = [a.left, a.top, a.w - a.right, a.h - a.bottom];
+    if let Some(c) = p.clip {
+        r = [
+            r[0].max(c[0]),
+            r[1].max(c[1]),
+            r[2].min(c[2]),
+            r[3].min(c[3]),
+        ];
+    }
     let full = ((p.w * k).round() as i32, (p.h * k).round() as i32);
-    let x0 = (((a.left - p.x) * k).floor() as i32).max(0);
-    let y0 = (((a.top - p.y) * k).floor() as i32).max(0);
-    let x1 = (((a.w - a.right - p.x) * k).ceil() as i32).min(full.0);
-    let y1 = (((a.h - a.bottom - p.y) * k).ceil() as i32).min(full.1);
+    let x0 = (((r[0] - p.x) * k).floor() as i32).max(0);
+    let y0 = (((r[1] - p.y) * k).floor() as i32).max(0);
+    let x1 = (((r[2] - p.x) * k).ceil() as i32).min(full.0);
+    let y1 = (((r[3] - p.y) * k).ceil() as i32).min(full.1);
     (x1 > x0 && y1 > y0).then_some((full, [x0, y0, x1, y1]))
 }
 

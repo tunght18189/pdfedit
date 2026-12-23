@@ -11,7 +11,7 @@ pub mod render;
 mod tests;
 pub mod worker;
 
-pub use plan::{Area, Orient, Paper, Placed, Scaling, Sheet, Subset};
+pub use plan::{Area, Arrange, Mode, Orient, Paper, Papers, Placed, Scaling, Sheet, Subset};
 
 use serde::{Deserialize, Serialize};
 
@@ -30,6 +30,8 @@ pub enum Duplex {
     Off,
     LongEdge,
     ShortEdge,
+    /// máy in một mặt: in các mặt trước, người dùng lật giấy, rồi in các mặt sau
+    Manual,
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -60,6 +62,12 @@ pub struct PrintSettings {
     pub offset_mm: [f32; 2],
     pub content: Content,
     pub dpi: u32,
+    /// tự chọn khổ giấy theo kích thước từng trang
+    pub paper_auto: bool,
+    pub arrange: Arrange,
+    /// hai mặt thủ công: xấp giấy nạp lại bị ngược thứ tự / ngược đầu
+    pub back_reversed: bool,
+    pub back_turned: bool,
 }
 
 impl Default for PrintSettings {
@@ -78,6 +86,10 @@ impl Default for PrintSettings {
             offset_mm: [0.0, 0.0],
             content: Content::All,
             dpi: 300,
+            paper_auto: false,
+            arrange: Arrange::default(),
+            back_reversed: false,
+            back_turned: false,
         }
     }
 }
@@ -94,12 +106,26 @@ pub struct Device {
     pub gray: bool,
 }
 
+impl Device {
+    /// Cùng thiết lập nhưng đổi khổ giấy; None = giữ nguyên.
+    pub fn with_paper(&self, paper: Option<i16>) -> Device {
+        Device {
+            paper: paper.or(self.paper),
+            ..self.clone()
+        }
+    }
+}
+
 /// Khả năng của máy in và số đo giấy ứng với `Device` đã hỏi.
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
 pub struct PrinterInfo {
     /// (mã, tên)
     pub papers: Vec<(i16, String)>,
     pub bins: Vec<(i16, String)>,
+    /// (mã, rộng, cao) theo point, chỉ các khổ dọc
+    pub sizes: Vec<(i16, f32, f32)>,
+    /// số đo của các khổ được hỏi thêm
+    pub extra: Vec<(i16, Paper)>,
     pub can_duplex: bool,
     pub can_color: bool,
     /// khổ giấy đang có hiệu lực

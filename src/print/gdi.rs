@@ -1,12 +1,13 @@
 //! Máy in Windows qua GDI: liệt kê, hỏi khả năng, hộp thoại của driver, và in.
 //! Chỉ được gọi trong tiến trình con (`worker`): mọi hàm ở đây có thể chặn lâu vì máy in mạng.
 
+use super::plan::{MARK_FONT, Mark};
 use super::render::{RawPage, View, band_rows, visible_px};
 use super::{Area, Device, Duplex, Job, MM, Paper, PrinterInfo, Props, plan};
 use crate::engine::Doc;
 use anyhow::{Result, anyhow, bail};
 use std::ptr::{null, null_mut};
-use windows_sys::Win32::Foundation::HWND;
+use windows_sys::Win32::Foundation::{HWND, POINT};
 use windows_sys::Win32::Graphics::Gdi::*;
 use windows_sys::Win32::Graphics::Printing::*;
 use windows_sys::Win32::Storage::Xps::*;
@@ -145,7 +146,7 @@ impl Printer {
                 m.dmFields |= DM_DEFAULTSOURCE;
             }
             m.dmDuplex = match d.duplex {
-                Duplex::Off => DMDUP_SIMPLEX,
+                Duplex::Off | Duplex::Manual => DMDUP_SIMPLEX,
                 Duplex::LongEdge => DMDUP_VERTICAL,
                 Duplex::ShortEdge => DMDUP_HORIZONTAL,
             };
@@ -217,6 +218,47 @@ impl Printer {
             .map(|k| (i[k] as i16, from_wide(&s[k * width..(k + 1) * width])))
             .filter(|(_, s)| !s.trim().is_empty())
             .collect()
+    }
+
+    /// Kích thước (point) của các khổ giấy; bỏ khổ nằm ngang vì app tự xoay giấy.
+    fn sizes(&self) -> Vec<(i16, f32, f32)> {
+        let n = self.cap(DC_PAPERS, null_mut(), null());
+        if n <= 0 || self.cap(DC_PAPERSIZE, null_mut(), null()) != n {
+            return vec![];
+        }
+        let cap = n as usize + 64;
+        let mut ids = vec![0u16; cap];
+        let mut pt = vec![POINT { x: 0, y: 0 }; cap];
+        let got = self
+            .cap(DC_PAPERS, ids.as_mut_ptr(), null())
+            .min(self.cap(DC_PAPERSIZE, pt.as_mut_ptr() as *mut u16, null()))
+            .clamp(0, n) as usize;
+        // đơn vị 0,1 mm
+        let k = MM / 10.0;
+        (0..got)
+            .filter(|&i| pt[i].x >= 500 && pt[i].x <= pt[i].y)
+            .map(|i| (ids[i] as i16, pt[i].x as f32 * k, pt[i].y as f32 * k))
+            .collect()
+    }
+
+    /// Số đo giấy ở hai hướng.
+    fn metrics(&self, dm: &mut DevMode) -> Result<Paper> {
+        let mut area = |landscape: bool| -> Result<Area> {
+            self.set_landscape(dm, landscape)?;
+            let h = unsafe { CreateICW(null(), self.name.as_ptr(), null(), dm.ptr()) };
+            if h.is_null() {
+                return Err(os_err("Không đọc được số đo giấy của máy in"));
+            }
+            let a = Dc(h).area();
+            if a.w < 10.0 * MM || a.h < 10.0 * MM {
+                bail!("Máy in báo khổ giấy không hợp lệ");
+            }
+            Ok(a)
+        };
+        Ok(Paper {
+            portrait: area(false)?,
+            landscape: area(true)?,
+        })
     }
 
     fn status(&self) -> (u32, bool) {
@@ -310,25 +352,19 @@ impl Dc {
     }
 }
 
-pub fn info(d: &Device) -> Result<PrinterInfo> {
+/// `more`: các mã khổ giấy cần thêm số đo (tự chọn khổ theo trang).
+pub fn info(d: &Device, more: &[i16]) -> Result<PrinterInfo> {
     let p = Printer::open(&d.printer)?;
     let mut dm = p.devmode(d)?;
-    let mut area = |landscape: bool| -> Result<Area> {
-        p.set_landscape(&mut dm, landscape)?;
-        let h = unsafe { CreateICW(null(), p.name.as_ptr(), null(), dm.ptr()) };
-        if h.is_null() {
-            return Err(os_err("Không đọc được số đo giấy của máy in"));
-        }
-        let a = Dc(h).area();
-        if a.w < 10.0 * MM || a.h < 10.0 * MM {
-            bail!("Máy in báo khổ giấy không hợp lệ");
-        }
-        Ok(a)
-    };
-    let metrics = Paper {
-        portrait: area(false)?,
-        landscape: area(true)?,
-    };
+    let metrics = p.metrics(&mut dm)?;
+    // khổ nào driver từ chối thì bỏ: trang đó dùng khổ chung
+    let extra = more
+        .iter()
+        .filter_map(|&id| {
+            let mut dm = p.devmode(&d.with_paper(Some(id))).ok()?;
+            Some((id, p.metrics(&mut dm).ok()?))
+        })
+        .collect();
     let (status, offline) = p.status();
     let paper = unsafe { (*dm.ptr()).Anonymous1.Anonymous1.dmPaperSize };
     let mut papers = p.named(DC_PAPERS, DC_PAPERNAMES, 64);
@@ -342,6 +378,8 @@ pub fn info(d: &Device) -> Result<PrinterInfo> {
     Ok(PrinterInfo {
         papers,
         bins: p.named(DC_BINS, DC_BINNAMES, 24),
+        sizes: p.sizes(),
+        extra,
         can_duplex: p.cap(DC_DUPLEX, null_mut(), null()) == 1,
         can_color: p.cap(DC_COLORDEVICE, null_mut(), null()) == 1,
         paper,
@@ -398,32 +436,36 @@ pub fn properties(d: &Device, landscape: bool, copies: u32, owner: isize) -> Res
 /// Trả về Ok(false) nếu bị huỷ.
 pub fn print(doc: &Doc, job: &Job, mut progress: impl FnMut(usize, usize) -> bool) -> Result<bool> {
     let p = Printer::open(&job.device.printer)?;
-    let mut dm = p.devmode(&job.device)?;
     let duplex = job.device.duplex != Duplex::Off;
     let copies = job.copies.clamp(1, 999);
     // Số bản: hoặc driver làm, hoặc app tự lặp; không bao giờ cả hai.
     let driver_copies = copies > 1
         && p.cap(DC_COPIES, null_mut(), null()) >= copies as i32
         && (!job.collate || p.cap(DC_COLLATE, null_mut(), null()) == 1);
-    if driver_copies {
-        unsafe {
-            let m = &mut *dm.ptr();
-            m.Anonymous1.Anonymous1.dmCopies = copies as i16;
-            m.dmCollate = if job.collate {
-                DMCOLLATE_TRUE
-            } else {
-                DMCOLLATE_FALSE
-            };
-            m.dmFields |= DM_COPIES | DM_COLLATE;
+    let setup = |paper: Option<i16>, landscape: bool| -> Result<DevMode> {
+        let mut dm = p.devmode(&job.device.with_paper(paper))?;
+        if driver_copies {
+            unsafe {
+                let m = &mut *dm.ptr();
+                m.Anonymous1.Anonymous1.dmCopies = copies as i16;
+                m.dmCollate = if job.collate {
+                    DMCOLLATE_TRUE
+                } else {
+                    DMCOLLATE_FALSE
+                };
+                m.dmFields |= DM_COPIES | DM_COLLATE;
+            }
         }
-    }
+        p.set_landscape(&mut dm, landscape)?;
+        Ok(dm)
+    };
     let app_copies = if driver_copies { 1 } else { copies };
     let sheets = plan::repeat(job.sheets.clone(), app_copies, job.collate, duplex);
     let Some(first) = sheets.first() else {
         bail!("Không có trang nào để in");
     };
-    let mut landscape = first.landscape;
-    p.set_landscape(&mut dm, landscape)?;
+    let mut now = (first.paper, first.landscape);
+    let mut dm = setup(now.0, now.1)?;
     let h = unsafe { CreateDCW(null(), p.name.as_ptr(), null(), dm.ptr()) };
     if h.is_null() {
         return Err(os_err("Không kết nối được máy in"));
@@ -452,11 +494,11 @@ pub fn print(doc: &Doc, job: &Job, mut progress: impl FnMut(usize, usize) -> boo
             if !progress(i, total) {
                 return Ok(false);
             }
-            if s.landscape != landscape {
-                landscape = s.landscape;
-                p.set_landscape(&mut dm, landscape)?;
+            if (s.paper, s.landscape) != now {
+                now = (s.paper, s.landscape);
+                let mut dm = setup(now.0, now.1)?;
                 if unsafe { ResetDCW(dc.0, dm.ptr()) }.is_null() {
-                    return Err(os_err("Không đổi được hướng giấy"));
+                    return Err(os_err("Không đổi được khổ hoặc hướng giấy"));
                 }
             }
             if unsafe { StartPage(dc.0) } <= 0 {
@@ -468,6 +510,7 @@ pub fn print(doc: &Doc, job: &Job, mut progress: impl FnMut(usize, usize) -> boo
                     return Ok(false);
                 }
             }
+            draw_marks(&dc, &s.marks);
             if unsafe { EndPage(dc.0) } <= 0 {
                 return Err(os_err("Máy in không nhận trang"));
             }
@@ -531,7 +574,7 @@ fn draw(
             y,
             w: x1 - x0,
             h,
-            rotated: item.rotated,
+            turn: item.turn,
             gray: job.device.gray,
         })?;
         if !band.is_white() {
@@ -572,4 +615,54 @@ fn draw(
         y += h;
     }
     Ok(true)
+}
+
+/// Vẽ viền trang, dấu cắt và nhãn tờ.
+fn draw_marks(dc: &Dc, marks: &[Mark]) {
+    if marks.is_empty() {
+        return;
+    }
+    let (kx, ky) = (dc.caps(LOGPIXELSX) / 72.0, dc.caps(LOGPIXELSY) / 72.0);
+    let (ox, oy) = (dc.caps(PHYSICALOFFSETX), dc.caps(PHYSICALOFFSETY));
+    let at = |x: f32, y: f32| ((x * kx - ox).round() as i32, (y * ky - oy).round() as i32);
+    let face = wide("Arial");
+    unsafe {
+        let pen = CreatePen(PS_SOLID, (0.4 * kx).round().max(1.0) as i32, 0);
+        let font = CreateFontW(
+            -(MARK_FONT * ky).round() as i32,
+            0,
+            0,
+            0,
+            FW_NORMAL as i32,
+            0,
+            0,
+            0,
+            DEFAULT_CHARSET as u32,
+            OUT_DEFAULT_PRECIS as u32,
+            CLIP_DEFAULT_PRECIS as u32,
+            DEFAULT_QUALITY as u32,
+            0,
+            face.as_ptr(),
+        );
+        let (old_pen, old_font) = (SelectObject(dc.0, pen), SelectObject(dc.0, font));
+        SetBkMode(dc.0, TRANSPARENT as i32);
+        for m in marks {
+            match m {
+                Mark::Line([x0, y0, x1, y1]) => {
+                    let (a, b) = (at(*x0, *y0), at(*x1, *y1));
+                    MoveToEx(dc.0, a.0, a.1, null_mut());
+                    LineTo(dc.0, b.0, b.1);
+                }
+                Mark::Text { at: p, text } => {
+                    let (x, y) = at(p[0], p[1]);
+                    let t: Vec<u16> = text.encode_utf16().collect();
+                    TextOutW(dc.0, x, y, t.as_ptr(), t.len() as i32);
+                }
+            }
+        }
+        SelectObject(dc.0, old_pen);
+        SelectObject(dc.0, old_font);
+        DeleteObject(pen);
+        DeleteObject(font);
+    }
 }

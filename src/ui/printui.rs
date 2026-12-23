@@ -1,4 +1,4 @@
-//! Hộp thoại In (WO-9a): chọn máy in, trang, giấy, tỉ lệ, có xem trước.
+//! Hộp thoại In (WO-9): chọn máy in, trang, giấy, bố cục, có xem trước.
 //!
 //! Mọi việc đụng tới máy in chạy ở tiến trình con (`pdfedit::print::worker`) nên máy in mạng chậm
 //! hoặc driver lỗi không làm treo giao diện. Tờ giấy trong xem trước chính là kết quả dàn trang được
@@ -8,12 +8,13 @@ use super::App;
 use super::i18n::tr;
 use super::pageops::parse_range;
 use eframe::egui::{self, Color32, Pos2, Rect, TextureHandle, Vec2, pos2, vec2};
-use pdfedit::print::plan::{self, Layout, Sheet};
+use pdfedit::print::plan::{self, Arrange, Layout, Mark, Mode, Order, Papers, Shape, Sheet};
 use pdfedit::print::worker::{self, Event, Request, Running};
 use pdfedit::print::{
     self, Content, Device, Duplex, Job, LOW_QUALITY_DPI, Orient, Permission, PrintSettings,
     PrinterInfo, Scaling, Subset,
 };
+use std::sync::Arc;
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
@@ -45,6 +46,19 @@ struct Active {
     done: usize,
     total: usize,
     cancelled: bool,
+    /// hai mặt thủ công: mặt sau cần in sau lệnh này
+    back: Option<Back>,
+    /// lệnh này chính là lượt in mặt sau
+    is_back: bool,
+}
+
+/// Mặt sau đang chờ người dùng lật giấy.
+#[derive(Clone)]
+struct Back {
+    /// `sheets` theo thứ tự mặt trước, chưa đảo / xoay
+    job: Job,
+    papers: Papers,
+    pdf: Arc<Vec<u8>>,
 }
 
 #[derive(Default)]
@@ -55,6 +69,7 @@ pub struct PrintUi {
     scope: Scope,
     range: String,
     subset: Subset,
+    shape: Shape,
     reverse: bool,
     copies: u32,
     printers: Vec<String>,
@@ -62,12 +77,14 @@ pub struct PrintUi {
     devmode: Option<(String, Vec<u8>)>,
     info: Option<PrinterInfo>,
     /// thiết lập đã hỏi gần nhất (kể cả khi lỗi, để không hỏi lại liên tục)
-    asked: Option<Device>,
+    asked: Option<(Device, Vec<i16>)>,
     query: Option<Query>,
     error: Option<String>,
     sheet: usize,
-    tex: Option<(TexKey, TextureHandle)>,
+    /// ảnh các trang trên mặt giấy đang xem
+    tex: Vec<(TexKey, TextureHandle)>,
     job: Option<Active>,
+    back: Option<Back>,
 }
 
 impl PrintUi {
@@ -82,9 +99,26 @@ impl PrintUi {
             printer,
             paper: self.set.paper,
             bin: self.set.bin,
-            duplex: self.set.duplex,
+            duplex: match self.duplex() {
+                Duplex::Manual => Duplex::Off,
+                d => d,
+            },
             gray: self.set.gray,
         })
+    }
+
+    /// Kiểu in hai mặt thực sự dùng: tuỳ bố cục và khả năng của máy in.
+    fn duplex(&self) -> Duplex {
+        let can = self.info.as_ref().is_some_and(|i| i.can_duplex);
+        match (self.set.arrange.mode, self.set.duplex) {
+            (Mode::Tile, _) => Duplex::Off,
+            (_, Duplex::Manual) => Duplex::Manual,
+            // tờ giấy ngang gấp đôi: phải lật cạnh ngắn thì mặt sau mới cùng chiều
+            (Mode::Booklet, _) if can => Duplex::ShortEdge,
+            (Mode::Booklet, _) => Duplex::Manual,
+            (_, d) if can => d,
+            _ => Duplex::Off,
+        }
     }
 
     fn ask(&mut self, ctx: &egui::Context, what: Asking, req: Request) {
@@ -97,8 +131,16 @@ impl PrintUi {
         self.query = Some(Query { what, rx });
     }
 
+    /// Số đo giấy đang có ứng đúng với thiết lập hiện tại.
+    fn settled(&self) -> bool {
+        self.info.is_some()
+            && self.query.is_none()
+            && self.asked.as_ref().map(|a| &a.0) == self.device().as_ref()
+    }
+
     /// Nhận câu trả lời, và hỏi lại số đo giấy khi thiết lập máy in đổi.
-    fn poll(&mut self, ctx: &egui::Context) {
+    /// `want`: các khổ giấy cần thêm số đo.
+    fn poll(&mut self, ctx: &egui::Context, mut want: Vec<i16>) {
         if let Some(q) = &self.query {
             let r = match q.rx.try_recv() {
                 Ok(r) => r,
@@ -112,10 +154,15 @@ impl PrintUi {
             }
         }
         if let Some(d) = self.device()
-            && self.asked.as_ref() != Some(&d)
+            && !matches!(&self.asked, Some((a, had)) if *a == d && want.iter().all(|w| had.contains(w)))
         {
-            self.asked = Some(d.clone());
-            self.ask(ctx, Asking::Info(Box::new(d.clone())), Request::Info(d));
+            want.truncate(32);
+            self.asked = Some((d.clone(), want.clone()));
+            self.ask(
+                ctx,
+                Asking::Info(Box::new(d.clone())),
+                Request::Info(d, want),
+            );
         }
     }
 
@@ -150,7 +197,7 @@ impl PrintUi {
                 {
                     self.set.bin = None;
                 }
-                if !i.can_duplex {
+                if !i.can_duplex && self.set.duplex != Duplex::Manual {
                     self.set.duplex = Duplex::Off;
                 }
                 self.info = Some(*i);
@@ -161,7 +208,9 @@ impl PrintUi {
             {
                 self.set.paper = (p.paper > 0).then_some(p.paper);
                 self.set.bin = (p.bin > 0).then_some(p.bin);
-                self.set.duplex = p.duplex;
+                if p.duplex != Duplex::Off || self.set.duplex != Duplex::Manual {
+                    self.set.duplex = p.duplex;
+                }
                 self.set.gray = p.gray;
                 if p.landscape {
                     self.set.orient = Orient::Landscape;
@@ -191,14 +240,39 @@ impl PrintUi {
         }
     }
 
+    fn launch(
+        &mut self,
+        ctx: &egui::Context,
+        job: Job,
+        pdf: Arc<Vec<u8>>,
+        back: Option<Back>,
+        is_back: bool,
+    ) -> Result<(), String> {
+        let title = job.title.clone();
+        let wake = ctx.clone();
+        let run = worker::start(job, pdf, move || wake.request_repaint())
+            .map_err(|e| format!("{e:#}"))?;
+        self.job = Some(Active {
+            run,
+            title,
+            done: 0,
+            total: 0,
+            cancelled: false,
+            back,
+            is_back,
+        });
+        Ok(())
+    }
+
     fn layout(&self) -> Layout {
         Layout {
+            arrange: self.set.arrange,
             orient: self.set.orient,
             scaling: self.set.scaling,
             custom_percent: self.set.custom_percent,
             center: self.set.center,
             offset_mm: self.set.offset_mm,
-            duplex: self.set.duplex != Duplex::Off,
+            duplex: self.duplex() != Duplex::Off,
             reverse: self.reverse,
         }
     }
@@ -228,7 +302,43 @@ fn duplex_label(d: Duplex) -> &'static str {
         Duplex::Off => tr("In một mặt", "One-sided"),
         Duplex::LongEdge => tr("Hai mặt, lật cạnh dài", "Two-sided, long edge"),
         Duplex::ShortEdge => tr("Hai mặt, lật cạnh ngắn", "Two-sided, short edge"),
+        Duplex::Manual => tr("Hai mặt, tự lật giấy", "Two-sided, flip by hand"),
     }
+}
+
+/// Như `duplex_label`, cho sách nhỏ (luôn hai mặt).
+fn booklet_duplex_label(d: Duplex) -> &'static str {
+    match d {
+        Duplex::Manual => duplex_label(d),
+        _ => tr("Máy tự in hai mặt", "Printer prints both sides"),
+    }
+}
+
+fn shape_label(s: Shape) -> &'static str {
+    match s {
+        Shape::All => tr("Trang dọc và ngang", "Any orientation"),
+        Shape::Portrait => tr("Chỉ trang dọc", "Portrait pages only"),
+        Shape::Landscape => tr("Chỉ trang ngang", "Landscape pages only"),
+    }
+}
+
+fn order_label(o: Order) -> &'static str {
+    match o {
+        Order::Across => tr("Trái → phải, rồi xuống", "Left to right, then down"),
+        Order::AcrossRight => tr("Phải → trái, rồi xuống", "Right to left, then down"),
+        Order::Down => tr("Trên ↓ dưới, rồi sang phải", "Top to bottom, then right"),
+        Order::DownRight => tr("Trên ↓ dưới, rồi sang trái", "Top to bottom, then left"),
+    }
+}
+
+fn mm_drag(ui: &mut egui::Ui, v: &mut f32, max: f32) {
+    ui.add(
+        egui::DragValue::new(v)
+            .range(0.0..=max)
+            .speed(0.2)
+            .max_decimals(1)
+            .suffix(" mm"),
+    );
 }
 
 fn subset_label(s: Subset) -> &'static str {
@@ -338,6 +448,9 @@ impl App {
         let p = &mut self.print;
         if !p.open || p.doc_id != doc_id {
             p.set = self.settings.print.clone();
+            // bố cục không nhớ, để lần sau không in nhầm thành sách nhỏ
+            p.set.arrange.mode = Mode::Normal;
+            p.shape = Shape::All;
             p.scope = Scope::All;
             p.range.clear();
             p.subset = Subset::All;
@@ -354,10 +467,10 @@ impl App {
 
     pub(super) fn print_window(&mut self, ctx: &egui::Context) {
         self.drive_print();
+        self.back_window(ctx);
         if !self.print.open {
             return;
         }
-        self.print.poll(ctx);
         let doc_id = self.print.doc_id;
         let view = self
             .panes
@@ -394,16 +507,41 @@ impl App {
                 }
             })
             .collect();
-        let paper = p.info.as_ref().map(|i| i.metrics).unwrap_or_default();
-        let sheets = plan::plan(&sized, &paper, &p.layout());
+        let sized: Vec<_> = sized
+            .into_iter()
+            .filter(|&(_, w, h)| p.shape.keeps(w, h))
+            .collect();
+        let mut want = vec![];
+        if p.set.paper_auto
+            && p.set.arrange.mode == Mode::Normal
+            && let Some(i) = &p.info
+        {
+            for &(_, w, h) in &sized {
+                if let Some(id) = plan::match_size(i.sizes.iter().copied(), &i.metrics, w, h)
+                    && !want.contains(&id)
+                {
+                    want.push(id);
+                }
+            }
+        }
+        p.poll(ctx, want.clone());
+        let papers = p.info.as_ref().map_or_else(Papers::default, |i| Papers {
+            main: i.metrics,
+            auto: i
+                .extra
+                .iter()
+                .copied()
+                .filter(|x| want.contains(&x.0))
+                .collect(),
+        });
+        let sheets = plan::plan(&sized, &papers, &p.layout());
         p.sheet = p.sheet.min(sheets.len().saturating_sub(1));
-        let cut = sheets.iter().filter(|s| s.overflows(&paper)).count();
+        let cut = sheets.iter().filter(|s| s.overflows(&papers)).count();
 
         let mut open = true;
         let mut close = false;
         let mut start = false;
         let mut props = false;
-        let ready = p.info.is_some();
         let asking_props = matches!(&p.query, Some(q) if matches!(q.what, Asking::Props(_)));
         egui::Window::new(format!("{}: {title}", tr("In", "Print")))
             .id(egui::Id::unique("print_window"))
@@ -416,14 +554,19 @@ impl App {
                 ui.horizontal_top(|ui| {
                     ui.vertical(|ui| {
                         ui.set_width(400.0);
-                        ui.add_enabled_ui(!asking_props, |ui| {
-                            props = p.controls(ui, cur_page, n, &selected, low);
-                        });
+                        // màn hình thấp: cuộn cột thiết lập, nút In luôn thấy được
+                        egui::ScrollArea::vertical()
+                            .max_height((ctx.content_rect().height() - 170.0).max(200.0))
+                            .show(ui, |ui| {
+                                ui.add_enabled_ui(!asking_props, |ui| {
+                                    props = p.controls(ui, cur_page, n, &selected, low);
+                                });
+                            });
                     });
                     ui.add_space(12.0);
                     ui.vertical(|ui| {
                         ui.set_width(300.0);
-                        p.preview(ui, doc, &sheets, &paper);
+                        p.preview(ui, doc, &sheets, &papers);
                     });
                 });
                 ui.separator();
@@ -454,20 +597,26 @@ impl App {
                     );
                 }
                 ui.horizontal(|ui| {
-                    let duplex = p.set.duplex != Duplex::Off;
-                    let papers = plan::paper_count(sheets.len(), duplex) * p.copies as usize;
+                    let duplex = p.duplex() != Duplex::Off;
+                    let count = plan::paper_count(sheets.len(), duplex) * p.copies as usize;
                     ui.label(format!(
-                        "{} {} → {papers} {}",
+                        "{} {} → {count} {}",
                         sized.len(),
                         tr("trang", "page(s)"),
                         tr("tờ giấy", "sheet(s)")
                     ));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let can = ready && !sheets.is_empty() && p.job.is_none() && !asking_props;
+                        let busy = p.job.is_some() || p.back.is_some();
+                        let can = p.settled() && !sheets.is_empty() && !busy;
                         let b = egui::Button::new(egui::RichText::new(tr("In", "Print")).strong())
                             .min_size(vec2(84.0, 26.0));
                         let r = ui.add_enabled(can, b);
-                        if p.job.is_some() {
+                        if p.back.is_some() {
+                            r.on_disabled_hover_text(tr(
+                                "Còn mặt sau của lệnh in trước chưa in.",
+                                "The back sides of the previous job are still waiting.",
+                            ));
+                        } else if p.job.is_some() {
                             r.on_disabled_hover_text(tr(
                                 "Đang in tài liệu khác, chờ xong rồi in tiếp.",
                                 "Another document is printing; wait for it to finish.",
@@ -494,6 +643,7 @@ impl App {
                             p.copies = 1;
                             p.reverse = false;
                             p.subset = Subset::All;
+                            p.shape = Shape::All;
                         }
                         if p.query.is_some() {
                             ui.spinner();
@@ -515,22 +665,22 @@ impl App {
             p.ask(ctx, Asking::Props(device.printer), req);
         }
         if start {
-            self.start_print(ctx, sheets, low);
+            self.start_print(ctx, sheets, papers, low);
         } else if !open || close {
             self.print.open = false;
-            self.print.tex = None;
+            self.print.tex.clear();
         }
     }
 
-    fn start_print(&mut self, ctx: &egui::Context, sheets: Vec<Sheet>, low: bool) {
+    fn start_print(&mut self, ctx: &egui::Context, sheets: Vec<Sheet>, papers: Papers, low: bool) {
         let Some(doc) = self.docs.iter().find(|d| d.id == self.print.doc_id) else {
             return;
         };
         let p = &mut self.print;
         let Some(device) = p.device() else { return };
         let title = doc.title();
-        let job = Job {
-            title: title.clone(),
+        let mut job = Job {
+            title,
             device,
             sheets,
             copies: p.copies,
@@ -543,24 +693,122 @@ impl App {
             },
             output: None,
         };
-        let wake = ctx.clone();
-        let r = print::document_bytes(&doc.ed)
-            .and_then(|pdf| worker::start(job, pdf, move || wake.request_repaint()));
-        match r {
-            Ok(run) => {
-                p.job = Some(Active {
-                    run,
-                    title,
-                    done: 0,
-                    total: 0,
-                    cancelled: false,
+        let pdf = match print::document_bytes(&doc.ed) {
+            Ok(b) => Arc::new(b),
+            Err(e) => {
+                p.error = Some(format!("{e:#}"));
+                return;
+            }
+        };
+        let mut back = None;
+        if p.duplex() == Duplex::Manual {
+            let sheets = std::mem::take(&mut job.sheets);
+            let (front, rear) = plan::split_manual(sheets, job.copies, job.collate);
+            job.copies = 1; // đã nhân bản khi tách
+            job.sheets = front;
+            // một trang duy nhất: không có gì để in ở mặt sau
+            if rear.iter().any(|s| !s.items.is_empty()) {
+                back = Some(Back {
+                    job: Job {
+                        sheets: rear,
+                        ..job.clone()
+                    },
+                    papers,
+                    pdf: pdf.clone(),
                 });
+            }
+        }
+        match p.launch(ctx, job, pdf, back, false) {
+            Ok(()) => {
                 p.open = false;
-                p.tex = None;
+                p.tex.clear();
                 self.settings.print = p.set.clone();
                 self.settings.save();
             }
-            Err(e) => p.error = Some(format!("{e:#}")),
+            Err(e) => p.error = Some(e),
+        }
+    }
+
+    /// Nhắc lật giấy rồi in mặt sau (hai mặt thủ công).
+    fn back_window(&mut self, ctx: &egui::Context) {
+        let p = &mut self.print;
+        let Some(b) = &p.back else { return };
+        let (mut go, mut drop_it) = (false, false);
+        egui::Window::new(tr("In mặt sau", "Print the back sides"))
+            .id(egui::Id::unique("print_back"))
+            .collapsible(false)
+            .resizable(false)
+            .pivot(egui::Align2::CENTER_CENTER)
+            .default_pos(ctx.content_rect().center())
+            .show(ctx, |ui| {
+                ui.set_max_width(430.0);
+                ui.label(egui::RichText::new(&b.job.title).strong());
+                ui.label(format!(
+                    "1. {} {} {}",
+                    tr("Đợi máy in nhả hết", "Wait until the printer has delivered"),
+                    b.job.sheets.len(),
+                    tr("tờ mặt trước.", "front side(s).")
+                ));
+                ui.label(tr(
+                    "2. Đặt nguyên xấp giấy trở lại khay, quay mặt trắng về phía sẽ được in.",
+                    "2. Put the whole stack back in the tray, blank side facing the print side.",
+                ));
+                ui.label(tr("3. Bấm In mặt sau.", "3. Press Print back sides."));
+                ui.add_space(4.0);
+                ui.checkbox(
+                    &mut p.set.back_reversed,
+                    tr("Đảo thứ tự mặt sau", "Reverse the back sides"),
+                )
+                .on_hover_text(tr(
+                    "Bật khi tờ được kéo vào đầu tiên là tờ in cuối cùng.",
+                    "Turn on when the sheet fed first is the one printed last.",
+                ));
+                ui.checkbox(
+                    &mut p.set.back_turned,
+                    tr("Xoay mặt sau 180°", "Rotate the back sides 180°"),
+                )
+                .on_hover_text(tr(
+                    "Bật khi mặt sau in ra bị ngược đầu so với mặt trước.",
+                    "Turn on when the back comes out upside down.",
+                ));
+                ui.weak(tr(
+                    "Mỗi máy in nạp giấy một kiểu: nên thử trước với tài liệu 4 trang. App nhớ hai lựa chọn này.",
+                    "Printers feed paper differently: try a 4-page document first. These two options are remembered.",
+                ));
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    go = ui
+                        .add_enabled(
+                            p.job.is_none(),
+                            egui::Button::new(tr("In mặt sau", "Print back sides")),
+                        )
+                        .clicked();
+                    drop_it = ui
+                        .button(tr("Bỏ, không in mặt sau", "Skip the back sides"))
+                        .clicked();
+                });
+            });
+        if drop_it {
+            p.back = None;
+        } else if go && let Some(b) = p.back.take() {
+            let sheets = plan::arrange_back(
+                &b.job.sheets,
+                p.set.back_reversed,
+                p.set.back_turned,
+                &b.papers,
+            );
+            let job = Job {
+                sheets,
+                ..b.job.clone()
+            };
+            let pdf = b.pdf.clone();
+            if let Err(e) = p.launch(ctx, job, pdf, Some(b.clone()), true) {
+                p.back = Some(b);
+                self.status = format!("{}: {e}", tr("In lỗi", "Printing failed"));
+            }
+            self.settings.print.back_reversed = p.set.back_reversed;
+            self.settings.print.back_turned = p.set.back_turned;
+            self.settings.save();
         }
     }
 
@@ -569,7 +817,7 @@ impl App {
         let Some(j) = self.print.job.as_mut() else {
             return;
         };
-        let end = loop {
+        let end: Result<bool, String> = loop {
             match j.run.rx.try_recv() {
                 Ok(Event::Progress(done, total)) => (j.done, j.total) = (done, total),
                 Ok(Event::Done(ok)) => break Ok(ok),
@@ -586,6 +834,10 @@ impl App {
                 }
             }
         };
+        // mặt trước xong thì tới mặt sau; mặt sau hỏng hoặc bị huỷ thì cho in lại
+        if (end == Ok(true)) != j.is_back {
+            self.print.back = j.back.take();
+        }
         self.status = match end {
             Ok(true) => format!(
                 "{} {}",
@@ -704,21 +956,30 @@ impl PrintUi {
                 egui::Checkbox::new(&mut self.set.gray, tr("Thang xám", "Greyscale")),
             );
         });
-        ui.add_enabled_ui(can_duplex, |ui| {
-            combo(
-                ui,
-                "print_duplex",
-                200.0,
-                &mut self.set.duplex,
-                &[Duplex::Off, Duplex::LongEdge, Duplex::ShortEdge],
-                duplex_label,
-            );
-        })
-        .response
-        .on_disabled_hover_text(tr(
-            "Máy in này không tự in hai mặt.",
-            "This printer cannot print two-sided.",
-        ));
+        let mode = self.set.arrange.mode;
+        ui.add_enabled_ui(mode != Mode::Tile, |ui| {
+            let (mut d, was) = (self.duplex(), self.duplex());
+            let (all, label): (&[Duplex], fn(Duplex) -> &'static str) = match (mode, can_duplex) {
+                (Mode::Booklet, true) => {
+                    (&[Duplex::ShortEdge, Duplex::Manual], booklet_duplex_label)
+                }
+                (Mode::Booklet, false) => (&[Duplex::Manual], booklet_duplex_label),
+                (_, true) => (
+                    &[
+                        Duplex::Off,
+                        Duplex::LongEdge,
+                        Duplex::ShortEdge,
+                        Duplex::Manual,
+                    ],
+                    duplex_label,
+                ),
+                (_, false) => (&[Duplex::Off, Duplex::Manual], duplex_label),
+            };
+            combo(ui, "print_duplex", 200.0, &mut d, all, label);
+            if d != was {
+                self.set.duplex = d;
+            }
+        });
 
         heading(ui, tr("Trang", "Pages"));
         ui.horizontal(|ui| {
@@ -755,8 +1016,16 @@ impl PrintUi {
                 &[Subset::All, Subset::Odd, Subset::Even],
                 subset_label,
             );
-            ui.checkbox(&mut self.reverse, tr("Đảo thứ tự", "Reverse order"));
+            combo(
+                ui,
+                "print_shape",
+                150.0,
+                &mut self.shape,
+                &[Shape::All, Shape::Portrait, Shape::Landscape],
+                shape_label,
+            );
         });
+        ui.checkbox(&mut self.reverse, tr("Đảo thứ tự", "Reverse order"));
 
         heading(ui, tr("Giấy", "Paper"));
         ui.horizontal(|ui| {
@@ -783,16 +1052,79 @@ impl PrintUi {
                 );
             }
         });
-        combo(
-            ui,
-            "print_orient",
-            180.0,
-            &mut self.set.orient,
-            &[Orient::Auto, Orient::Portrait, Orient::Landscape],
-            orient_label,
-        );
+        ui.horizontal(|ui| {
+            // sách nhỏ luôn dùng tờ giấy ngang
+            ui.add_enabled_ui(mode != Mode::Booklet, |ui| {
+                combo(
+                    ui,
+                    "print_orient",
+                    180.0,
+                    &mut self.set.orient,
+                    &[Orient::Auto, Orient::Portrait, Orient::Landscape],
+                    orient_label,
+                );
+            });
+            if mode == Mode::Normal {
+                ui.checkbox(
+                    &mut self.set.paper_auto,
+                    tr("Khổ giấy theo từng trang", "Paper size per page"),
+                )
+                .on_hover_text(tr(
+                    "File lẫn A4 và A3: mỗi trang in ra đúng khổ của nó nếu máy in có khổ đó. \
+                     Trang không khớp khổ nào thì dùng khổ đang chọn. Nên để khay mặc định.",
+                    "Mixed A4 and A3: each page prints on its own size when the printer has it. \
+                     Other pages use the selected paper. Leave the tray on default.",
+                ));
+            }
+        });
 
-        heading(ui, tr("Tỉ lệ và vị trí", "Scale and position"));
+        heading(ui, tr("Bố cục", "Layout"));
+        ui.horizontal(|ui| {
+            for (m, name) in [
+                (Mode::Normal, tr("Thường", "Normal")),
+                (Mode::NUp, tr("Nhiều trang/tờ", "Multiple pages")),
+                (Mode::Tile, tr("Chia tờ", "Tile")),
+                (Mode::Booklet, tr("Sách nhỏ", "Booklet")),
+            ] {
+                ui.selectable_value(&mut self.set.arrange.mode, m, name);
+            }
+        });
+        match self.set.arrange.mode {
+            Mode::Normal => self.scale_controls(ui),
+            _ => arrange_controls(ui, &mut self.set.arrange),
+        }
+
+        heading(ui, tr("Nội dung và chất lượng", "Content and quality"));
+        ui.horizontal(|ui| {
+            combo(
+                ui,
+                "print_content",
+                220.0,
+                &mut self.set.content,
+                &[Content::All, Content::DocOnly],
+                content_label,
+            );
+            ui.add_enabled_ui(!low, |ui| {
+                let dpi = if low { LOW_QUALITY_DPI } else { self.set.dpi };
+                egui::ComboBox::from_id_salt("print_dpi")
+                    .width(90.0)
+                    .selected_text(format!("{dpi} DPI"))
+                    .show_ui(ui, |ui| {
+                        for d in [150, 300, 600] {
+                            ui.selectable_value(&mut self.set.dpi, d, format!("{d} DPI"));
+                        }
+                    });
+            })
+            .response
+            .on_disabled_hover_text(tr(
+                "Tài liệu chỉ cho phép in chất lượng thấp.",
+                "This document only allows low-quality printing.",
+            ));
+        });
+        props
+    }
+
+    fn scale_controls(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
             combo(
                 ui,
@@ -827,35 +1159,6 @@ impl PrintUi {
                 }
             }
         });
-
-        heading(ui, tr("Nội dung và chất lượng", "Content and quality"));
-        ui.horizontal(|ui| {
-            combo(
-                ui,
-                "print_content",
-                220.0,
-                &mut self.set.content,
-                &[Content::All, Content::DocOnly],
-                content_label,
-            );
-            ui.add_enabled_ui(!low, |ui| {
-                let dpi = if low { LOW_QUALITY_DPI } else { self.set.dpi };
-                egui::ComboBox::from_id_salt("print_dpi")
-                    .width(90.0)
-                    .selected_text(format!("{dpi} DPI"))
-                    .show_ui(ui, |ui| {
-                        for d in [150, 300, 600] {
-                            ui.selectable_value(&mut self.set.dpi, d, format!("{d} DPI"));
-                        }
-                    });
-            })
-            .response
-            .on_disabled_hover_text(tr(
-                "Tài liệu chỉ cho phép in chất lượng thấp.",
-                "This document only allows low-quality printing.",
-            ));
-        });
-        props
     }
 
     fn preview(
@@ -863,7 +1166,7 @@ impl PrintUi {
         ui: &mut egui::Ui,
         doc: &super::tab::DocSlot,
         sheets: &[Sheet],
-        paper: &pdfedit::print::Paper,
+        papers: &Papers,
     ) {
         let (rect, _) = ui.allocate_exact_size(vec2(300.0, 400.0), egui::Sense::hover());
         let painter = ui.painter_at(rect);
@@ -878,7 +1181,7 @@ impl PrintUi {
             );
             return;
         };
-        let a = paper.area(sheet.landscape);
+        let a = papers.get(sheet.paper).area(sheet.landscape);
         let k = ((rect.width() - 20.0) / a.w).min((rect.height() - 20.0) / a.h);
         let page = Rect::from_center_size(rect.center(), vec2(a.w * k, a.h * k));
         painter.rect_filled(
@@ -888,22 +1191,54 @@ impl PrintUi {
         );
         painter.rect_filled(page, 0.0, Color32::WHITE);
         let inside = painter.with_clip_rect(page.intersect(rect));
+        let on_page = |x: f32, y: f32| page.min + vec2(x * k, y * k);
+        let begin = std::time::Instant::now();
+        let mut used = vec![];
         for it in &sheet.items {
-            let r = Rect::from_min_size(
-                page.min + vec2(it.x * k, it.y * k),
-                vec2(it.w * k, it.h * k),
-            );
-            match self.texture(ui, doc, it, r.size()) {
-                Ok(id) => {
-                    inside.add(textured(id, r, it.rotated));
+            let r = Rect::from_min_size(on_page(it.x, it.y), vec2(it.w * k, it.h * k));
+            let clip = it.clip.map_or(inside.clip_rect(), |[l, t, r, b]| {
+                Rect::from_min_max(on_page(l, t), on_page(r, b)).intersect(inside.clip_rect())
+            });
+            let painter = inside.with_clip_rect(clip);
+            // mặt giấy nhiều trang: vẽ dần qua vài khung hình để giao diện không khựng
+            let may_render = begin.elapsed().as_millis() < 40;
+            match self.texture(ui, doc, it, r.size(), may_render) {
+                Ok(Some((key, id))) => {
+                    used.push(key);
+                    painter.add(textured(id, r, it.turn));
+                }
+                Ok(None) => {
+                    painter.rect_filled(r, 0.0, Color32::from_gray(235));
+                    ui.ctx().request_repaint();
                 }
                 Err(e) => {
-                    inside.text(
-                        page.center(),
+                    painter.text(
+                        r.center(),
                         egui::Align2::CENTER_CENTER,
                         e,
                         egui::FontId::proportional(12.0),
                         Color32::RED,
+                    );
+                }
+            }
+        }
+        self.tex.retain(|(key, _)| used.contains(key));
+        for m in &sheet.marks {
+            match m {
+                Mark::Line([x0, y0, x1, y1]) => {
+                    inside.line_segment(
+                        [on_page(*x0, *y0), on_page(*x1, *y1)],
+                        egui::Stroke::new(1.0, Color32::BLACK),
+                    );
+                }
+                Mark::Text { at, text } => {
+                    // đúng cỡ khi in; đọc rõ thì xem dòng chú thích dưới ảnh
+                    inside.text(
+                        on_page(at[0], at[1]),
+                        egui::Align2::LEFT_TOP,
+                        text,
+                        egui::FontId::proportional(plan::MARK_FONT * k),
+                        Color32::BLACK,
                     );
                 }
             }
@@ -945,15 +1280,29 @@ impl PrintUi {
         let mm = |v: f32| (v / print::MM).round();
         let mut line = format!("{} {} × {} mm", tr("Giấy", "Paper"), mm(a.w), mm(a.h));
         if let Some(it) = sheet.items.first() {
+            let mut list: Vec<String> = sheet
+                .items
+                .iter()
+                .take(4)
+                .map(|p| (p.page + 1).to_string())
+                .collect();
+            if sheet.items.len() > 4 {
+                list.push("…".into());
+            }
             line = format!(
                 "{} {} · {line} · {} {:.1}%",
                 tr("Trang", "Page"),
-                it.page + 1,
+                list.join(", "),
                 tr("tỉ lệ", "scale"),
                 it.scale * 100.0
             );
         } else {
             line = format!("{} · {line}", tr("Mặt trắng", "Blank side"));
+        }
+        for m in &sheet.marks {
+            if let Mark::Text { text, .. } = m {
+                line = format!("{line} · {} {text}", tr("nhãn", "label"));
+            }
         }
         ui.label(egui::RichText::new(line).small());
         ui.label(
@@ -966,15 +1315,17 @@ impl PrintUi {
         );
     }
 
+    /// Ảnh một trang; None = chưa có và khung hình này đã hết thời gian render.
     fn texture(
         &mut self,
         ui: &egui::Ui,
         doc: &super::tab::DocSlot,
         it: &pdfedit::print::Placed,
         size: Vec2,
-    ) -> Result<egui::TextureId, String> {
+        may_render: bool,
+    ) -> Result<Option<(TexKey, egui::TextureId)>, String> {
         let ppp = ui.ctx().pixels_per_point();
-        let size = if it.rotated {
+        let size = if it.turn % 2 == 1 {
             vec2(size.y, size.x)
         } else {
             size
@@ -985,10 +1336,11 @@ impl PrintUi {
         let (w, h) = (px(size.x), px(size.y));
         let ver = doc.ed.page_versions.get(it.page).copied().unwrap_or(0);
         let key = (doc.id, it.page, ver, w, h, self.set.content, self.set.gray);
-        if let Some((k, t)) = &self.tex
-            && *k == key
-        {
-            return Ok(t.id());
+        if let Some((_, t)) = self.tex.iter().find(|(k, _)| *k == key) {
+            return Ok(Some((key, t.id())));
+        }
+        if !may_render {
+            return Ok(None);
         }
         let img = print::render::preview(&doc.ed, it.page, w, h, key.5, key.6)
             .map_err(|e| format!("{e:#}"))?;
@@ -997,28 +1349,20 @@ impl PrintUi {
             .ctx()
             .load_texture("print_preview", img, egui::TextureOptions::LINEAR);
         let id = t.id();
-        self.tex = Some((key, t));
-        Ok(id)
+        self.tex.push((key, t));
+        Ok(Some((key, id)))
     }
 }
 
-/// Ảnh trang đặt vào `r`; `rotated` = xoay nội dung 90° theo chiều kim đồng hồ (như PDFium khi in).
-fn textured(id: egui::TextureId, r: Rect, rotated: bool) -> egui::Shape {
-    let uv: [Pos2; 4] = if rotated {
-        [
-            pos2(0.0, 1.0),
-            pos2(0.0, 0.0),
-            pos2(1.0, 0.0),
-            pos2(1.0, 1.0),
-        ]
-    } else {
-        [
-            pos2(0.0, 0.0),
-            pos2(1.0, 0.0),
-            pos2(1.0, 1.0),
-            pos2(0.0, 1.0),
-        ]
-    };
+/// Ảnh trang đặt vào `r`, xoay `turn` lần 90° theo chiều kim đồng hồ (như PDFium khi in).
+fn textured(id: egui::TextureId, r: Rect, turn: u8) -> egui::Shape {
+    let mut uv: [Pos2; 4] = [
+        pos2(0.0, 0.0),
+        pos2(1.0, 0.0),
+        pos2(1.0, 1.0),
+        pos2(0.0, 1.0),
+    ];
+    uv.rotate_right(turn as usize % 4);
     let at = [
         r.left_top(),
         r.right_top(),
@@ -1036,4 +1380,91 @@ fn textured(id: egui::TextureId, r: Rect, rotated: bool) -> egui::Shape {
     m.add_triangle(0, 1, 2);
     m.add_triangle(0, 2, 3);
     egui::Shape::mesh(m)
+}
+
+/// Lựa chọn riêng của nhiều trang / tờ, chia tờ, sách nhỏ.
+fn arrange_controls(ui: &mut egui::Ui, a: &mut Arrange) {
+    match a.mode {
+        Mode::Normal => {}
+        Mode::NUp => {
+            ui.horizontal(|ui| {
+                for n in [2, 4, 6, 9, 16] {
+                    ui.selectable_value(&mut a.per_sheet, n, n.to_string());
+                }
+                ui.selectable_value(&mut a.per_sheet, 0, tr("Tự nhập", "Custom"));
+                if a.per_sheet == 0 {
+                    ui.add(egui::DragValue::new(&mut a.grid[0]).range(1..=10))
+                        .on_hover_text(tr("Số cột", "Columns"));
+                    ui.label("×");
+                    ui.add(egui::DragValue::new(&mut a.grid[1]).range(1..=10))
+                        .on_hover_text(tr("Số hàng", "Rows"));
+                }
+            });
+            combo(
+                ui,
+                "print_order",
+                220.0,
+                &mut a.order,
+                &[
+                    Order::Across,
+                    Order::AcrossRight,
+                    Order::Down,
+                    Order::DownRight,
+                ],
+                order_label,
+            );
+            ui.horizontal(|ui| {
+                ui.checkbox(&mut a.border, tr("Khung viền", "Page border"));
+                ui.label(tr("Khoảng cách", "Gap"));
+                mm_drag(ui, &mut a.gap_mm, 50.0);
+            });
+        }
+        Mode::Tile => {
+            ui.horizontal(|ui| {
+                ui.label(tr("Tỉ lệ", "Scale"));
+                ui.add(
+                    egui::DragValue::new(&mut a.tile_percent)
+                        .range(10.0..=400.0)
+                        .speed(0.5)
+                        .max_decimals(1)
+                        .suffix(" %"),
+                );
+                ui.label(tr("Chồng mép", "Overlap"));
+                mm_drag(ui, &mut a.overlap_mm, 50.0);
+            });
+            ui.horizontal(|ui| {
+                ui.checkbox(&mut a.cut_marks, tr("Dấu cắt", "Cut marks"))
+                    .on_hover_text(tr(
+                        "Vạch ở giữa phần chồng mép: cắt theo vạch rồi ghép hai tờ sát nhau.",
+                        "Ticks in the middle of the overlap: cut there and butt the sheets together.",
+                    ));
+                ui.checkbox(&mut a.labels, tr("Nhãn tờ", "Sheet labels"))
+                    .on_hover_text(tr(
+                        "Vd. \"3 · B2 / C4\": trang 3, hàng B, cột 2; tờ cuối là C4.",
+                        "E.g. \"3 · B2 / C4\": page 3, row B, column 2; the last sheet is C4.",
+                    ));
+            });
+            ui.checkbox(
+                &mut a.tile_large_only,
+                tr(
+                    "Chỉ chia trang lớn hơn tờ giấy",
+                    "Only tile pages larger than the paper",
+                ),
+            );
+        }
+        Mode::Booklet => {
+            ui.checkbox(
+                &mut a.right_binding,
+                tr("Gáy bên phải", "Bind on the right"),
+            )
+            .on_hover_text(tr(
+                "Cho sách đọc từ phải sang trái.",
+                "For right-to-left reading.",
+            ));
+            ui.weak(tr(
+                "Hai trang mỗi mặt, tự thêm trang trắng cho đủ bội số 4. In xong gấp đôi cả xấp.",
+                "Two pages per side, padded with blanks to a multiple of 4. Fold the whole stack.",
+            ));
+        }
+    }
 }

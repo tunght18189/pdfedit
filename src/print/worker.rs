@@ -9,6 +9,7 @@ use anyhow::{Result, anyhow, bail};
 use serde::{Deserialize, Serialize};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::Arc;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
 use std::time::Duration;
 
@@ -20,7 +21,8 @@ const QUERY_TIMEOUT: Duration = Duration::from_secs(25);
 #[derive(Serialize, Deserialize)]
 pub enum Request {
     List,
-    Info(Device),
+    /// kèm các mã khổ giấy cần số đo thêm
+    Info(Device, Vec<i16>),
     Props {
         device: Device,
         landscape: bool,
@@ -74,7 +76,6 @@ fn run() -> Result<()> {
 #[cfg(windows)]
 fn run() -> Result<()> {
     use super::gdi;
-    use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
     let mut input = BufReader::new(std::io::stdin());
     let mut line = String::new();
@@ -84,7 +85,7 @@ fn run() -> Result<()> {
             let (def, names) = gdi::list()?;
             emit(&Event::List(def, names));
         }
-        Request::Info(d) => emit(&Event::Info(Box::new(gdi::info(&d)?))),
+        Request::Info(d, more) => emit(&Event::Info(Box::new(gdi::info(&d, &more)?))),
         Request::Props {
             device,
             landscape,
@@ -204,7 +205,7 @@ impl Running {
 }
 
 /// Bắt đầu in; `wake` được gọi mỗi khi có sự kiện mới.
-pub fn start(job: Job, pdf: Vec<u8>, wake: impl Fn() + Send + 'static) -> Result<Running> {
+pub fn start(job: Job, pdf: Arc<Vec<u8>>, wake: impl Fn() + Send + 'static) -> Result<Running> {
     let mut child = spawn()?;
     let mut stdin: ChildStdin = child.stdin.take().ok_or_else(|| anyhow!("stdin"))?;
     let rx = events(&mut child, wake)?;

@@ -1,6 +1,6 @@
 # WO-9: In ấn (Ctrl+P)
 
-Trạng thái: **đã duyệt 2026-12-23.** Xong 9-0 (spike) và phần code của 9a; 9a còn chờ in thử ra giấy thật. Chưa làm: 9b, 9c, 9d, 9e.
+Trạng thái: **đã duyệt 2026-12-23.** Xong 9-0 (spike) và phần code của 9a, 9b; cả hai còn chờ in thử ra giấy thật. Chưa làm: 9c, 9d, 9e.
 **Giao cho:** Claude Code (model mạnh) cho 9a, 9b, 9d. Sai tỉ lệ hoặc sai thứ tự mặt giấy chỉ lộ ra khi đã in.
 
 ## Bối cảnh
@@ -156,6 +156,15 @@ Từng lát đạt test của mình. 9a chỉ xong khi bản in ra giấy thật
 - Hai mặt + tự xoay: mọi mặt giấy giữ một hướng, trang khác hướng thì xoay nội dung (đổi hướng giấy giữa chừng có thể làm driver nhả tờ).
 - Có driver nhận mã khổ chuẩn nhưng liệt kê dưới mã riêng (Bluebeam: A4 = 138, vẫn nhận 9). `gdi::info` luôn thêm khổ đang có hiệu lực vào danh sách.
 - App tắt khi đang in: tiến trình con in nốt.
+
+## Ghi chú khi làm 9b
+- In thử ra máy in ảo rồi đo: khung 100 mm vắt qua bốn tờ A4 (trang A3 chia tờ) khớp vị trí từng tờ, trang A3 tự ra giấy A3, mặt giấy xoay 180° đúng chỗ (sai số cho phép 0,5 mm).
+- Kiểu bố cục không được nhớ giữa hai lần mở hộp thoại; các lựa chọn con thì có.
+- Nhiều trang/tờ: cả lệnh in dùng một lưới, chọn theo trang đầu; trang khác hướng được xoay 90°.
+- Chia tờ luôn in một mặt. Vạch cắt ở giữa phần chồng mép nên trùng nhau trên hai tờ kề. Nhãn nằm ở dải riêng, không đè nội dung.
+- Sách nhỏ luôn dùng tờ ngang, lật cạnh ngắn; máy một mặt thì chuyển sang hai mặt thủ công. Chưa bù độ dày giấy (creep), chưa chia tập.
+- Khổ giấy tự động: chỉ nhận khổ lệch tối đa 3 mm, không khớp thì dùng khổ đang chọn (không tự lấy khổ lớn hơn, vì máy sẽ dừng đòi giấy). Hai mặt mà khác khổ thì chèn mặt trắng.
+- Hai mặt thủ công: mặt sau chờ trong bộ nhớ, đóng app là mất. Mặt sau in lỗi hoặc bị huỷ thì in lại được.
 
 ## Tham khảo
 - Revu, in: https://support.bluebeam.com/user-manual/menus/file/print.html
