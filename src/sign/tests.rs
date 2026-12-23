@@ -191,16 +191,12 @@ fn hash_matches_byte_ranges_and_cms_decodes() {
     let want = h.finalize();
     // giải CMS lại và so băm trong messageDigest
     let hex = std::str::from_utf8(&signed[b + 1..c - 1]).unwrap();
-    let hex = hex.trim_end_matches('0');
-    let hex = if hex.len() % 2 == 1 {
-        format!("{hex}0")
-    } else {
-        hex.to_string()
-    };
     let raw: Vec<u8> = (0..hex.len() / 2)
         .map(|i| u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).unwrap())
         .collect();
-    let ci = ContentInfo::from_der(&raw).unwrap();
+    // cắt phần đệm theo độ dài DER: byte cuối của chữ ký có thể là 00 thật
+    let len = super::verify::der_total_len(&raw).unwrap();
+    let ci = ContentInfo::from_der(&raw[..len]).unwrap();
     let sd = ci.content.decode_as::<SignedData>().unwrap();
     assert_eq!(sd.signer_infos.0.len(), 1);
     assert!(
