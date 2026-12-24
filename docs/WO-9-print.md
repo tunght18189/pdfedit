@@ -175,7 +175,7 @@ Từng lát đạt test của mình. 9a chỉ xong khi bản in ra giấy thật
 - Mở lại hộp thoại thì các mục làm bản in khác tài liệu (làm mờ, chữ chìm, đầu / chân trang, chỉ chú thích, vùng in) đều tắt; chữ đã nhập vẫn nhớ. Lưu theo tên để ở 9e.
 
 ## Ghi chú khi làm 9d
-- Lựa chọn "In vector" mặc định tắt cho tới khi thử được trên máy in thật; có nhớ giữa các lần in.
+- Lựa chọn "In vector" mặc định **bật** từ bản sau v0.11.0 (người dùng đã thử trên máy in thật, ổn, 2026-12-24); có nhớ giữa các lần in. Khoá lưu là `vector_on`: khoá cũ `vector` của v0.11.0 bị bỏ qua vì đã ghi sẵn `false`.
 - Tự lui về đường ảnh theo từng trang khi: có chữ chìm, làm mờ, trang trong suốt (`FPDFPage_HasTransparency`), hoặc có chú thích tô sáng. Tô sáng in vector đúng trên máy in ảo, nhưng PDFium phải hoà màu bằng phép ROP mà máy in PostScript thường bỏ qua (chữ sẽ bị che). CHƯA KIỂM trên máy PostScript.
 - PDF chỉ cho in chất lượng thấp thì luôn in như ảnh.
 - Không lấy được `FPDF_RenderPage` thì in như ảnh, không báo lỗi.
