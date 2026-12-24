@@ -1,0 +1,32 @@
+=== MARKDOWN ===
+# SALES INVOICE
+
+Customer: Example Trading Co Address: 12 Sample Street
+
+| No | Item | Qty | Amount |
+| --- | --- | --- | --- |
+| 1 | Blue pen | 10 | 25,000 |
+| 2 | Notebook A5 | 3 | 1,250,000 |
+|  | Total |  | 1,275,000 |
+
+Buyer Seller
+=== DOCX ===
+P[Heading1] SALES INVOICE
+P[] Customer: Example Trading Co Address: 12 Sample Street
+BẢNG 4 cột
+| No | Item | Qty | Amount | (cao)
+| 1 | Blue pen | 10 | 25,000 | (cao)
+| 2 | Notebook A5 | 3 | 1,250,000 | (cao)
+|  | Total |  | 1,275,000 | (cao)
+HẾT BẢNG
+P[] Buyer⇥Seller
+
+=== XLSX ===
+SHEET Trang 1
+A1=SALES INVOICE
+A2=Customer: Example Trading Co Address: 12 Sample Street
+A4=No | B4=Item | C4=Qty | D4=Amount
+A5=#1 | B5=Blue pen | C5=#10 | D5=#25000
+A6=#2 | B6=Notebook A5 | C6=#3 | D6=#1250000
+B7=Total | D7=#1275000
+A9=Buyer | B9=Seller

@@ -185,7 +185,10 @@ fn read_chars(ed: &Editor, page: usize, to_disp: &Affine, raw: &mut RawPage) -> 
             }
             continue;
         }
-        if matches!(ch, '\r' | '\n' | '\u{2}' | '\u{0}' | '\u{feff}') {
+        // PDFium đánh dấu gạch nối ngắt từ cuối dòng bằng U+0002: trả lại '-' để bước dàn lại
+        // dòng ghép đúng từ ("with-" + "in" → "within")
+        let ch = if ch == '\u{2}' { '-' } else { ch };
+        if matches!(ch, '\r' | '\n' | '\u{0}' | '\u{feff}') {
             pending_space = true;
             continue;
         }

@@ -8,6 +8,8 @@
 pub mod extract;
 pub mod ir;
 pub mod layout;
+#[cfg(test)]
+mod regression;
 pub mod scan;
 pub mod tables;
 #[cfg(test)]

@@ -1,0 +1,27 @@
+=== MARKDOWN ===
+# Terms of delivery
+
+The goods are delivered to the warehouse of the buyer within seven working days after the order has been confirmed by both parties. Any delay must be announced in writing before the agreed date.
+
+1. Check the packages.
+2. Sign the delivery note.
+
+---
+
+Second page, rotated by ninety degrees.
+=== DOCX ===
+P[Heading1] Terms of delivery
+P[] The goods are delivered to the warehouse of the buyer within seven working days after the order has been confirmed by both parties. Any delay must be announced in writing before the agreed date.
+P[ListParagraph] Check the packages.
+P[ListParagraph] Sign the delivery note.
+NGẮT TRANG
+P[] Second page, rotated by ninety degrees.
+
+=== XLSX ===
+SHEET Trang 1
+A1=Terms of delivery
+A2=The goods are delivered to the warehouse of the buyer within seven working days after the order has been confirmed by both parties. Any delay must be announced in writing before the agreed date.
+A3=1. Check the packages.
+A4=2. Sign the delivery note.
+SHEET Trang 2
+A1=Second page, rotated by ninety degrees.

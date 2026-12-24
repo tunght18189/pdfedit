@@ -58,12 +58,25 @@ fn extract_embedded(dir: &Path) -> Option<PathBuf> {
     Some(file)
 }
 
-/// Khởi tạo PDFium, theo thứ tự:
+/// PDFium chỉ gắn được **một lần mỗi tiến trình**: các lần gọi sau trả lại đúng bản đã tải
+/// (nếu không, mọi test PDFium trừ test chạy đầu tiên sẽ lặng lẽ bị bỏ qua).
+pub fn init_pdfium() -> Result<&'static Pdfium> {
+    static LOADED: std::sync::Mutex<Option<&'static Pdfium>> = std::sync::Mutex::new(None);
+    let mut loaded = LOADED.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(p) = *loaded {
+        return Ok(p);
+    }
+    let p = load_pdfium()?;
+    *loaded = Some(p);
+    Ok(p)
+}
+
+/// Tải PDFium, theo thứ tự:
 /// 1. thư mục trong biến môi trường PDFIUM_DIR
 /// 2. pdfium.dll đặt cạnh file exe (để thay bản khác nếu muốn)
 /// 3. bản nhúng sẵn trong exe (giải nén vào thư mục dữ liệu / PdfEdit-data khi portable)
 /// 4. thư viện hệ thống
-pub fn init_pdfium() -> Result<&'static Pdfium> {
+fn load_pdfium() -> Result<&'static Pdfium> {
     let mut libs: Vec<PathBuf> = vec![];
     if let Some(p) = std::env::var_os("PDFIUM_DIR") {
         libs.push(Pdfium::pdfium_platform_library_name_at_path(

@@ -1,0 +1,35 @@
+=== MARKDOWN ===
+| Code | Description | Price |
+| --- | --- | --- |
+| A01 | Steel bolt | 1,200 |
+| A02 | Steel nut | 800 |
+| A03 | Washer | 150 |
+
+| Lot | Test result |  |
+| --- | --- | --- |
+|  | Purity | Moisture |
+| L-01 | 99.5 | 0.2 |
+=== DOCX ===
+BẢNG 3 cột
+| Code | Description | Price |
+| A01 | Steel bolt | 1,200 |
+| A02 | Steel nut | 800 |
+| A03 | Washer | 150 |
+HẾT BẢNG
+BẢNG 3 cột
+| {gộp dọc}Lot | {gộp 2}Test result | (cao)
+| ^ | Purity | Moisture | (cao)
+| L-01 | 99.5 | 0.2 | (cao)
+HẾT BẢNG
+
+=== XLSX ===
+SHEET Trang 1
+A1=Code | B1=Description | C1=Price
+A2=A01 | B2=Steel bolt | C2=#1200
+A3=A02 | B3=Steel nut | C3=#800
+A4=A03 | B4=Washer | C4=#150
+A5=Lot | B5=Test result
+B6=Purity | C6=Moisture
+A7=L-01 | B7=#99.5 | C7=#0.2
+gộp A5:A6
+gộp B5:C5
