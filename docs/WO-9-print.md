@@ -1,6 +1,6 @@
 # WO-9: In ấn (Ctrl+P)
 
-Trạng thái: **đã duyệt 2026-12-23.** Xong 9-0 (spike) và phần code của cả 9a, 9b, 9c, 9d, 9e; còn chờ in thử ra giấy thật.
+Trạng thái: **đã duyệt 2026-12-23.** Xong 9-0 (spike) và phần code của cả 9a, 9b, 9c, 9d, 9e; người dùng đã in thử ra giấy thật, đạt (2026-12-24). Phát hành trong v0.11.0.
 **Giao cho:** Claude Code (model mạnh) cho 9a, 9b, 9d. Sai tỉ lệ hoặc sai thứ tự mặt giấy chỉ lộ ra khi đã in.
 
 ## Bối cảnh
