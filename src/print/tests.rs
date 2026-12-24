@@ -1263,3 +1263,17 @@ fn page_sizes_match_geometry() {
     let g = ed.geom(0).unwrap();
     assert_eq!(page_sizes(&ed), [(g.disp_w, g.disp_h)]);
 }
+
+/// Cấu hình v0.11.0 lưu lại (mặc định cũ là tắt) phải chuyển sang in vector; tắt ở bản mới thì được nhớ.
+#[test]
+fn vector_default_reaches_old_settings() {
+    let old: PrintSettings = serde_json::from_str(r#"{"dpi":600,"vector":false}"#).unwrap();
+    assert!(old.vector);
+    assert_eq!(old.dpi, 600);
+    let off = PrintSettings {
+        vector: false,
+        ..old
+    };
+    let back: PrintSettings = serde_json::from_str(&serde_json::to_string(&off).unwrap()).unwrap();
+    assert_eq!(back, off);
+}

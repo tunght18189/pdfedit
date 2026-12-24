@@ -67,6 +67,10 @@ pub struct PrintSettings {
     pub content: Content,
     pub dpi: u32,
     /// gửi chữ và nét vẽ cho máy in thay vì ảnh; trang không hợp thì vẫn in như ảnh ở `dpi`
+    ///
+    /// Khoá lưu đổi tên: v0.11.0 mặc định tắt và đã ghi `vector: false` vào cấu hình, đọc lại khoá cũ
+    /// thì mặc định mới không bao giờ có tác dụng.
+    #[serde(rename = "vector_on")]
     pub vector: bool,
     /// tự chọn khổ giấy theo kích thước từng trang
     pub paper_auto: bool,
@@ -99,7 +103,7 @@ impl Default for PrintSettings {
             offset_mm: [0.0, 0.0],
             content: Content::All,
             dpi: 300,
-            vector: false,
+            vector: true,
             paper_auto: false,
             arrange: Arrange::default(),
             back_reversed: false,
