@@ -95,6 +95,11 @@ fn install_panic_hook() {
 }
 
 fn main() -> eframe::Result {
+    // tiến trình con phục vụ in ấn: trước mọi thứ khác (không cửa sổ, không hộp thoại báo panic)
+    if std::env::args().nth(1).as_deref() == Some(pdfedit::print::worker::FLAG) {
+        pdfedit::print::worker::main();
+        return Ok(());
+    }
     install_panic_hook();
     let args: Vec<String> = std::env::args().skip(1).collect();
     // liên kết file PDF (bộ cài gọi khi chọn "Đặt làm trình mở PDF")

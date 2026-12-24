@@ -55,6 +55,7 @@ mod menus;
 mod ocrui;
 mod pageops;
 mod panes;
+mod printui;
 mod protectui;
 mod ribbon;
 pub mod settings;
@@ -216,6 +217,8 @@ pub struct App {
     pub ocr: ocrui::OcrUi,
     /// chuyển đổi PDF sang TXT / Markdown / ảnh (WO-8)
     pub convert: convertui::ConvertUi,
+    /// hộp thoại In và lệnh in đang chạy (WO-9)
+    pub print: printui::PrintUi,
     /// trợ lý AI, cài đặt AI
     pub ai: aiui::AiUi,
     /// trang đã chép / cắt (PDF dạng byte)
@@ -305,6 +308,7 @@ impl App {
             pending_style: None,
             ocr: Default::default(),
             convert: Default::default(),
+            print: Default::default(),
             ai: Default::default(),
             page_clip: None,
             page_dlg: None,
@@ -1016,6 +1020,10 @@ impl App {
         if !region.is_valid() {
             return;
         }
+        if self.print.picking {
+            self.picked_print_region(page, &region);
+            return;
+        }
         let fill = self.fill_color(page, &region);
         let tool = self.tool;
         let Some((tab, doc)) = cur!(self) else { return };
@@ -1641,6 +1649,7 @@ impl App {
         self.props_dialog(&ctx);
         self.ocr_window(&ctx);
         self.convert_window(&ctx);
+        self.print_window(&ctx);
         self.ai_windows(&ctx);
         self.page_dialog(&ctx);
         self.close_tab_dialog(&ctx);

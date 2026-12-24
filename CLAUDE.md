@@ -12,7 +12,7 @@ Máy phát triển: Windows (VS Code). Có thể tự chạy và test cả nhán
 
 ## Cấu trúc
 - `src/engine/`: PDF (pdfium), OCR (`ocr.rs`), sửa chữ.
-- `src/ui/`: `mod.rs`, `menus.rs`, `view.rs`, `textool.rs`, `ocrui.rs`, `aiui.rs`, `settings.rs`, `util.rs`.
+- `src/ui/`: `mod.rs`, `menus.rs`, `view.rs`, `textool.rs`, `ocrui.rs`, `aiui.rs`, `printui.rs`, `settings.rs`, `util.rs`.
 - `src/ai.rs` (cổng AI), `src/ai/local.rs` (llama-server, tải gói offline có resume, Job Object), `src/ai/tasks.rs` (sửa OCR, tóm tắt, dịch).
 - `.github/release-notes/v<ver>.md`: ghi chú phát hành.
 
@@ -31,6 +31,7 @@ Máy phát triển: Windows (VS Code). Có thể tự chạy và test cả nhán
 - Sửa dấu OCR bằng AI (`ai::tasks`): chỉ nhận dòng có Levenshtein (không dấu, kể cả ä/å/ö/ü của OCR en-US) <= max(2, len/4). Nguồn đọc được ảnh thì thêm: dòng bị chặn được cắt ảnh cho AI đọc lại, chỉ nhận khi khớp lần sửa đầu và dài 0,6–1,6 lần gốc (`reread_ok`); ô bảng có mực mà OCR đọc rỗng cho AI đọc ảnh ô, chữ phải hợp bề rộng vùng mực (`cell_text_ok`). Gọi AI tự thử lại khi 429/5xx.
 - Chuyển đổi docx: không đặt `trHeight` cho hàng nhiều dòng (Word đẩy cả hàng sang trang → phình trang); ngắt trang dùng đoạn 1 pt thay đoạn sau bảng (tránh trang trắng). Biểu mẫu khung 1 cột có hàng tô màu / ≥4 hàng vẫn là bảng.
 - Linux/CI: UI test bằng Xvfb + python-xlib và server OpenAI giả. Chỉ áp dụng khi chạy trên Linux.
+- In ấn (`src/print/`, WO-9): mọi lệnh gọi máy in chỉ chạy trong tiến trình con `--print-worker` (driver / máy in mạng có thể treo); xem trước và in dùng chung `plan::plan`; số bản hoặc driver hoặc app lặp, không cả hai. Test in thật: `cargo test --lib print:: -- --include-ignored`.
 - Giao việc theo lát nhỏ: dùng mẫu `docs/work-order-template.md`.
 - Bảo mật: không đụng `PdfEdit-data`; không đọc/commit `.env`, `settings.json`; không in API key ra log.
 
@@ -41,8 +42,8 @@ Máy phát triển: Windows (VS Code). Có thể tự chạy và test cả nhán
 
 ## Tiến độ bàn giao hiện tại
 - **Tech stack & thư viện thực tế đang dùng:** xem mục "Tech stack" ở trên.
-- **Đã hoàn thành:** v0.1.0 → v0.10.3 (v0.10.1: sửa vỡ khung khi chuyển đổi biểu mẫu SDS / phiếu scan, AI đọc lại dòng & ô OCR bỏ sót, sửa crash GPU; v0.10.2: hộp chọn lưu bản sao / ghi đè khi file có chữ ký số; v0.10.3: thanh chú thích dọc (Ribbon) 1 cột icon rộng 42 px, thuộc tính sang cửa sổ nổi nút 🎨). Chú thích, sửa chữ, OCR, thumbnail, zoom/fit, nhớ cửa sổ, app PDF mặc định, trợ lý AI, gói AI offline, WO-1→WO-7 (crash.log, Undo/Typewriter, tab/phiên, tìm kiếm, Ribbon, ký số, mật khẩu AES-256), WO-8 chuyển đổi (`src/convert/`: extract → layout/tables/scan → IR → writers docx/xlsx/md/txt/image; OCR trang scan; AI sửa OCR opt-in).
-- **Đang làm dở:** không có. Chờ phản hồi dùng thật với PDF thật (hoá đơn, COA, bảng kê, scan); file hay phải chỉnh: `src/convert/layout.rs`, `src/convert/tables.rs`, `src/convert/writers/{docx,xlsx}.rs`. Thử tay: test `manual_convert` (`PDFEDIT_CONVERT_IN/OUT`, `--ignored`; `PDFEDIT_CONVERT_FMT=md,docx` chọn định dạng; `PDFEDIT_CONVERT_AI=1` hoặc `=<settings.json>` bật AI), xuất docx → PDF bằng Word COM rồi render PNG để so với bản gốc (đếm trang bằng `ComputeStatistics(2)`).
+- **Đã hoàn thành:** v0.1.0 → v0.11.0 (v0.10.1: sửa vỡ khung khi chuyển đổi biểu mẫu SDS / phiếu scan, AI đọc lại dòng & ô OCR bỏ sót, sửa crash GPU; v0.10.2: hộp chọn lưu bản sao / ghi đè khi file có chữ ký số; v0.10.3: thanh chú thích dọc (Ribbon) 1 cột icon rộng 42 px, thuộc tính sang cửa sổ nổi nút 🎨; v0.11.0: in ấn, WO-9). Chú thích, sửa chữ, OCR, thumbnail, zoom/fit, nhớ cửa sổ, app PDF mặc định, trợ lý AI, gói AI offline, WO-1→WO-7 (crash.log, Undo/Typewriter, tab/phiên, tìm kiếm, Ribbon, ký số, mật khẩu AES-256), WO-8 chuyển đổi (`src/convert/`: extract → layout/tables/scan → IR → writers docx/xlsx/md/txt/image; OCR trang scan; AI sửa OCR opt-in), WO-9 in ấn (`docs/WO-9-print.md`, 9a→9e; người dùng đã in thử ra giấy, đạt; in vector vẫn mặc định tắt).
+- **Đang làm dở:** không có việc dở. Chờ phản hồi dùng thật với PDF thật (hoá đơn, COA, bảng kê, scan); file hay phải chỉnh: `src/convert/layout.rs`, `src/convert/tables.rs`, `src/convert/writers/{docx,xlsx}.rs`. Thử tay: test `manual_convert` (`PDFEDIT_CONVERT_IN/OUT`, `--ignored`; `PDFEDIT_CONVERT_FMT=md,docx` chọn định dạng; `PDFEDIT_CONVERT_AI=1` hoặc `=<settings.json>` bật AI), xuất docx → PDF bằng Word COM rồi render PNG để so với bản gốc (đếm trang bằng `ComputeStatistics(2)`).
 - **Lỗi tồn đọng & Hướng đã thử nhưng chưa được:**
   - Chưa đánh giá chất lượng thật của Qwen3.5-2B khi sửa OCR; Gemini và GPU Vulkan trên Windows mới được người dùng thử kết nối, chưa đo kỹ.
   - WO-8 đã thử với 3 PDF thật (2 phiếu SDS Word, 1 phiếu xuất kho scan), chưa có bộ regression PDF thật trong repo. Windows OCR en-US (máy dev chưa có Tesseract `vie`) đọc sai dấu, bỏ sót chữ ngắn — bật AI Gemini sửa gần hết. Còn lại: phần đầu trang scan có con dấu đè (chữ con dấu lẫn vào, bố cục đầu trang lộn), chữ nghiêng nhạt ngoài bảng bị sót, chưa giữ chỉ số dưới (K₄P₂O₇). HTML/PPTX để sau.

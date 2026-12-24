@@ -44,7 +44,7 @@ macro_rules! g {
 #[rustfmt::skip]
 static TABS: &[RTab] = &[
     RTab { vi: "Home", en: "Home", groups: &[
-        g!("Tệp", "File", ["file.open", "file.save"], ["file.new", "@recent", "file.save_as", "file.save_all", "file.close_tab"]),
+        g!("Tệp", "File", ["file.open", "file.save", "file.print"], ["file.new", "@recent", "file.save_as", "file.save_all", "file.close_tab"]),
         g!("Hoàn tác", "Undo", [], ["edit.undo", "edit.redo"]),
         g!("Công cụ", "Tools", ["tool.select", "tool.pan", "tool.edit_text"], ["tool.lasso"]),
         g!("Bảng nhớ", "Clipboard", ["edit.paste"], ["edit.cut", "edit.copy", "edit.paste_in_place", "edit.delete"]),
@@ -107,6 +107,7 @@ fn short(id: &str) -> Option<(&'static str, &'static str)> {
         "file.new" => ("Mới", "New"),
         "@recent" => ("Gần đây", "Recent"),
         "file.save_as" => ("Lưu thành", "Save As"),
+        "file.print" => ("In", "Print"),
         "file.save_all" => ("Lưu hết", "Save All"),
         "file.close_tab" => ("Đóng tab", "Close"),
         "edit.undo" => ("Hoàn tác", "Undo"),

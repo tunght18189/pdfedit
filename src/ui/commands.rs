@@ -259,6 +259,7 @@ fn cancel_all(a: &mut App, ctx: &egui::Context) {
     }
     a.placing = None;
     a.poly = None;
+    a.print.picking = false;
     if let Some((t, _)) = cur!(a) {
         t.drag = Drag::None;
         t.sel = None;
@@ -323,6 +324,7 @@ pub static COMMANDS: &[Command] = &[
     c!("file.save", "Lưu", "Save", "", [ctrl(Key::S)], has_doc, |a, _| a.save_current(false)),
     c!("file.save_as", "Lưu thành...", "Save as...", "", [ctrl_sh(Key::S)], has_doc, |a, _| a.save_current(true)),
     c!("file.save_all", "Lưu tất cả", "Save all", "", [], has_doc, |a, _| a.save_all()),
+    c!("file.print", "In...", "Print...", "", [ctrl(Key::P)], has_doc, |a, ctx| a.open_print(ctx)),
     c!("file.close_tab", "Đóng tab", "Close tab", "", [ctrl(Key::W), ctrl(Key::F4)], has_doc, |a, _| close_current_tab(a)),
     c!("file.exit", "Thoát", "Exit", "", [], always, |_, ctx| ctx.send_viewport_cmd(egui::ViewportCommand::Close)),
     c!("tab.next", "Tab kế tiếp", "Next tab", "", [ctrl(Key::Tab)], has_doc, |a, _| step_tab(a, false)),

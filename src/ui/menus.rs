@@ -40,6 +40,8 @@ impl App {
             self.cmd_item(ui, ctx, "file.save_as");
             self.cmd_item(ui, ctx, "file.save_all");
             ui.separator();
+            self.cmd_item(ui, ctx, "file.print");
+            ui.separator();
             self.cmd_item(ui, ctx, "file.close_tab");
             self.cmd_item(ui, ctx, "file.exit");
         });
@@ -647,6 +649,7 @@ impl App {
                 }
             }
             ui.separator();
+            self.print_status(ui);
             ui.label(&self.status);
         });
         if let Some(z) = new_zoom {

@@ -52,7 +52,7 @@ pub fn has_signature(data: &[u8]) -> bool {
     false
 }
 
-fn der_total_len(b: &[u8]) -> Option<usize> {
+pub(super) fn der_total_len(b: &[u8]) -> Option<usize> {
     if b.len() < 2 {
         return None;
     }

@@ -214,6 +214,12 @@ pub struct Settings {
     /// nguồn AI và tuỳ chọn
     #[serde(default)]
     pub ai: pdfedit::ai::AiConfig,
+    /// lựa chọn in lần trước (WO-9)
+    #[serde(default)]
+    pub print: pdfedit::print::PrintSettings,
+    /// cấu hình in đã lưu: (tên, lựa chọn)
+    #[serde(default)]
+    pub print_presets: Vec<(String, pdfedit::print::PrintSettings)>,
 }
 
 fn default_author() -> String {
