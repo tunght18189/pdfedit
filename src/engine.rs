@@ -125,6 +125,8 @@ pub struct ObjInfo {
     pub kind: ObjKind,
     /// khung bao, toạ độ trang
     pub bounds: R,
+    /// Some(k): cụm chữ thứ k trong một text object nhiều cụm (xem `TextRun::part`)
+    pub part: Option<usize>,
 }
 
 /// Ánh xạ toạ độ trang (point PDF) <-> toạ độ hiển thị (point, gốc trên-trái, đã xoay).
@@ -160,6 +162,8 @@ pub struct Editor {
     pub encrypted: bool,
     undo: Vec<Undo>,
     redo: Vec<Undo>,
+    /// số bước hoàn tác đã ghi từ khi mở (để gộp nhiều bước thành một)
+    pushes: u64,
     /// tăng mỗi khi trang thay đổi -> giao diện biết để render lại
     pub page_versions: Vec<u64>,
     version_counter: u64,
@@ -253,6 +257,7 @@ impl Editor {
             encrypted: false,
             undo: vec![],
             redo: vec![],
+            pushes: 0,
             page_versions: vec![1; n],
             version_counter: 1,
             geom_cache: Default::default(),
@@ -371,6 +376,7 @@ impl Editor {
                     index: i,
                     kind: kind_of(&o),
                     bounds: quad_to_r(&q),
+                    part: None,
                 });
             }
         }
@@ -412,21 +418,34 @@ impl Editor {
         let objs = self.objects(page).ok()?;
         let g = self.geom(page).ok()?;
         let page_area = g.disp_w * g.disp_h;
-        objs.into_iter().rev().find(|o| {
+        let runs = self.text_runs_cached(page);
+        objs.into_iter().rev().find_map(|mut o| {
+            // dòng chữ nhiều cụm: chỉ tính cụm nằm dưới con trỏ, chỗ hở thì xuyên qua
+            if o.kind == ObjKind::Text
+                && runs.iter().any(|r| r.index == o.index && r.part.is_some())
+            {
+                let r = runs
+                    .iter()
+                    .find(|r| r.index == o.index && r.bounds.contains(x, y))?;
+                o.bounds = r.bounds;
+                o.part = r.part;
+                return Some(o);
+            }
             if !(include_background || o.bounds.w() * o.bounds.h() < page_area * 0.85) {
-                return false;
+                return None;
             }
             if !o.bounds.contains(x, y) {
-                return false;
+                return None;
             }
             // ảnh xoay: kiểm tra đúng hình bình hành chứ không chỉ khung bao
             if o.kind == ObjKind::Image
                 && let Ok(f) = self.object_frame(page, o.index)
             {
                 let (u, v) = f.invert().apply(x, y);
-                return (-0.001..=1.001).contains(&u) && (-0.001..=1.001).contains(&v);
+                return ((-0.001..=1.001).contains(&u) && (-0.001..=1.001).contains(&v))
+                    .then_some(o);
             }
-            true
+            Some(o)
         })
     }
 
@@ -511,6 +530,7 @@ impl Editor {
     }
 
     fn push_undo(&mut self, u: Undo) {
+        self.pushes += 1;
         self.undo.push(u);
         if self.undo.len() > MAX_UNDO {
             self.undo.remove(0);

@@ -28,6 +28,9 @@ pub struct TextRun {
     pub fixed: bool,
     /// chữ ẩn (lớp chữ OCR trên ảnh scan)
     pub invisible: bool,
+    /// Some(k) nếu đây là cụm thứ k của một text object có nhiều cụm cách xa nhau (vd. cả dòng
+    /// bảng ghi bằng một lệnh, căn cột bằng dấu cách). Khi sửa, object đó được tách ra.
+    pub part: Option<usize>,
 }
 
 impl TextRun {
@@ -52,6 +55,7 @@ impl TextRun {
             serif: false,
             fixed: false,
             invisible: false,
+            part: None,
         }
     }
 
@@ -89,6 +93,8 @@ pub struct TextGroup {
     pub page: usize,
     /// chỉ số các text object, theo thứ tự từ trái sang phải
     pub indices: Vec<usize>,
+    /// `TextRun::part` tương ứng từng phần tử của `indices`
+    pub parts: Vec<Option<usize>>,
     pub text: String,
     pub bounds: R,
     /// kiểu chữ (lấy từ đoạn đầu tiên)
@@ -228,12 +234,13 @@ impl Editor {
                 .matrix()
                 .map(|m| to_affine(&m))
                 .unwrap_or(Affine::IDENTITY);
-            v.push(TextRun {
+            let text = pt
+                .as_ref()
+                .map(|pt| pt.for_object(t))
+                .unwrap_or_else(|| t.text());
+            let run = TextRun {
                 index: i,
-                text: pt
-                    .as_ref()
-                    .map(|pt| pt.for_object(t))
-                    .unwrap_or_else(|| t.text()),
+                text,
                 font_name: name,
                 // cỡ chữ theo chiều cao (bỏ qua co giãn ngang)
                 size: t.unscaled_font_size().value
@@ -247,7 +254,14 @@ impl Editor {
                 serif,
                 fixed,
                 invisible: t.render_mode() == PdfPageTextRenderMode::Invisible,
-            });
+                part: None,
+            };
+            match pt.as_ref() {
+                Some(pt) if run.horizontal() && run.text.trim().contains(char::is_whitespace) => {
+                    push_segments(&mut v, run, pt, t)
+                }
+                _ => v.push(run),
+            }
         }
         Ok(v)
     }
@@ -458,6 +472,7 @@ impl Editor {
         opt: TextOptions,
     ) -> Result<TextEditInfo> {
         let page = group.page;
+        let group = &self.split_objects(group)?;
         let gb = group.bounds;
         // khung trước khi gỡ chữ cũ (chữ cũ không tính là vật cản)
         let frame = self.text_frame(page, &gb, &group.indices)?;
@@ -546,6 +561,206 @@ impl Editor {
         info.substituted = substituted;
         info.index = idx;
         Ok(info)
+    }
+
+    /// Tách các text object nhiều cụm có mặt trong `group` thành mỗi cụm một object (giữ nguyên
+    /// vị trí), để sửa một cụm không làm xô các cụm khác. Trả về nhóm với chỉ số mới.
+    fn split_objects(&mut self, group: &TextGroup) -> Result<TextGroup> {
+        let mut out = group.clone();
+        if group.parts.iter().all(Option::is_none) {
+            return Ok(out);
+        }
+        let page = group.page;
+        let runs = self.text_runs(page)?;
+        let mut targets: Vec<usize> = group
+            .indices
+            .iter()
+            .zip(&group.parts)
+            .filter_map(|(i, p)| p.map(|_| *i))
+            .collect();
+        targets.sort_unstable();
+        targets.dedup();
+        // tách từ chỉ số lớn xuống để các chỉ số nhỏ hơn không đổi
+        for &idx in targets.iter().rev() {
+            let segs: Vec<&TextRun> = runs.iter().filter(|r| r.index == idx).collect();
+            self.split_one(page, idx, &segs)?;
+        }
+        // chỉ số mới = chỉ số cũ + số object chèn thêm phía trước + thứ tự cụm
+        for (i, part) in out.indices.iter_mut().zip(out.parts.iter_mut()) {
+            let added: usize = targets
+                .iter()
+                .filter(|&&t| t < *i)
+                .map(|&t| runs.iter().filter(|r| r.index == t).count() - 1)
+                .sum();
+            *i += added + part.take().unwrap_or(0);
+        }
+        out.style.index = out.indices[0];
+        out.style.part = None;
+        // khung nét chữ thật (khung cụm trước khi tách là khung ký tự, rộng hơn một chút)
+        let corners: Vec<(f32, f32)> = self
+            .text_runs(page)?
+            .iter()
+            .filter(|r| out.indices.contains(&r.index))
+            .flat_map(|r| [(r.bounds.x0, r.bounds.y0), (r.bounds.x1, r.bounds.y1)])
+            .collect();
+        if !corners.is_empty() {
+            out.bounds = R::from_points(&corners);
+        }
+        Ok(out)
+    }
+
+    fn split_one(&mut self, page: usize, idx: usize, segs: &[&TextRun]) -> Result<()> {
+        for (k, seg) in segs.iter().enumerate() {
+            // object gốc đang đứng sau các cụm đã chèn
+            self.insert_segment(page, idx + k, idx + k, seg, None)?;
+        }
+        {
+            let mut p = self.doc.pages().get(page as i32)?;
+            p.objects_mut().remove_object_at_index(idx + segs.len())?;
+            p.regenerate_content()?;
+        }
+        // font nhúng ghi lại sai chữ thì dùng font máy; rồi chỉnh bề ngang cho khớp chỗ cũ
+        for (k, seg) in segs.iter().enumerate() {
+            let at = idx + k;
+            let same = self
+                .text_runs(page)?
+                .iter()
+                .filter(|r| r.index == at)
+                .map(|r| squash(&r.text))
+                .collect::<String>()
+                == squash(&seg.text);
+            if !same {
+                let q = font_query(seg, None);
+                let (path, _) = fontmatch::find(&q).ok_or_else(|| {
+                    anyhow!(
+                        "Không tìm thấy font phù hợp trên máy cho \"{}\"",
+                        seg.font_name
+                    )
+                })?;
+                let token = self.load_font(&path, &seg.text)?;
+                self.insert_segment(page, at, at, seg, Some(token))?;
+                let mut p = self.doc.pages().get(page as i32)?;
+                p.objects_mut().remove_object_at_index(at + 1)?;
+                p.regenerate_content()?;
+            }
+            let mut p = self.doc.pages().get(page as i32)?;
+            let mut o = p.objects().get(at)?;
+            let w = quad_to_r(&o.bounds()?).w();
+            let k = if w > 0.1 { seg.bounds.w() / w } else { 1.0 };
+            // lệch nhỏ là do khung nét chữ hẹp hơn khung ký tự, không chỉnh
+            if !(0.85..=1.15).contains(&k) && seg.text.chars().count() > 3 {
+                let x = seg.matrix.e;
+                o.transform(k, 0.0, 0.0, 1.0, x - x * k, 0.0)?;
+                drop(o);
+                p.regenerate_content()?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Chèn tại `at` một text object chứa cụm `seg`, cùng kiểu với object `src`.
+    fn insert_segment(
+        &mut self,
+        page: usize,
+        src: usize,
+        at: usize,
+        seg: &TextRun,
+        token: Option<PdfFontToken>,
+    ) -> Result<()> {
+        let mut p = self.doc.pages().get(page as i32)?;
+        let obj = {
+            let o = p.objects().get(src)?;
+            let t = o
+                .as_text_object()
+                .ok_or_else(|| anyhow!("Đối tượng không còn là chữ"))?;
+            let mut n = match token {
+                Some(tk) => PdfPageTextObject::new(&self.doc, &seg.text, tk, pts(seg.unscaled))?,
+                None => PdfPageTextObject::new(&self.doc, &seg.text, t.font(), pts(seg.unscaled))?,
+            };
+            n.set_fill_color(o.fill_color()?)?;
+            let _ = n.set_render_mode(t.render_mode());
+            let m = seg.matrix;
+            n.transform(m.a, m.b, m.c, m.d, m.e, m.f)?;
+            n
+        };
+        p.objects_mut()
+            .insert_object_at_index(at, PdfPageObject::Text(obj))?;
+        Ok(())
+    }
+
+    /// Sửa đối tượng đang chọn bằng `f(editor, chỉ số)`. Nếu đó là một cụm (`part`) của dòng chữ
+    /// nhiều cụm thì tách dòng trước; việc tách và `f` gộp thành một bước hoàn tác, `f` lỗi thì
+    /// trả lại như cũ. Trả về (chỉ số đối tượng đã đưa cho `f`, kết quả).
+    pub fn edit_cluster<T>(
+        &mut self,
+        page: usize,
+        index: usize,
+        part: Option<usize>,
+        f: impl FnOnce(&mut Editor, usize) -> Result<T>,
+    ) -> Result<(usize, T)> {
+        let Some(k) = part else {
+            return f(self, index).map(|v| (index, v));
+        };
+        let runs = self.text_runs(page)?;
+        let segs: Vec<&TextRun> = runs.iter().filter(|r| r.index == index).collect();
+        if k >= segs.len() {
+            return Err(anyhow!("Không thấy cụm chữ"));
+        }
+        self.begin_page_edit(page)?;
+        let mark = self.pushes;
+        let r = self.split_one(page, index, &segs).and_then(|()| {
+            self.bump(page);
+            f(self, index + k)
+        });
+        // bỏ các bản sao lưu `f` tạo thêm: bản trước khi tách là đủ
+        for _ in mark..self.pushes {
+            self.undo.pop();
+        }
+        self.pushes = mark;
+        if r.is_err() {
+            let _ = self.undo();
+            self.redo.clear();
+        }
+        self.bump(page);
+        r.map(|v| (index + k, v))
+    }
+
+    /// Như `render_object`, nhưng với một cụm chữ thì chỉ lấy phần ảnh của cụm đó.
+    pub fn render_cluster(
+        &self,
+        page: usize,
+        index: usize,
+        part: Option<usize>,
+        max_px: Option<u32>,
+    ) -> Result<(RgbaImage, R)> {
+        let (img, full) = self.render_object(page, index, max_px)?;
+        let Some(run) = self
+            .text_runs_cached(page)
+            .into_iter()
+            .find(|r| part.is_some() && r.index == index && r.part == part)
+        else {
+            return Ok((img, full));
+        };
+        let g = self.geom(page)?;
+        let (d, c) = (full.transform(&g.to_disp), run.bounds.transform(&g.to_disp));
+        let px = |v: f32, lo: f32, len: f32, n: u32| {
+            (((v - lo) / len.max(0.01)) * n as f32)
+                .round()
+                .clamp(0.0, n as f32) as u32
+        };
+        let (x0, x1) = (
+            px(c.x0, d.x0, d.w(), img.width()),
+            px(c.x1, d.x0, d.w(), img.width()),
+        );
+        let (y0, y1) = (
+            px(c.y0, d.y0, d.h(), img.height()),
+            px(c.y1, d.y0, d.h(), img.height()),
+        );
+        if x1 <= x0 || y1 <= y0 {
+            return Ok((img, full));
+        }
+        let out = image::imageops::crop_imm(&img, x0, y0, x1 - x0, y1 - y0).to_image();
+        Ok((out, run.bounds))
     }
 
     /// Đối tượng chữ `idx` có vẽ ra điểm ảnh màu chữ không (kiểm tra bằng cách vẽ vùng của nó).
@@ -1164,6 +1379,7 @@ fn group_from(page: usize, runs: &[TextRun], hit: &TextRun) -> TextGroup {
         return TextGroup {
             page,
             indices: vec![hit.index],
+            parts: vec![hit.part],
             text: hit.text.clone(),
             bounds: hit.bounds,
             style: hit.clone(),
@@ -1176,7 +1392,10 @@ fn group_from(page: usize, runs: &[TextRun], hit: &TextRun) -> TextGroup {
         .filter(|r| r.horizontal() && (r.baseline() - hit.baseline()).abs() <= tol)
         .collect();
     line.sort_by(|a, b| a.bounds.x0.total_cmp(&b.bounds.x0));
-    let pos = line.iter().position(|r| r.index == hit.index).unwrap_or(0);
+    let pos = line
+        .iter()
+        .position(|r| r.index == hit.index && r.part == hit.part)
+        .unwrap_or(0);
     let gap_max = hit.size * 0.9;
     let mut lo = pos;
     while lo > 0 {
@@ -1216,9 +1435,66 @@ fn group_from(page: usize, runs: &[TextRun], hit: &TextRun) -> TextGroup {
     TextGroup {
         page,
         indices: parts.iter().map(|r| r.index).collect(),
+        parts: parts.iter().map(|r| r.part).collect(),
         text: text.trim_end().to_string(),
         bounds,
         style: parts[0].clone(),
+    }
+}
+
+/// Cắt một đoạn chữ thành các cụm tại những chỗ hở rộng hơn 0,9 cỡ chữ (dấu cách căn cột, bước
+/// nhảy trong lệnh TJ). Cùng ngưỡng với `group_from` nên các cụm không bị gom lại.
+fn push_segments(out: &mut Vec<TextRun>, run: TextRun, pt: &PdfPageText, t: &PdfPageTextObject) {
+    struct Seg {
+        text: String,
+        x0: f32,
+        x1: f32,
+        origin: f32,
+    }
+    let mut segs: Vec<Seg> = vec![];
+    let mut spaces = String::new();
+    if let Ok(chars) = pt.chars_for_object(t) {
+        for c in chars.iter() {
+            let Some(ch) = c.unicode_char() else { continue };
+            if ch.is_whitespace() || ch.is_control() && ch != '\u{2}' {
+                if ch == ' ' && !(c.is_generated().unwrap_or(false) && spaces.ends_with(' ')) {
+                    spaces.push(' ');
+                }
+                continue;
+            }
+            let ch = if ch == '\u{2}' { '-' } else { ch };
+            let (Ok(b), Ok((ox, _))) = (c.loose_bounds(), c.origin()) else {
+                continue;
+            };
+            let (x0, x1) = (b.left().value, b.right().value);
+            match segs.last_mut() {
+                Some(s) if x0 - s.x1 <= run.size * 0.9 => {
+                    s.text.push_str(&spaces);
+                    s.text.push(ch);
+                    s.x1 = s.x1.max(x1);
+                }
+                _ => segs.push(Seg {
+                    text: ch.to_string(),
+                    x0,
+                    x1,
+                    origin: ox.value,
+                }),
+            }
+            spaces.clear();
+        }
+    }
+    if segs.len() < 2 {
+        out.push(run);
+        return;
+    }
+    for (k, s) in segs.into_iter().enumerate() {
+        let mut r = run.clone();
+        r.text = s.text;
+        r.bounds.x0 = s.x0;
+        r.bounds.x1 = s.x1;
+        r.matrix.e = s.origin;
+        r.part = Some(k);
+        out.push(r);
     }
 }
 
@@ -1270,11 +1546,11 @@ impl Editor {
         let mut used = std::collections::HashSet::new();
         let mut out = vec![];
         for r in order {
-            if used.contains(&r.index) {
+            if used.contains(&(r.index, r.part)) {
                 continue;
             }
             let g = group_from(page, &runs, r);
-            used.extend(g.indices.iter().copied());
+            used.extend(g.indices.iter().copied().zip(g.parts.iter().copied()));
             out.push(g);
         }
         out
@@ -1367,6 +1643,18 @@ impl Editor {
                     && x1 > a.bounds.x0.max(b.bounds.x0)
             })
         };
+        // dòng nhiều cột (tách từ một object, hoặc ≥3 cụm cùng hàng) là bảng, không phải đoạn văn
+        let tabular: Vec<bool> = lines
+            .iter()
+            .map(|a| {
+                a.parts.iter().any(Option::is_some)
+                    || lines
+                        .iter()
+                        .filter(|b| (line_base(a) - line_base(b)).abs() <= a.style.size * 0.3)
+                        .count()
+                        >= 3
+            })
+            .collect();
         let compatible = |a: &TextGroup, b: &TextGroup, first: bool| -> Option<f32> {
             let s = a.style.size;
             if !a.style.same_style(&b.style) {
@@ -1397,7 +1685,7 @@ impl Editor {
             let mut leading: Option<f32> = None;
             let mut cur = start;
             while let Some(nx) = below(cur) {
-                if used[nx] {
+                if used[nx] || tabular[cur] || tabular[nx] {
                     break;
                 }
                 let first = idx.len() == 1;
@@ -1789,5 +2077,111 @@ impl Editor {
             lines: lines.len(),
             overflow,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::convert::testpdf;
+
+    const ROW: &str = "Ammonium Chloride          ROOM TEMP.";
+
+    fn find(ed: &Editor, text: &str) -> TextRun {
+        ed.text_runs(0)
+            .expect("đọc chữ")
+            .into_iter()
+            .find(|r| r.text.trim() == text)
+            .unwrap_or_else(|| panic!("không thấy {text:?}"))
+    }
+
+    fn group_of(ed: &Editor, r: &TextRun) -> TextGroup {
+        let (x, y) = (r.bounds.x0 + 2.0, (r.bounds.y0 + r.bounds.y1) / 2.0);
+        ed.text_group_at(0, x, y).expect("nhóm chữ")
+    }
+
+    #[test]
+    fn sua_mot_cum_giu_nguyen_cum_khac() {
+        let Some(mut ed) = testpdf::editor(1) else {
+            return;
+        };
+        testpdf::text(&mut ed, 0, 50.0, 100.0, 11.0, ROW);
+        let left = find(&ed, "Ammonium Chloride");
+        let right = find(&ed, "ROOM TEMP.");
+        let g = group_of(&ed, &left);
+        assert_eq!(g.text, "Ammonium Chloride");
+        ed.replace_text(&g, "Chloride", TextOptions::default())
+            .expect("sửa");
+        assert!((find(&ed, "Chloride").matrix.e - left.matrix.e).abs() < 1.5);
+        let after = find(&ed, "ROOM TEMP.");
+        assert!((after.matrix.e - right.matrix.e).abs() < 0.1);
+        assert!((after.matrix.f - right.matrix.f).abs() < 0.1);
+    }
+
+    #[test]
+    fn xoa_mot_cum_giu_cum_con_lai() {
+        let Some(mut ed) = testpdf::editor(1) else {
+            return;
+        };
+        testpdf::text(&mut ed, 0, 50.0, 100.0, 11.0, ROW);
+        let right = find(&ed, "ROOM TEMP.");
+        let g = group_of(&ed, &right);
+        ed.replace_text(&g, "", TextOptions::default())
+            .expect("xoá");
+        let left: Vec<String> = ed
+            .text_runs(0)
+            .expect("đọc chữ")
+            .into_iter()
+            .map(|r| r.text.trim().to_string())
+            .collect();
+        assert_eq!(left, ["Ammonium Chloride"]);
+    }
+
+    #[test]
+    fn dong_bang_khong_thanh_doan_van() {
+        let Some(mut ed) = testpdf::editor(1) else {
+            return;
+        };
+        testpdf::text(&mut ed, 0, 50.0, 100.0, 11.0, ROW);
+        testpdf::text(
+            &mut ed,
+            0,
+            50.0,
+            120.0,
+            11.0,
+            "2827.10      0000      12125-02-9",
+        );
+        assert!(ed.paragraphs_cached(0).iter().all(|p| p.lines.len() == 1));
+    }
+
+    #[test]
+    fn chon_va_di_chuyen_mot_cum() {
+        let Some(mut ed) = testpdf::editor(1) else {
+            return;
+        };
+        testpdf::text(&mut ed, 0, 50.0, 100.0, 11.0, ROW);
+        let left = find(&ed, "Ammonium Chloride");
+        let right = find(&ed, "ROOM TEMP.");
+        let y = (right.bounds.y0 + right.bounds.y1) / 2.0;
+        let gap = (left.bounds.x1 + right.bounds.x0) / 2.0;
+        assert!(
+            ed.hit_test(0, gap, y, false).is_none(),
+            "chỗ hở không chọn gì"
+        );
+        let hit = ed
+            .hit_test(0, right.bounds.x0 + 2.0, y, false)
+            .expect("chọn cụm phải");
+        assert!(hit.part.is_some() && hit.bounds.x0 > left.bounds.x1);
+
+        ed.edit_cluster(0, hit.index, hit.part, |ed, i| {
+            ed.transform_object(0, i, Affine::new(1.0, 0.0, 0.0, 1.0, 0.0, -30.0))
+        })
+        .expect("di chuyển");
+        assert!((find(&ed, "ROOM TEMP.").matrix.f - (right.matrix.f - 30.0)).abs() < 0.1);
+        assert!((find(&ed, "Ammonium Chloride").matrix.f - left.matrix.f).abs() < 0.1);
+
+        // một lần hoàn tác trả lại nguyên dòng
+        ed.undo().expect("hoàn tác");
+        assert_eq!(ed.objects(0).expect("đối tượng").len(), 1);
     }
 }

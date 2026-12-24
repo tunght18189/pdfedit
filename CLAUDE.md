@@ -25,6 +25,7 @@ Máy phát triển: Windows (VS Code). Có thể tự chạy và test cả nhán
 - `cargo fmt` trước khi commit. Không `unwrap()` trong code UI. Chữ giao diện: tiếng Việt có dấu.
 - Tìm hàm bằng Grep trước, chỉ đọc đúng vùng cần sửa. Bỏ qua `third_party/`, `target/`.
 - Clipboard: `clipboard_shortcuts: false` (main.rs) tắt Ctrl+C/X/V mặc định của egui; `ui::util::text_clipboard` xử lý thay. Đừng gỡ.
+- Dòng chữ nhiều cụm (căn cột bằng dấu cách, một text object): `TextRun`/`ObjInfo` có `part` là cụm ảo; chỉ tách object lúc thật sự sửa. Mọi thao tác trên đối tượng đang chọn phải đi qua `edit_cluster` / `render_cluster` (không gọi thẳng theo `index`, sẽ tác động cả dòng). Đừng gom dòng bảng thành đoạn văn: dàn lại đoạn làm mất khoảng trắng căn cột.
 - Lưu file có chữ ký số (`/ByteRange`, vd. giấy phép Sở ký CAdES): `save_doc_ex` không ghi đè ngay mà mở `signed_save_dialog` (bản sao / ghi đè hỏng chữ ký / huỷ), nhớ đồng ý theo tài liệu ở `signed_overwrite_ok`. "Không lưu được" trên file ký số là do chặn này, không phải file bị khóa.
 - AI trong UI: không gọi trực tiếp `ai_text_task` ở `view.rs` (lỗi borrow E0499); đẩy qua hàng đợi `ai.pending_text`.
 - Đã xử lý, không làm lại: `-ctk q8_0` lỗi với model nhỏ (tự thử lại không cờ); TLS `UnknownIssuer` (dùng `PlatformVerifier`).
