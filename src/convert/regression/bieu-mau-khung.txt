@@ -1,0 +1,20 @@
+=== MARKDOWN ===
+| **1. IDENTIFICATION** |
+| --- |
+| Product name: Sample solvent Supplier: Example Chemicals |
+| **2. HAZARDS** |
+| Flammable liquid and vapour. Causes eye irritation. |
+=== DOCX ===
+BẢNG 1 cột
+| 1. IDENTIFICATION | (cao)
+| Product name: Sample solvent / Supplier: Example Chemicals | (cao)
+| 2. HAZARDS | (cao)
+| Flammable liquid and vapour. / Causes eye irritation. | (cao)
+HẾT BẢNG
+
+=== XLSX ===
+SHEET Trang 1
+A1=1. IDENTIFICATION
+A2=Product name: Sample solvent⏎Supplier: Example Chemicals
+A3=2. HAZARDS
+A4=Flammable liquid and vapour.⏎Causes eye irritation.

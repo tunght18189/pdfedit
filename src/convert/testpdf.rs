@@ -89,9 +89,14 @@ pub fn rect(ed: &mut Editor, page: usize, x0: f32, y0: f32, x1: f32, y1: f32) {
 
 /// Hình chữ nhật tô đặc, không viền (đường kẻ vẽ bằng ô mảnh).
 pub fn fill(ed: &mut Editor, page: usize, x0: f32, y0: f32, x1: f32, y1: f32) {
+    fill_color(ed, page, [x0, y0, x1, y1], PdfColor::BLACK);
+}
+
+/// Như `fill` nhưng tô màu tuỳ chọn, khung `[x0, y0, x1, y1]`.
+pub fn fill_color(ed: &mut Editor, page: usize, b: [f32; 4], color: PdfColor) {
+    let [x0, y0, x1, y1] = b;
     let r = PdfRect::new_from_values(H - y1, x0, H - y0, x1);
-    let path =
-        PdfPagePathObject::new_rect(&ed.doc, r, None, None, Some(PdfColor::BLACK)).expect("ô tô");
+    let path = PdfPagePathObject::new_rect(&ed.doc, r, None, None, Some(color)).expect("ô tô");
     let mut p = page_of(ed, page);
     p.objects_mut().add_path_object(path).expect("thêm ô tô");
     p.regenerate_content().expect("ghi nội dung");

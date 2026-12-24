@@ -1,0 +1,56 @@
+=== MARKDOWN ===
+| No | Product | Stock |
+| --- | --- | --- |
+| 1 | Item code 001 | 7 |
+| 2 | Item code 002 | 14 |
+| 3 | Item code 003 | 21 |
+
+---
+
+| No | Product | Stock |
+| --- | --- | --- |
+| 4 | Item code 004 | 28 |
+| 5 | Item code 005 | 35 |
+| 6 | Item code 006 | 42 |
+
+---
+
+| No | Product | Stock |
+| --- | --- | --- |
+| 7 | Item code 007 | 49 |
+| 8 | Item code 008 | 56 |
+| 9 | Item code 009 | 63 |
+=== DOCX ===
+BẢNG 3 cột
+| No | Product | Stock | (cao)
+| 1 | Item code 001 | 7 | (cao)
+| 2 | Item code 002 | 14 | (cao)
+| 3 | Item code 003 | 21 | (cao)
+HẾT BẢNG
+NGẮT TRANG
+BẢNG 3 cột
+| No | Product | Stock | (cao)
+| 4 | Item code 004 | 28 | (cao)
+| 5 | Item code 005 | 35 | (cao)
+| 6 | Item code 006 | 42 | (cao)
+HẾT BẢNG
+NGẮT TRANG
+BẢNG 3 cột
+| No | Product | Stock | (cao)
+| 7 | Item code 007 | 49 | (cao)
+| 8 | Item code 008 | 56 | (cao)
+| 9 | Item code 009 | 63 | (cao)
+HẾT BẢNG
+
+=== XLSX ===
+SHEET Dữ liệu
+A1=No | B1=Product | C1=Stock
+A2=#1 | B2=Item code 001 | C2=#7
+A3=#2 | B3=Item code 002 | C3=#14
+A4=#3 | B4=Item code 003 | C4=#21
+A5=#4 | B5=Item code 004 | C5=#28
+A6=#5 | B6=Item code 005 | C6=#35
+A7=#6 | B7=Item code 006 | C7=#42
+A8=#7 | B8=Item code 007 | C8=#49
+A9=#8 | B9=Item code 008 | C9=#56
+A10=#9 | B10=Item code 009 | C10=#63
