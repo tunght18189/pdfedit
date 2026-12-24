@@ -77,6 +77,8 @@ impl Drag {
 pub struct Selected {
     pub page: usize,
     pub index: usize,
+    /// cụm chữ trong một dòng nhiều cụm (xem `ObjInfo::part`)
+    pub part: Option<usize>,
     /// ô đơn vị -> toạ độ trang (giữ góc xoay của ảnh)
     pub frame: Affine,
     /// khung bao trục thẳng, toạ độ trang

@@ -370,33 +370,41 @@ impl App {
 
     pub(super) fn reorder_selected(&mut self, ctx: &egui::Context, o: ZOrder) {
         let Some((tab, doc)) = cur!(self) else { return };
-        let Some((pg, idx)) = tab.sel.as_ref().map(|s| (s.page, s.index)) else {
+        let Some((pg, idx, part)) = tab.sel.as_ref().map(|s| (s.page, s.index, s.part)) else {
             return;
         };
-        match doc.ed.reorder_object(pg, idx, o) {
-            Ok(new_idx) => view::select_index(ctx, tab, &doc.ed, pg, new_idx),
+        match doc
+            .ed
+            .edit_cluster(pg, idx, part, |ed, i| ed.reorder_object(pg, i, o))
+        {
+            Ok((_, new_idx)) => view::select_index(ctx, tab, &doc.ed, pg, new_idx),
             Err(e) => self.status = format!("{}: {e}", tr("Lỗi", "Error")),
         }
     }
 
     pub(super) fn flip_selected(&mut self, ctx: &egui::Context, horizontal: bool) {
         let Some((tab, doc)) = cur!(self) else { return };
-        let Some((pg, idx)) = tab.sel.as_ref().map(|s| (s.page, s.index)) else {
+        let Some((pg, idx, part)) = tab.sel.as_ref().map(|s| (s.page, s.index, s.part)) else {
             return;
         };
-        match doc.ed.flip_object(pg, idx, horizontal) {
-            Ok(()) => view::select_index(ctx, tab, &doc.ed, pg, idx),
+        match doc
+            .ed
+            .edit_cluster(pg, idx, part, |ed, i| ed.flip_object(pg, i, horizontal))
+        {
+            Ok((idx, ())) => view::select_index(ctx, tab, &doc.ed, pg, idx),
             Err(e) => self.status = format!("{}: {e}", tr("Lỗi", "Error")),
         }
     }
 
     pub(super) fn flatten_selected(&mut self) {
         let Some((tab, doc)) = cur!(self) else { return };
-        let Some((pg, idx)) = tab.sel.as_ref().map(|s| (s.page, s.index)) else {
+        let Some((pg, idx, part)) = tab.sel.as_ref().map(|s| (s.page, s.index, s.part)) else {
             return;
         };
         tab.sel = None;
-        let r = doc.ed.flatten_object(pg, idx);
+        let r = doc
+            .ed
+            .edit_cluster(pg, idx, part, |ed, i| ed.flatten_object(pg, i));
         if self.report(r).is_some() {
             self.status = tr(
                 "Đã gộp đối tượng vào trang (Ctrl+Z để hoàn tác).",
@@ -448,10 +456,10 @@ impl App {
         let Some((tab, doc)) = cur_ref!(self) else {
             return;
         };
-        let Some((pg, idx)) = tab.sel.as_ref().map(|s| (s.page, s.index)) else {
+        let Some((pg, idx, part)) = tab.sel.as_ref().map(|s| (s.page, s.index, s.part)) else {
             return;
         };
-        let r = doc.ed.render_object(pg, idx, None);
+        let r = doc.ed.render_cluster(pg, idx, part, None);
         let Some((img, _)) = self.report(r) else {
             return;
         };
@@ -481,10 +489,10 @@ impl App {
         let Some((tab, doc)) = cur_ref!(self) else {
             return;
         };
-        let Some((pg, idx)) = tab.sel.as_ref().map(|s| (s.page, s.index)) else {
+        let Some((pg, idx, part)) = tab.sel.as_ref().map(|s| (s.page, s.index, s.part)) else {
             return;
         };
-        let r = doc.ed.render_object(pg, idx, None);
+        let r = doc.ed.render_cluster(pg, idx, part, None);
         let Some((img, _)) = self.report(r) else {
             return;
         };
@@ -604,8 +612,12 @@ impl App {
                 };
                 let td = md.invert().then(&md2);
                 let tp = g.to_disp.then(&td).then(&g.to_page);
-                match doc.ed.transform_object(page, index, tp) {
-                    Ok(()) => view::select_index(ctx, tab, &doc.ed, page, index),
+                let part = s.part;
+                match doc
+                    .ed
+                    .edit_cluster(page, index, part, |ed, i| ed.transform_object(page, i, tp))
+                {
+                    Ok((index, ())) => view::select_index(ctx, tab, &doc.ed, page, index),
                     Err(e) => self.status = format!("{}: {e}", tr("Lỗi", "Error")),
                 }
             }

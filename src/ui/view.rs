@@ -93,7 +93,7 @@ pub fn make_selection(
     info: &ObjInfo,
 ) -> Selected {
     let preview = ed
-        .render_object(page, info.index, Some(1600))
+        .render_cluster(page, info.index, info.part, Some(1600))
         .ok()
         .map(|(img, _)| {
             ctx.load_texture(
@@ -102,17 +102,23 @@ pub fn make_selection(
                 egui::TextureOptions::LINEAR,
             )
         });
-    let frame = ed.object_frame(page, info.index).unwrap_or(Affine::new(
+    let of_bounds = Affine::new(
         info.bounds.w(),
         0.0,
         0.0,
         info.bounds.h(),
         info.bounds.x0,
         info.bounds.y0,
-    ));
+    );
+    // cụm chữ: khung của cụm, không phải của cả object
+    let frame = match info.part {
+        Some(_) => of_bounds,
+        None => ed.object_frame(page, info.index).unwrap_or(of_bounds),
+    };
     Selected {
         page,
         index: info.index,
+        part: info.part,
         frame,
         bounds: info.bounds,
         preview,
@@ -926,18 +932,21 @@ impl App {
                             > 1e-3;
                         if changed {
                             let tp = g.to_disp.then(&td).then(&g.to_page);
-                            let Some(index) = tab.sel.as_ref().map(|s| s.index) else {
+                            let Some((index, part)) = tab.sel.as_ref().map(|s| (s.index, s.part))
+                            else {
                                 return;
                             };
                             let is_move = matches!(d, Drag::Move { .. });
-                            match ed.transform_object(*page, index, tp) {
-                                Ok(()) => {
-                                    if is_move {
-                                        // giữ ảnh dán khớp lưới điểm ảnh của bản scan -> không mờ
-                                        let _ = ed.align_to_background(*page, index);
-                                    }
-                                    select_index(ctx, tab, ed, *page, index)
+                            let r = ed.edit_cluster(*page, index, part, |ed, i| {
+                                ed.transform_object(*page, i, tp)?;
+                                if is_move {
+                                    // giữ ảnh dán khớp lưới điểm ảnh của bản scan -> không mờ
+                                    let _ = ed.align_to_background(*page, i);
                                 }
+                                Ok(())
+                            });
+                            match r {
+                                Ok((index, ())) => select_index(ctx, tab, ed, *page, index),
                                 Err(e) => self.status = format!("{}: {e}", tr("Lỗi", "Error")),
                             }
                         }
@@ -1034,6 +1043,30 @@ impl App {
                 }
             } else {
                 tab.sel = None;
+            }
+        }
+
+        // công cụ Chọn: viền đối tượng / cụm chữ dưới con trỏ để thấy sẽ chọn gì
+        if effective_tool == Tool::Select
+            && !tab.drag.is_object()
+            && let Some((pg, d)) = tab.hover
+            && let Some(r) = screen_rects.get(pg).copied().flatten()
+            && let Ok(g) = view_geom(ed, pg, rot)
+        {
+            let (px, py) = g.to_page.apply(d.x, d.y);
+            if let Some(info) = ed.hit_test(pg, px, py, alt) {
+                let b = info.bounds.transform(&g.to_disp);
+                let o = Rect::from_two_pos(
+                    d2s(r, zoom, Pos2::new(b.x0, b.y0)),
+                    d2s(r, zoom, Pos2::new(b.x1, b.y1)),
+                )
+                .expand(2.0);
+                painter.rect_stroke(
+                    o,
+                    1.0,
+                    Stroke::new(1.0, BLUE.gamma_multiply(0.6)),
+                    StrokeKind::Outside,
+                );
             }
         }
 

@@ -59,7 +59,7 @@ static TABS: &[RTab] = &[
         g!("Hiển thị", "Show", [], ["comment.list_panel", "comment.toolbar"]),
     ]},
     RTab { vi: "Edit", en: "Edit", groups: &[
-        g!("Nội dung PDF", "PDF content", ["tool.edit_text", "tool.snapshot"], ["tool.cut_content", "tool.erase", "@fill"]),
+        g!("Nội dung PDF", "PDF content", ["tool.edit_text", "tool.select", "tool.snapshot"], ["tool.cut_content", "tool.erase", "@fill"]),
         g!("Xoay và lật", "Rotate & flip", [], ["obj.rotate_cw", "obj.rotate_ccw", "obj.rotate_180", "obj.flip_h", "obj.flip_v"]),
         g!("Thứ tự lớp", "Arrange", [], ["obj.order_front", "obj.order_forward", "obj.order_backward", "obj.order_back"]),
         g!("Đối tượng", "Object", ["obj.properties"], ["edit.delete", "obj.flatten", "obj.flatten_page_objects"]),

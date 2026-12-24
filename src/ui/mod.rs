@@ -1069,7 +1069,14 @@ impl App {
             return false;
         };
         let Some(s) = &tab.sel else { return false };
-        let r = doc.ed.copy_object(s.page, s.index);
+        let r = doc
+            .ed
+            .render_cluster(s.page, s.index, s.part, None)
+            .map(|(image, rect)| ClipItem {
+                image,
+                rect,
+                page: s.page,
+            });
         if let Some(c) = self.report(r) {
             set_system_clipboard(&c.image);
             self.clip = Some(c);
@@ -1085,7 +1092,9 @@ impl App {
         }
         let Some((tab, doc)) = cur!(self) else { return };
         let Some(s) = tab.sel.take() else { return };
-        let r = doc.ed.delete_object(s.page, s.index);
+        let r = doc
+            .ed
+            .edit_cluster(s.page, s.index, s.part, |ed, i| ed.delete_object(s.page, i));
         self.report(r);
     }
 
@@ -1202,13 +1211,13 @@ impl App {
     pub(super) fn rotate_selected(&mut self, ctx: &egui::Context, deg: f32) {
         let Some((tab, doc)) = cur!(self) else { return };
         let Some(s) = &tab.sel else { return };
-        let (page, index) = (s.page, s.index);
+        let (page, index, part) = (s.page, s.index, s.part);
         let (cx, cy) = s.frame.apply(0.5, 0.5);
-        match doc
-            .ed
-            .transform_object(page, index, Affine::rotate_about(deg, cx, cy))
-        {
-            Ok(()) => view::select_index(ctx, tab, &doc.ed, page, index),
+        let r = doc.ed.edit_cluster(page, index, part, |ed, i| {
+            ed.transform_object(page, i, Affine::rotate_about(deg, cx, cy))
+        });
+        match r {
+            Ok((index, ())) => view::select_index(ctx, tab, &doc.ed, page, index),
             Err(e) => self.status = format!("{}: {e}", tr("Lỗi", "Error")),
         }
     }

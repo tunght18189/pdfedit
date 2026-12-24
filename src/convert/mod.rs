@@ -13,7 +13,7 @@ mod regression;
 pub mod scan;
 pub mod tables;
 #[cfg(test)]
-mod testpdf;
+pub(crate) mod testpdf;
 pub mod writers;
 
 pub use extract::{ExtractOptions, RawPage, extract_page};
