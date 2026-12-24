@@ -166,9 +166,8 @@ fn xlsx_summary(bytes: &[u8]) -> String {
 
 /// Dựng PDF `pages` trang bằng `draw`, chuyển đổi và so với `regression/<name>.txt`.
 fn check(name: &str, pages: usize, one_sheet: bool, draw: impl FnOnce(&mut Editor)) {
-    let Some(mut ed) = t::editor(pages) else {
-        return;
-    };
+    // PDFium đi kèm repo: không tải được là lỗi, không được lặng lẽ bỏ qua như test khác
+    let mut ed = t::editor(pages).expect("không tải được PDFium");
     draw(&mut ed);
     let dir =
         std::env::temp_dir().join(format!("pdfedit-regression-{}-{name}", std::process::id()));
