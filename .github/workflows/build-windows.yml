@@ -12,6 +12,8 @@ on:
   push:
     branches: [main, master]
     tags: ["v*"]
+  pull_request:
+    branches: [main, master]
   workflow_dispatch:
 
 permissions:
@@ -79,7 +81,8 @@ jobs:
           Write-Host "tag=$tag release=$doit"
 
       - name: Release
-        if: steps.rel.outputs.release == 'true'
+        # PR chỉ build + test, không bao giờ tạo tag/Release
+        if: steps.rel.outputs.release == 'true' && github.event_name != 'pull_request'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.rel.outputs.tag }}
