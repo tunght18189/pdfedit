@@ -25,6 +25,8 @@ pub struct PageTex {
 pub enum Drag {
     None,
     Pan,
+    /// đang bôi chọn chữ (vùng chọn nằm ở `Tab::tsel`)
+    Text,
     Rect {
         page: usize,
         start: Pos2,
@@ -131,11 +133,15 @@ pub struct Tab {
     pub scroll: Vec2,
     pub scroll_set: bool,
     pub pending_scroll_to: Option<usize>,
+    /// (trang, x, y toạ độ trang): cuộn để điểm này lên đầu khung, sau `pending_scroll_to`
+    pub pending_top: Option<(usize, f32, f32)>,
     pub last_zoom_change: Instant,
     pub wheel_acc: f32,
     pub sel: Option<Selected>,
     /// chú thích đang chọn
     pub asel: Option<super::annotui::ASel>,
+    /// chữ đang chọn (công cụ Chọn chữ)
+    pub tsel: Option<super::textsel::TextSel>,
     pub drag: Drag,
     pub tex: HashMap<usize, PageTex>,
     pub thumb_sel: BTreeSet<usize>,
@@ -168,10 +174,12 @@ impl Tab {
             scroll: Vec2::ZERO,
             scroll_set: true,
             pending_scroll_to: None,
+            pending_top: None,
             last_zoom_change: Instant::now(),
             wheel_acc: 0.0,
             sel: None,
             asel: None,
+            tsel: None,
             drag: Drag::None,
             tex: HashMap::new(),
             thumb_sel: [0].into(),
@@ -208,6 +216,7 @@ impl Tab {
         let p = p.min(n - 1);
         self.page = p;
         self.pending_scroll_to = Some(p);
+        self.pending_top = None;
         self.thumb_sel = [p].into();
         self.thumb_anchor = p;
         if self.sel.as_ref().map(|s| s.page != p).unwrap_or(false) {

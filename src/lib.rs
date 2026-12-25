@@ -11,3 +11,4 @@ pub mod print;
 pub mod protect;
 pub mod sign;
 pub mod signature;
+pub mod speech;

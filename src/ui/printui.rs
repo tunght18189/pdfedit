@@ -118,6 +118,9 @@ pub struct PrintUi {
     /// DEVMODE từ hộp thoại của driver: (máy in, bytes); chỉ giữ trong phiên
     devmode: Option<(String, Vec<u8>)>,
     info: Option<PrinterInfo>,
+    /// Khả năng in hai mặt của máy in đang chọn. Giữ lại cả khi hỏi `info` bị lỗi: nếu mất theo
+    /// `info`, thiết lập đổi qua lại giữa một mặt / hai mặt và app hỏi máy in mãi không dừng.
+    can_duplex: bool,
     /// thiết lập đã hỏi gần nhất (kể cả khi lỗi, để không hỏi lại liên tục)
     asked: Option<(Device, Vec<i16>)>,
     query: Option<Query>,
@@ -165,7 +168,7 @@ impl PrintUi {
 
     /// Kiểu in hai mặt thực sự dùng: tuỳ bố cục và khả năng của máy in.
     fn duplex(&self) -> Duplex {
-        let can = self.info.as_ref().is_some_and(|i| i.can_duplex);
+        let can = self.can_duplex;
         match (self.set.arrange.mode, self.set.duplex) {
             (Mode::Tile, _) => Duplex::Off,
             (_, Duplex::Manual) => Duplex::Manual,
@@ -196,7 +199,7 @@ impl PrintUi {
 
     /// Nhận câu trả lời, và hỏi lại số đo giấy khi thiết lập máy in đổi.
     /// `want`: các khổ giấy cần thêm số đo.
-    fn poll(&mut self, ctx: &egui::Context, mut want: Vec<i16>) {
+    fn poll(&mut self, ctx: &egui::Context, want: Vec<i16>) {
         if let Some(q) = &self.query {
             let r = match q.rx.try_recv() {
                 Ok(r) => r,
@@ -209,17 +212,26 @@ impl PrintUi {
                 self.answer(q.what, r);
             }
         }
-        if let Some(d) = self.device()
-            && !matches!(&self.asked, Some((a, had)) if *a == d && want.iter().all(|w| had.contains(w)))
-        {
-            want.truncate(32);
-            self.asked = Some((d.clone(), want.clone()));
+        if let Some((d, want)) = self.next_info(want) {
             self.ask(
                 ctx,
                 Asking::Info(Box::new(d.clone())),
                 Request::Info(d, want),
             );
         }
+    }
+
+    /// Câu hỏi số đo giấy tiếp theo; None = câu trả lời đang có vẫn đúng với thiết lập hiện tại.
+    fn next_info(&mut self, mut want: Vec<i16>) -> Option<(Device, Vec<i16>)> {
+        let d = self.device()?;
+        // cắt trước khi so: nếu không, quá 32 khổ thì không bao giờ khớp và hỏi lại mãi
+        want.truncate(32);
+        if matches!(&self.asked, Some((a, had)) if *a == d && want.iter().all(|w| had.contains(w)))
+        {
+            return None;
+        }
+        self.asked = Some((d.clone(), want.clone()));
+        Some((d, want))
     }
 
     fn answer(&mut self, what: Asking, r: Result<Event, String>) {
@@ -256,6 +268,7 @@ impl PrintUi {
                 if !i.can_duplex && self.set.duplex != Duplex::Manual {
                     self.set.duplex = Duplex::Off;
                 }
+                self.can_duplex = i.can_duplex;
                 self.info = Some(*i);
                 self.error = None;
             }
@@ -292,6 +305,7 @@ impl PrintUi {
         if self.set.printer != p {
             self.set.printer = p;
             self.info = None;
+            self.can_duplex = false;
             self.error = None;
         }
     }
@@ -351,6 +365,7 @@ impl PrintUi {
         PrintUi {
             set: self.set.clone(),
             info: self.info.clone(),
+            can_duplex: self.can_duplex,
             devmode: self.devmode.clone(),
             subset: self.subset,
             shape: self.shape,
@@ -2002,20 +2017,23 @@ impl PrintUi {
             color = Color32::from_gray(l as u8);
         }
         let color = color.gamma_multiply(w.opacity / 100.0);
-        let lay = |size: f32| {
-            painter.layout_no_wrap(
-                w.text.trim().to_string(),
-                egui::FontId::proportional(size),
-                color,
-            )
-        };
-        const REF: f32 = 40.0;
-        let size = w.font_size(bw, bh, lay(REF).size().x / REF) * k;
-        let galley = lay(size.max(1.0));
+        // Luôn dựng chữ ở một cỡ rồi phóng hình. Mỗi cỡ chữ mới thêm một bộ chữ lớn vào atlas font
+        // của egui: kéo thanh cỡ / góc một lúc là atlas lên 256 MB, đủ làm cạn VRAM của card 2 GB.
+        const REF: f32 = 96.0;
+        let galley = painter.layout_no_wrap(
+            w.text.trim().to_string(),
+            egui::FontId::proportional(REF),
+            color,
+        );
+        let size = w.font_size(bw, bh, galley.size().x / REF) * k;
+        let zoom = size.max(1.0) / REF;
         let centre = origin + vec2((v[0] + v[2]) / 2.0 * k, (v[1] + v[3]) / 2.0 * k);
         let angle = (90.0 * it.turn as f32 - w.angle).to_radians();
-        let half = egui::emath::Rot2::from_angle(angle) * (galley.size() / 2.0);
-        painter.add(egui::epaint::TextShape::new(centre - half, galley, color).with_angle(angle));
+        let half = egui::emath::Rot2::from_angle(angle) * (galley.size() * zoom / 2.0);
+        let mut text = egui::epaint::TextShape::new(Pos2::ZERO, galley, color).with_angle(angle);
+        text.transform(egui::emath::TSTransform::from_scaling(zoom));
+        text.pos = centre - half;
+        painter.add(text);
     }
 
     fn scale_controls(&mut self, ui: &mut egui::Ui) {
@@ -2249,6 +2267,16 @@ impl PrintUi {
         if let Some((_, t)) = self.tex.iter().find(|(k, _)| *k == key) {
             return Ok(Some((key, t.id())));
         }
+        // đang kéo chuột (vd. thanh tỉ lệ): phóng tạm ảnh cũ, thả ra mới render đúng cỡ,
+        // không đẩy một ảnh mới tới 10 MB lên GPU ở mỗi khung hình
+        if ui.input(|i| i.pointer.any_down())
+            && let Some((k, t)) = self
+                .tex
+                .iter()
+                .find(|(k, _)| (k.0, k.1, k.2) == (key.0, key.1, key.2) && k.5 == key.5)
+        {
+            return Ok(Some((*k, t.id())));
+        }
         if !may_render {
             return Ok(None);
         }
@@ -2376,5 +2404,122 @@ fn arrange_controls(ui: &mut egui::Ui, a: &mut Arrange) {
                 "Two pages per side, padded with blanks to a multiple of 4. Fold the whole stack.",
             ));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Kéo thanh cỡ chữ chìm: (tổng MB đẩy lên GPU, atlas font lớn nhất tính bằng MB).
+    fn drag_watermark(text: &str) -> (usize, usize) {
+        let ctx = egui::Context::default();
+        let area = print::Area {
+            w: 595.0,
+            h: 842.0,
+            left: 0.0,
+            top: 0.0,
+            right: 0.0,
+            bottom: 0.0,
+        };
+        let it = print::Placed {
+            page: 0,
+            x: 0.0,
+            y: 0.0,
+            w: 595.0,
+            h: 842.0,
+            turn: 0,
+            scale: 1.0,
+            clip: None,
+        };
+        let mut p = PrintUi::default();
+        p.set.watermark.on = true;
+        p.set.watermark.text = text.into();
+        p.set.watermark.angle = 0.0;
+        let (mut sent, mut peak) = (0, 0);
+        for i in 0..240 {
+            p.set.watermark.percent = 40.0 + i as f32 * 0.25;
+            let input = egui::RawInput {
+                max_texture_side: Some(8192),
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1400.0, 900.0))),
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| {
+                p.preview_watermark(ui.painter(), &it, &area, 0.45, Pos2::ZERO);
+            });
+            for d in out.textures_delta.set.iter().flat_map(|(_, d)| d) {
+                let [w, h] = d.image.resolution();
+                sent += w * h * 4;
+                if d.pos.is_none() {
+                    peak = peak.max(w * h * 4);
+                }
+            }
+            out.textures_delta.clear();
+        }
+        (sent >> 20, peak >> 20)
+    }
+
+    #[test]
+    fn watermark_drag_keeps_font_atlas_small() {
+        for text in ["MẬT", "BẢN SAO"] {
+            let (sent, peak) = drag_watermark(text);
+            println!("{text}: {sent} MB, atlas {peak} MB");
+            assert!(peak <= 8 && sent <= 8, "{text}: {sent} MB, atlas {peak} MB");
+        }
+    }
+
+    fn printer_info(can_duplex: bool) -> PrinterInfo {
+        PrinterInfo {
+            papers: vec![],
+            bins: vec![],
+            sizes: vec![],
+            extra: vec![],
+            can_duplex,
+            can_color: true,
+            paper: 9,
+            metrics: Papers::default().main,
+            status: 0,
+            offline: false,
+        }
+    }
+
+    /// Số lần hỏi máy in khi người dùng không đổi gì; `reply` = máy in trả lời thế nào.
+    fn count_asks(
+        p: &mut PrintUi,
+        want: &[i16],
+        reply: impl Fn(&Device) -> Result<PrinterInfo, String>,
+    ) -> usize {
+        for n in 0..20 {
+            let Some((d, _)) = p.next_info(want.to_vec()) else {
+                return n;
+            };
+            let r = reply(&d).map(|i| Event::Info(Box::new(i)));
+            p.answer(Asking::Info(Box::new(d)), r);
+        }
+        20
+    }
+
+    fn duplex_ui() -> PrintUi {
+        let mut p = PrintUi::default();
+        p.set.printer = Some("máy in".into());
+        p.set.duplex = Duplex::LongEdge;
+        p
+    }
+
+    #[test]
+    fn failing_printer_is_not_asked_forever() {
+        // máy in chỉ lỗi khi hỏi ở chế độ hai mặt
+        let n = count_asks(&mut duplex_ui(), &[], |d| match d.duplex {
+            Duplex::Off => Ok(printer_info(true)),
+            _ => Err("Máy in không phản hồi".into()),
+        });
+        assert_eq!(n, 2);
+    }
+
+    #[test]
+    fn many_paper_sizes_are_not_asked_forever() {
+        let want: Vec<i16> = (1..=40).collect();
+        let n = count_asks(&mut duplex_ui(), &want, |_| Ok(printer_info(true)));
+        assert_eq!(n, 2);
     }
 }

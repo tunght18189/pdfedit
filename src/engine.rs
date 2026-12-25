@@ -11,7 +11,10 @@ use pdfium_render::prelude::*;
 use std::path::{Path, PathBuf};
 
 mod annot;
+pub mod link;
+pub(crate) mod nested;
 mod ocr;
+pub mod outline;
 mod search;
 mod textedit;
 pub use annot::{AnnotInfo, AnnotKind, AnnotSpec, AnnotStyle, NOTE_SIZE, pretty_date};
@@ -143,7 +146,12 @@ enum Undo {
     /// bản sao một trang (trong tài liệu tạm, trang 0)
     Page { index: i32, backup: Doc },
     /// bản sao cả tài liệu
-    Whole { backup: Doc },
+    Whole {
+        backup: Doc,
+        outline: Vec<outline::Bookmark>,
+    },
+    /// chỉ mục lục
+    Outline(Vec<outline::Bookmark>),
 }
 
 pub struct ClipItem {
@@ -182,6 +190,12 @@ pub struct Editor {
     paras_cache: std::cell::RefCell<std::collections::HashMap<usize, (u64, Vec<TextPara>)>>,
     /// chữ + hộp ký tự của trang cho tìm kiếm, nhớ đệm theo phiên bản trang
     search_cache: search::SearchCache,
+    /// mục lục hiện tại (xem `outline.rs`)
+    outline: Vec<outline::Bookmark>,
+    /// số mục đọc được từ file gốc
+    outline_read: usize,
+    /// mục lục trong `doc` đã lệch với `outline`: phải ghi lại khi lưu
+    outline_stale: bool,
 }
 
 fn pts(v: f32) -> PdfPoints {
@@ -249,7 +263,11 @@ impl Editor {
 
     fn from_doc(pdfium: &'static Pdfium, doc: Doc, path: Option<PathBuf>) -> Self {
         let n = doc.pages().len() as usize;
+        let (outline, outline_read) = outline::read(&doc);
         Self {
+            outline,
+            outline_read,
+            outline_stale: false,
             pdfium,
             doc,
             path,
@@ -549,7 +567,10 @@ impl Editor {
 
     fn begin_whole_edit(&mut self) -> Result<()> {
         let b = self.backup_whole()?;
-        self.push_undo(Undo::Whole { backup: b });
+        self.push_undo(Undo::Whole {
+            backup: b,
+            outline: self.outline.clone(),
+        });
         Ok(())
     }
 
@@ -562,14 +583,25 @@ impl Editor {
                 self.doc
                     .pages_mut()
                     .copy_page_from_document(&backup, 0, index)?;
+                self.touch_outline();
                 self.bump(index as usize);
                 Ok(Undo::Page { index, backup: cur })
             }
-            Undo::Whole { backup } => {
+            Undo::Whole { backup, outline } => {
                 let cur = std::mem::replace(&mut self.doc, backup);
                 self.font_cache.clear();
                 self.bump_all();
-                Ok(Undo::Whole { backup: cur })
+                let old = std::mem::replace(&mut self.outline, outline);
+                self.touch_outline();
+                Ok(Undo::Whole {
+                    backup: cur,
+                    outline: old,
+                })
+            }
+            Undo::Outline(o) => {
+                self.outline_stale = true;
+                self.dirty = true;
+                Ok(Undo::Outline(std::mem::replace(&mut self.outline, o)))
             }
         }
     }
@@ -1358,6 +1390,7 @@ impl Editor {
         for &i in v.iter().rev() {
             self.doc.pages().get(i as i32)?.delete()?;
         }
+        self.remap_outline(|p| v.binary_search(&p).err().map(|before| p - before));
         self.bump_all();
         Ok(())
     }
@@ -1371,6 +1404,7 @@ impl Editor {
             PdfPagePaperSize::a4()
         };
         self.doc.pages_mut().create_page_at_index(size, at as i32)?;
+        self.outline_after_insert(at, 1);
         self.bump_all();
         Ok(())
     }
@@ -1422,7 +1456,11 @@ impl Editor {
                 .copy_page_from_document(&self.doc, src as i32, dst as i32)?;
         }
         let old = std::mem::replace(&mut self.doc, newdoc);
-        self.push_undo(Undo::Whole { backup: old });
+        self.push_undo(Undo::Whole {
+            backup: old,
+            outline: self.outline.clone(),
+        });
+        self.remap_outline(|p| order.iter().position(|&o| o == p));
         self.bump_all();
         Ok((insert_at..insert_at + moving.len()).collect())
     }
@@ -1458,8 +1496,11 @@ impl Editor {
             .load_pdf_from_byte_vec(bytes, None)
             .map_err(|e| anyhow!("Không đọc được trang: {e}"))?;
         self.begin_whole_edit()?;
+        let at = at.min(self.page_count());
         let r = self.insert_from(&src, src_pages, at);
-        if r.is_err() {
+        if let Ok(n) = r {
+            self.outline_after_insert(at, n);
+        } else {
             let _ = self.undo();
             self.redo.clear();
         }
@@ -1574,6 +1615,7 @@ impl Editor {
             }
             Ok(pairs.len())
         })();
+        self.touch_outline();
         if r.is_err() {
             let _ = self.undo();
             self.redo.clear();
@@ -1640,8 +1682,11 @@ impl Editor {
     /// Chèn file PDF hoặc ảnh tại vị trí `at`. Trả về số trang đã chèn.
     pub fn insert_file(&mut self, path: &Path, at: usize) -> Result<usize> {
         self.begin_whole_edit()?;
+        let at = at.min(self.page_count());
         let r = self.insert_file_raw(path, at);
-        if r.is_err() {
+        if let Ok(n) = r {
+            self.outline_after_insert(at, n);
+        } else {
             // hoàn tác phần dở dang
             let _ = self.undo();
             self.redo.clear();
@@ -1710,7 +1755,21 @@ impl Editor {
 
     // ------------------------------------------------------------------ lưu
 
-    pub fn save(&mut self, path: Option<&Path>) -> Result<()> {
+    /// Byte PDF của tài liệu, kèm mục lục hiện tại. `false` = không ghi được mục lục đã đổi (tài liệu
+    /// có mật khẩu, cấu trúc hỏng); phần còn lại vẫn đủ.
+    pub(crate) fn to_bytes(&self) -> Result<(Vec<u8>, bool)> {
+        let bytes = self.doc.save_to_bytes()?;
+        if !self.outline_stale {
+            return Ok((bytes, true));
+        }
+        Ok(match self.with_outline(&bytes) {
+            Ok(b) => (b, true),
+            Err(_) => (bytes, false),
+        })
+    }
+
+    /// Lưu ra file. Trả về `false` nếu mọi thứ đã lưu trừ mục lục (xem `to_bytes`).
+    pub fn save(&mut self, path: Option<&Path>) -> Result<bool> {
         let target = match path {
             Some(p) => p.to_path_buf(),
             None => self
@@ -1720,11 +1779,18 @@ impl Editor {
         };
         // ghi ra file tạm rồi đổi tên, tránh hỏng file nếu lỗi giữa chừng
         let tmp = target.with_extension("pdf.tmp");
-        self.doc.save_to_file(&tmp)?;
+        let mut outline_ok = true;
+        if self.outline_stale {
+            let (bytes, ok) = self.to_bytes()?;
+            outline_ok = ok;
+            std::fs::write(&tmp, bytes)?;
+        } else {
+            self.doc.save_to_file(&tmp)?;
+        }
         std::fs::rename(&tmp, &target)?;
         self.path = Some(target);
         self.dirty = false;
-        Ok(())
+        Ok(outline_ok)
     }
 }
 

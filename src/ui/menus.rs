@@ -1,7 +1,7 @@
 //! Menu, phím tắt (theo Bluebeam Revu), thanh công cụ, thanh trạng thái, hộp thoại.
 
 use super::i18n::tr;
-use super::settings::{Fit, Layout, SplitDir, SyncMode};
+use super::settings::{Fit, Layout, Side, SplitDir, SyncMode};
 use super::{AfterSave, App, FillMode, SaveMode, Tool, Z100, ZOOM_PRESETS};
 use eframe::egui::{self, Key, Vec2};
 
@@ -59,6 +59,7 @@ impl App {
             for (id, t) in [
                 ("tool.pan", Tool::Pan),
                 ("tool.select", Tool::Select),
+                ("tool.select_text", Tool::SelectText),
                 ("tool.edit_text", Tool::EditText),
             ] {
                 self.cmd_selectable(ui, ctx, id, self.tool == t);
@@ -235,6 +236,9 @@ impl App {
         });
         let _ = has;
         self.cmd_check(ui, ctx, "view.thumbs", self.settings.show_thumbs);
+        let on = self.settings.side_shown(Side::Outline);
+        self.cmd_check(ui, ctx, "view.outline", on);
+        self.cmd_item(ui, ctx, "bookmark.add");
         self.cmd_check(ui, ctx, "view.toolbar", self.settings.show_toolbar);
         self.cmd_check(ui, ctx, "view.night", self.settings.night);
         self.cmd_check(ui, ctx, "view.sharp_text", self.settings.sharp_text);
@@ -417,6 +421,7 @@ impl App {
             for (id, t) in [
                 ("tool.pan", Tool::Pan),
                 ("tool.select", Tool::Select),
+                ("tool.select_text", Tool::SelectText),
                 ("tool.edit_text", Tool::EditText),
                 ("tool.snapshot", Tool::Snapshot),
                 ("tool.cut_content", Tool::Cut),

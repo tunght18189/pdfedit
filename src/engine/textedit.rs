@@ -6,8 +6,10 @@
 //! - Khung: dò các đường kẻ ô bảng và chữ bên cạnh để biết chữ được rộng tới đâu, giữ căn
 //!   trái / giữa / phải. Chữ dài hơn chỗ trống thì co ngang (tối thiểu 75%), rồi mới thu nhỏ.
 
+use super::nested::{NESTED, walk_objects};
 use super::*;
 use crate::fontmatch::{self, FontQuery};
+use unicode_normalization::UnicodeNormalization;
 
 /// Một đoạn chữ (một text object của PDF).
 #[derive(Clone, Debug)]
@@ -201,17 +203,18 @@ fn squash(s: &str) -> String {
 }
 
 impl Editor {
-    /// Mọi đoạn chữ trên trang.
+    /// Mọi đoạn chữ trên trang, kể cả chữ nằm trong form lồng nhau (chỉ số từ `NESTED` trở lên).
     pub fn text_runs(&self, page: usize) -> Result<Vec<TextRun>> {
         let p = self.doc.pages().get(page as i32)?;
         // đọc chữ của cả trang một lần (nhanh hơn đọc từng đối tượng)
         let pt = p.text().ok();
         let mut v = vec![];
-        for (i, o) in p.objects().iter().enumerate() {
-            let Some(t) = o.as_text_object() else {
-                continue;
+        walk_objects(&p, &mut |leaf| {
+            let o = leaf.obj;
+            let (Some(t), Some(i)) = (o.as_text_object(), leaf.index) else {
+                return;
             };
-            let Ok(q) = o.bounds() else { continue };
+            let Some(bounds) = leaf.bounds() else { return };
             let font = t.font();
             let name = font.name();
             let (nb, ni) = fontmatch::style_from_name(&name);
@@ -232,12 +235,16 @@ impl Editor {
                 .unwrap_or([0, 0, 0, 255]);
             let matrix = t
                 .matrix()
-                .map(|m| to_affine(&m))
+                .map(|m| to_affine(&m).then(&leaf.outer))
                 .unwrap_or(Affine::IDENTITY);
-            let text = pt
+            let mut text = pt
                 .as_ref()
                 .map(|pt| pt.for_object(t))
                 .unwrap_or_else(|| t.text());
+            if i >= NESTED {
+                // PDFium chèn xuống dòng giả quanh dấu thanh vẽ riêng
+                text.retain(|c| !c.is_control() || c == '\u{2}');
+            }
             let run = TextRun {
                 index: i,
                 text,
@@ -247,7 +254,7 @@ impl Editor {
                     * (matrix.c * matrix.c + matrix.d * matrix.d).sqrt(),
                 unscaled: t.unscaled_font_size().value,
                 matrix,
-                bounds: quad_to_r(&q),
+                bounds,
                 color,
                 bold,
                 italic,
@@ -262,7 +269,7 @@ impl Editor {
                 }
                 _ => v.push(run),
             }
-        }
+        });
         Ok(v)
     }
 
@@ -383,15 +390,14 @@ impl Editor {
 
     /// Ô bảng chứa điểm (x, y): đường kẻ gần nhất ở bốn phía.
     fn cell_at(&self, page: usize, x: f32, y: f32) -> Option<R> {
-        let p = self.doc.pages().get(page as i32).ok()?;
         let (mut l, mut r, mut b, mut t) = (f32::MIN, f32::MAX, f32::MIN, f32::MAX);
-        for o in p.objects().iter() {
-            let Some(path) = o.as_path_object() else {
-                continue;
+        self.walk_page(page, &mut |leaf| {
+            let Some(path) = leaf.obj.as_path_object() else {
+                return;
             };
             let m = path
                 .matrix()
-                .map(|m| to_affine(&m))
+                .map(|m| to_affine(&m).then(&leaf.outer))
                 .unwrap_or(Affine::IDENTITY);
             let segs = path.segments();
             let mut start: Option<(f32, f32)> = None;
@@ -430,7 +436,8 @@ impl Editor {
                 }
                 prev = Some(pt);
             }
-        }
+        })
+        .ok()?;
         (l > f32::MIN && r < f32::MAX && b > f32::MIN && t < f32::MAX && r - l > 4.0 && t - b > 4.0)
             .then_some(R {
                 x0: l,
@@ -472,7 +479,10 @@ impl Editor {
         opt: TextOptions,
     ) -> Result<TextEditInfo> {
         let page = group.page;
-        let group = &self.split_objects(group)?;
+        let mut group = group.clone();
+        group.indices = self.lift(page, &group.indices)?;
+        group.style.index = group.indices[0];
+        let group = &self.split_objects(&group)?;
         let gb = group.bounds;
         // khung trước khi gỡ chữ cũ (chữ cũ không tính là vật cản)
         let frame = self.text_frame(page, &gb, &group.indices)?;
@@ -488,6 +498,8 @@ impl Editor {
         let mut others: Vec<usize> = group.indices[1..].to_vec();
         others.sort_unstable_by(|a, b| b.cmp(a));
         let mut anchor_idx = anchor;
+        // chữ mỗi ký tự một object: gỡ hết rồi mới ghi lại trang một lần
+        p.set_content_regeneration_strategy(PdfPageContentRegenerationStrategy::Manual);
         for i in others {
             p.objects_mut().remove_object_at_index(i)?;
             if i < anchor {
@@ -502,6 +514,9 @@ impl Editor {
                 shrink: 1.0,
                 ..Default::default()
             });
+        }
+        if group.indices.len() > 1 {
+            p.regenerate_content()?;
         }
         drop(p);
         let (idx, substituted) =
@@ -1123,7 +1138,6 @@ impl Editor {
     /// Khung chứa chữ: đường kẻ ô bảng hai bên, chữ khác cùng dòng, lề trang.
     fn text_frame(&self, page: usize, gb: &R, skip: &[usize]) -> Result<TextFrame> {
         let g = self.geom(page)?;
-        let p = self.doc.pages().get(page as i32)?;
         let (mut cell_l, mut cell_r) = (f32::MIN, f32::MAX);
         let (mut lim_l, mut lim_r) = (f32::MIN, f32::MAX);
         // vùng nội dung của trang: mép trái / phải xa nhất của các đối tượng khác
@@ -1139,12 +1153,12 @@ impl Editor {
                 }
             }
         };
-        for (i, o) in p.objects().iter().enumerate() {
-            if skip.contains(&i) {
-                continue;
+        self.walk_page(page, &mut |leaf| {
+            let o = leaf.obj;
+            if leaf.index.is_some_and(|i| skip.contains(&i)) {
+                return;
             }
-            if let Ok(q) = o.bounds() {
-                let b = quad_to_r(&q);
+            if let Some(b) = leaf.bounds() {
                 // bỏ qua nền phủ cả trang
                 if b.w() < g.disp_w.max(g.disp_h) * 0.95 {
                     content_l = content_l.min(b.x0);
@@ -1154,11 +1168,11 @@ impl Editor {
             match o.object_type() {
                 PdfPageObjectType::Path => {
                     let Some(path) = o.as_path_object() else {
-                        continue;
+                        return;
                     };
                     let m = path
                         .matrix()
-                        .map(|m| to_affine(&m))
+                        .map(|m| to_affine(&m).then(&leaf.outer))
                         .unwrap_or(Affine::IDENTITY);
                     // lấy các đoạn thẳng đứng trong đường vẽ (đường kẻ ô, cạnh hình chữ nhật)
                     let segs = path.segments();
@@ -1203,8 +1217,7 @@ impl Editor {
                 }
                 PdfPageObjectType::Text => {
                     // chữ khác cùng dòng: không được đè lên
-                    let Ok(q) = o.bounds() else { continue };
-                    let b = quad_to_r(&q);
+                    let Some(b) = leaf.bounds() else { return };
                     let ov = (b.y1.min(gb.y1) - b.y0.max(gb.y0)) / gb.h().max(0.1);
                     if ov > 0.4 && b.w() > 0.5 {
                         if b.x1 <= gb.x0 + 0.5 {
@@ -1216,7 +1229,7 @@ impl Editor {
                 }
                 _ => {}
             }
-        }
+        })?;
         // căn lề theo ô bảng
         let align = if cell_l > f32::MIN && cell_r < f32::MAX {
             let lm = gb.x0 - cell_l;
@@ -1420,11 +1433,21 @@ fn group_from(page: usize, runs: &[TextRun], hit: &TextRun) -> TextGroup {
     for (k, r) in parts.iter().enumerate() {
         if k > 0 {
             let gap = r.bounds.x0 - parts[k - 1].bounds.x1;
-            if gap > hit.size * 0.18 && !text.ends_with(' ') && !r.text.starts_with(' ') {
+            // chữ trong form thường mỗi ký tự một object: PDFium đã tự thêm dấu cách ở chỗ hở thật
+            let spaced = r.index >= NESTED && parts[k - 1].index >= NESTED;
+            if !spaced && gap > hit.size * 0.18 && !text.ends_with(' ') && !r.text.starts_with(' ')
+            {
                 text.push(' ');
             }
         }
         text.push_str(&r.text);
+    }
+    // dấu thanh vẽ rời (o + ˇ) gộp lại thành một ký tự
+    if text
+        .chars()
+        .any(unicode_normalization::char::is_combining_mark)
+    {
+        text = text.nfc().collect();
     }
     let bounds = R::from_points(
         &parts
@@ -1526,6 +1549,17 @@ fn line_base(g: &TextGroup) -> f32 {
     g.style.matrix.f
 }
 
+/// Dòng mở đầu một mục danh sách: "1.", "12)", "•"…
+fn list_item(s: &str) -> bool {
+    let s = s.trim_start();
+    let rest = s.trim_start_matches(|c: char| c.is_ascii_digit());
+    let digits = s.len() - rest.len();
+    s.starts_with(['•', '▪', '●', '○', '‣'])
+        || (1..=3).contains(&digits) && rest.starts_with(['.', ')'])
+            // "1.234": số, không phải mục danh sách
+            && !rest[1..].starts_with(|c: char| c.is_ascii_digit())
+}
+
 fn x_overlap(a: &R, b: &R) -> bool {
     a.x0 < b.x1 && b.x0 < a.x1
 }
@@ -1559,16 +1593,13 @@ impl Editor {
     /// Các đường kẻ ngang (viền bảng, gạch chân…).
     fn h_rules(&self, page: usize) -> Vec<HRule> {
         let mut v = vec![];
-        let Ok(p) = self.doc.pages().get(page as i32) else {
-            return v;
-        };
-        for o in p.objects().iter() {
-            let Some(path) = o.as_path_object() else {
-                continue;
+        let _ = self.walk_page(page, &mut |leaf| {
+            let Some(path) = leaf.obj.as_path_object() else {
+                return;
             };
             let m = path
                 .matrix()
-                .map(|m| to_affine(&m))
+                .map(|m| to_affine(&m).then(&leaf.outer))
                 .unwrap_or(Affine::IDENTITY);
             let segs = path.segments();
             let mut start: Option<(f32, f32)> = None;
@@ -1596,13 +1627,13 @@ impl Editor {
                 prev = Some(pt);
             }
             // hình chữ nhật mỏng (đường kẻ vẽ bằng ô tô màu)
-            if let Ok(q) = o.bounds() {
-                let b = quad_to_r(&q);
-                if b.h() < 2.0 && b.w() > 3.0 {
-                    v.push(((b.y0 + b.y1) / 2.0, b.x0, b.x1));
-                }
+            if let Some(b) = leaf.bounds()
+                && b.h() < 2.0
+                && b.w() > 3.0
+            {
+                v.push(((b.y0 + b.y1) / 2.0, b.x0, b.x1));
             }
-        }
+        });
         v
     }
 
@@ -1686,6 +1717,10 @@ impl Editor {
             let mut cur = start;
             while let Some(nx) = below(cur) {
                 if used[nx] || tabular[cur] || tabular[nx] {
+                    break;
+                }
+                // mỗi mục của danh sách đánh số là một đoạn riêng
+                if list_item(&lines[start].text) && list_item(&lines[nx].text) {
                     break;
                 }
                 let first = idx.len() == 1;
@@ -1828,12 +1863,19 @@ impl Editor {
         opt: TextOptions,
     ) -> Result<TextEditInfo> {
         let page = para.page;
-        let st = &para.style;
         let all_idx: Vec<usize> = para
             .lines
             .iter()
             .flat_map(|l| l.indices.iter().copied())
             .collect();
+        let old = all_idx.iter().position(|&i| i == para.style.index);
+        let all_idx = self.lift(page, &all_idx)?;
+        let mut para = para.clone();
+        if let Some(k) = old {
+            para.style.index = all_idx[k];
+        }
+        let para = &para;
+        let st = &para.style;
         let (Some(first_line), Some(last_line)) = (para.lines.first(), para.lines.last()) else {
             return Err(anyhow!("Đoạn văn không có dòng nào"));
         };
@@ -2057,6 +2099,7 @@ impl Editor {
         }
         // gỡ chữ cũ (từ chỉ số lớn xuống), thêm chữ mới
         let mut p = self.doc.pages().get(page as i32)?;
+        p.set_content_regeneration_strategy(PdfPageContentRegenerationStrategy::Manual);
         let mut rm = all_idx.clone();
         rm.sort_unstable_by(|a, b| b.cmp(a));
         for i in rm {

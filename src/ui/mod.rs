@@ -53,6 +53,7 @@ mod icons;
 pub mod instance;
 mod menus;
 mod ocrui;
+mod outlineui;
 mod pageops;
 mod panes;
 mod printui;
@@ -64,6 +65,7 @@ mod sigtool;
 mod tab;
 mod tabbar;
 mod textool;
+mod textsel;
 mod thumbs;
 pub mod util;
 mod view;
@@ -75,7 +77,7 @@ use pdfedit::engine::{ClipItem, Editor, PageGeom, init_pdfium};
 use pdfedit::geom::{Affine, R, Region};
 use pdfedit::protect;
 use pdfium_render::prelude::Pdfium;
-use settings::{Fit, Layout, SessionDoc, Settings, SplitDir};
+use settings::{Fit, Layout, SessionDoc, Settings, Side, SplitDir};
 use sigtool::SigTool;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -114,6 +116,7 @@ pub(super) struct SignedSavePrompt {
 pub enum Tool {
     Pan,
     Select,
+    SelectText,
     Snapshot,
     Cut,
     Erase,
@@ -127,6 +130,7 @@ impl Tool {
         match self {
             Tool::Pan => tr("✋ Pan (Shift+V)", "✋ Pan (Shift+V)"),
             Tool::Select => tr("⬉ Chọn (V)", "⬉ Select (V)"),
+            Tool::SelectText => tr("𝐓 Chọn chữ (Shift+T)", "𝐓 Select Text (Shift+T)"),
             Tool::Snapshot => tr("📷 Snapshot Content (G)", "📷 Snapshot Content (G)"),
             Tool::Cut => tr("✂ Cut Content (Shift+X)", "✂ Cut Content (Shift+X)"),
             Tool::Erase => tr("⌫ Erase Content (Shift+E)", "⌫ Erase Content (Shift+E)"),
@@ -255,6 +259,9 @@ pub struct App {
     /// (trang, toạ độ hiển thị) nơi vừa bấm chuột phải
     pub ctx_point: Option<(usize, Pos2)>,
     props: Option<ctxmenu::PropsDialog>,
+    link_dlg: Option<textsel::LinkDialog>,
+    outline_ui: outlineui::OutlineUi,
+    speech: Option<pdfedit::speech::Speech>,
     /// hướng chia gần nhất (cho "Toggle Split")
     last_split: SplitDir,
     /// trạng thái khung nguồn lần đồng bộ trước: (tab id, trang, zoom, cuộn)
@@ -333,6 +340,9 @@ impl App {
             last_drop: None,
             ctx_point: None,
             props: None,
+            link_dlg: None,
+            outline_ui: Default::default(),
+            speech: None,
             last_split: SplitDir::Vertical,
             sync_last: None,
             find_last_tab: None,
@@ -717,7 +727,7 @@ impl App {
             return false;
         }
         let r = ed.save(path.as_deref());
-        if self.report(r).is_some() {
+        if let Some(outline_ok) = self.report(r) {
             // đã lưu xong; nếu thiếu tài liệu/đường dẫn (không xảy ra bình thường) thì coi như lưu được, bỏ qua phần ghi nhớ
             let Some(d) = self.docs.iter_mut().find(|d| d.id == id) else {
                 return true;
@@ -733,6 +743,12 @@ impl App {
             }
             self.settings.add_recent(&p);
             self.status = format!("{} {}", tr("Đã lưu", "Saved"), p.display());
+            if !outline_ok {
+                self.status += tr(
+                    ". Riêng mục lục không ghi lại được (file có mật khẩu hoặc cấu trúc hỏng).",
+                    ". The bookmarks could not be updated (password protected or damaged file).",
+                );
+            }
             true
         } else {
             false
@@ -1364,11 +1380,17 @@ impl App {
     pub(super) fn set_tool(&mut self, t: Tool) {
         self.tool = t;
         self.poly = None;
-        if (t.is_region() || t == Tool::EditText || matches!(t, Tool::Annot(_)))
+        if t != Tool::SelectText
+            && let Some((tab, _)) = cur!(self)
+        {
+            tab.tsel = None;
+        }
+        let text = matches!(t, Tool::EditText | Tool::SelectText);
+        if (t.is_region() || text || matches!(t, Tool::Annot(_)))
             && let Some((tab, _)) = cur!(self)
         {
             tab.sel = None;
-            if t.is_region() || t == Tool::EditText {
+            if t.is_region() || text {
                 tab.asel = None;
             }
         }
@@ -1588,30 +1610,25 @@ impl App {
                 .default_size(self.settings.thumbs_width)
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
-                        if ui
-                            .selectable_label(
-                                !self.settings.side_comments,
-                                tr("▦ Trang", "▦ Pages"),
-                            )
-                            .clicked()
-                        {
-                            self.settings.side_comments = false;
-                        }
-                        if ui
-                            .selectable_label(
-                                self.settings.side_comments,
-                                tr("🗨 Ghi chú", "🗨 Comments"),
-                            )
-                            .clicked()
-                        {
-                            self.settings.side_comments = true;
+                        for (side, vi, en) in [
+                            (Side::Pages, "▦ Trang", "▦ Pages"),
+                            (Side::Outline, "☰ Mục lục", "☰ Bookmarks"),
+                            (Side::Comments, "🗨 Ghi chú", "🗨 Comments"),
+                        ] {
+                            let on = self.settings.side() == side;
+                            if ui.selectable_label(on, tr(vi, en)).clicked() {
+                                self.settings.show_side(side);
+                            }
                         }
                     });
-                    if self.settings.side_comments {
+                    let side = self.settings.side();
+                    if side != Side::Pages {
                         self.thumb_panel_rect = None;
-                        self.comments_panel(ui);
-                    } else {
-                        self.thumbnails(ui, &ctx);
+                    }
+                    match side {
+                        Side::Pages => self.thumbnails(ui, &ctx),
+                        Side::Comments => self.comments_panel(ui),
+                        Side::Outline => self.outline_panel(ui, &ctx),
                     }
                 });
         } else {
@@ -1656,6 +1673,7 @@ impl App {
         self.protect_window(&ctx);
         self.goto_dialog(&ctx);
         self.props_dialog(&ctx);
+        self.link_dialog(&ctx);
         self.ocr_window(&ctx);
         self.convert_window(&ctx);
         self.print_window(&ctx);

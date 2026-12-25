@@ -27,6 +27,19 @@ impl Editor {
 
     /// Toàn bộ chữ của trang (cả lớp chữ OCR ẩn), theo thứ tự đọc của PDFium.
     pub fn page_text(&self, page: usize) -> String {
+        // chữ trong form: `all()` của PDFium bỏ sót ký tự có /ActualText (vd. "ǒ")
+        if self
+            .text_runs_cached(page)
+            .iter()
+            .any(|r| r.index >= nested::NESTED)
+        {
+            let t = self.page_search_text(page);
+            return t
+                .chars
+                .iter()
+                .filter(|c| !matches!(c, '\r' | '\u{2}'))
+                .collect();
+        }
         let Ok(p) = self.doc.pages().get(page as i32) else {
             return String::new();
         };

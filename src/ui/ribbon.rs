@@ -7,7 +7,7 @@
 use super::commands::{comment_tool_on, find};
 use super::i18n::tr;
 use super::icons;
-use super::settings::{Fit, Layout, SplitDir, SyncMode};
+use super::settings::{Fit, Layout, Side, SplitDir, SyncMode};
 use super::{App, FillMode, Tool};
 use eframe::egui::{self, FontId, RichText, Sense, StrokeKind, Vec2};
 
@@ -46,7 +46,7 @@ static TABS: &[RTab] = &[
     RTab { vi: "Home", en: "Home", groups: &[
         g!("Tệp", "File", ["file.open", "file.save", "file.print"], ["file.new", "@recent", "file.save_as", "file.save_all", "file.close_tab"]),
         g!("Hoàn tác", "Undo", [], ["edit.undo", "edit.redo"]),
-        g!("Công cụ", "Tools", ["tool.select", "tool.pan", "tool.edit_text"], ["tool.lasso"]),
+        g!("Công cụ", "Tools", ["tool.select", "tool.pan", "tool.select_text", "tool.edit_text"], ["tool.lasso"]),
         g!("Bảng nhớ", "Clipboard", ["edit.paste"], ["edit.cut", "edit.copy", "edit.paste_in_place", "edit.delete"]),
         g!("Tìm", "Find", ["find.open"], ["find.next", "find.prev"]),
         g!("Xem nhanh", "Quick view", ["view.fit_page", "view.fit_width"], ["view.zoom_in", "view.zoom_out", "view.actual_size", "layout.single", "layout.continuous"]),
@@ -59,7 +59,7 @@ static TABS: &[RTab] = &[
         g!("Hiển thị", "Show", [], ["comment.list_panel", "comment.toolbar"]),
     ]},
     RTab { vi: "Edit", en: "Edit", groups: &[
-        g!("Nội dung PDF", "PDF content", ["tool.edit_text", "tool.select", "tool.snapshot"], ["tool.cut_content", "tool.erase", "@fill"]),
+        g!("Nội dung PDF", "PDF content", ["tool.edit_text", "tool.select", "tool.snapshot"], ["edit.select_page_text", "edit.read_aloud", "tool.cut_content", "tool.erase", "@fill"]),
         g!("Xoay và lật", "Rotate & flip", [], ["obj.rotate_cw", "obj.rotate_ccw", "obj.rotate_180", "obj.flip_h", "obj.flip_v"]),
         g!("Thứ tự lớp", "Arrange", [], ["obj.order_front", "obj.order_forward", "obj.order_backward", "obj.order_back"]),
         g!("Đối tượng", "Object", ["obj.properties"], ["edit.delete", "obj.flatten", "obj.flatten_page_objects"]),
@@ -79,7 +79,7 @@ static TABS: &[RTab] = &[
         g!("Xoay khi xem", "Rotate view", [], ["view.rotate_cw", "view.rotate_ccw"]),
         g!("Hiển thị", "Display", [], ["view.rulers", "view.grid", "view.crosshair", "view.night", "view.sharp_text"]),
         g!("Chia màn hình", "Split", ["split.vertical", "split.horizontal"], ["split.toggle", "split.switch", "split.balance", "split.unsplit", "split.sync_document", "split.sync_page"]),
-        g!("Bảng", "Panels", [], ["view.thumbs", "view.toolbar", "view.fullscreen"]),
+        g!("Bảng", "Panels", [], ["view.thumbs", "view.outline", "bookmark.add", "view.toolbar", "view.fullscreen"]),
         g!("Cửa sổ", "Window", [], ["window.move_tab", "window.open_in_other", "tab.next", "tab.prev"]),
     ]},
     RTab { vi: "AI", en: "AI", groups: &[
@@ -114,7 +114,10 @@ fn short(id: &str) -> Option<(&'static str, &'static str)> {
         "edit.redo" => ("Làm lại", "Redo"),
         "tool.select" => ("Chọn", "Select"),
         "tool.pan" => ("Kéo", "Pan"),
+        "tool.select_text" => ("Chọn chữ", "Select Text"),
         "tool.edit_text" => ("Sửa chữ", "Edit Text"),
+        "edit.read_aloud" => ("Đọc tiếng", "Read Aloud"),
+        "edit.select_page_text" => ("Chọn hết chữ", "Select All"),
         "tool.lasso" => ("Lasso", "Lasso"),
         "edit.paste" => ("Dán", "Paste"),
         "edit.cut" => ("Cắt", "Cut"),
@@ -212,6 +215,8 @@ fn short(id: &str) -> Option<(&'static str, &'static str)> {
         "split.sync_document" => ("Đồng bộ file", "Sync Doc"),
         "split.sync_page" => ("Đồng bộ trang", "Sync Page"),
         "view.thumbs" => ("Bảng trang", "Thumbnails"),
+        "view.outline" => ("Mục lục", "Bookmarks"),
+        "bookmark.add" => ("Dấu trang", "Bookmark"),
         "view.toolbar" => ("Thanh công cụ", "Toolbar"),
         "view.fullscreen" => ("Toàn màn hình", "Full Screen"),
         "window.move_tab" => ("Chuyển tab", "Move Tab"),
@@ -257,6 +262,7 @@ fn checked(a: &App, id: &str) -> bool {
     match id {
         "tool.pan" => a.tool == Tool::Pan,
         "tool.select" => a.tool == Tool::Select,
+        "tool.select_text" => a.tool == Tool::SelectText,
         "tool.edit_text" => a.tool == Tool::EditText,
         "tool.snapshot" => a.tool == Tool::Snapshot,
         "tool.cut_content" => a.tool == Tool::Cut,
@@ -281,7 +287,8 @@ fn checked(a: &App, id: &str) -> bool {
         "split.horizontal" => sp == Some(SplitDir::Horizontal),
         "split.sync_document" => s.sync == SyncMode::Document,
         "split.sync_page" => s.sync == SyncMode::Page,
-        "comment.list_panel" => s.side_comments && s.show_thumbs,
+        "comment.list_panel" => s.side_shown(Side::Comments),
+        "view.outline" => s.side_shown(Side::Outline),
         "comment.toolbar" => s.show_annot_bar,
         _ => false,
     }

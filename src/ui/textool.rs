@@ -259,6 +259,7 @@ impl TextEditState {
                 egui::Align2::LEFT_CENTER,
             ),
         };
+        super::util::ensure_cjk(ctx, &self.buf);
         let edit = egui::Area::new(egui::Id::unique(("textedit", self.tab_id, self.serial)))
             .fixed_pos(anchor)
             .pivot(pivot)
