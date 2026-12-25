@@ -156,6 +156,7 @@ fn main() -> eframe::Result {
     }
     let opts = eframe::NativeOptions {
         viewport,
+        wgpu_options: gpu_options(),
         // tự xử lý Ctrl+C / Ctrl+X / Ctrl+V để copy-dán ảnh; trong ô chữ xem ui::util::text_clipboard
         clipboard_shortcuts: false,
         ..Default::default()
@@ -170,6 +171,22 @@ fn main() -> eframe::Result {
     );
     // cửa sổ đã đóng: thoát ngay, không chờ các luồng nền (cổng nhận file, OCR…) hay phần dọn dẹp
     std::process::exit(if r.is_ok() { 0 } else { 1 });
+}
+
+/// Mặc định wgpu giữ chỗ VRAM theo khối 128–256 MB; card 2 GB dùng chung với nhiều app khác dễ cạn.
+/// Giao diện này không cần nhiều: xin theo khối nhỏ (từ 8 MB).
+fn gpu_options() -> eframe::WgpuConfiguration {
+    use eframe::egui_wgpu::{WgpuConfiguration, WgpuSetup};
+    let mut c = WgpuConfiguration::default();
+    if let WgpuSetup::CreateNew(new) = &mut c.wgpu_setup {
+        let base = new.device_descriptor.clone();
+        new.device_descriptor =
+            std::sync::Arc::new(move |adapter| eframe::wgpu::DeviceDescriptor {
+                memory_hints: eframe::wgpu::MemoryHints::MemoryUsage,
+                ..base(adapter)
+            });
+    }
+    c
 }
 
 fn run_uninstall() {

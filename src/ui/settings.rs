@@ -200,6 +200,9 @@ pub struct Settings {
     /// bảng bên trái hiện danh sách ghi chú thay cho trang
     #[serde(default)]
     pub side_comments: bool,
+    /// bảng bên trái hiện mục lục (ưu tiên hơn `side_comments`)
+    #[serde(default)]
+    pub side_outline: bool,
     #[serde(default = "yes")]
     pub show_annot_bar: bool,
     /// giao diện: true = Ribbon, false = menu cổ điển
@@ -238,7 +241,39 @@ fn file() -> PathBuf {
     pdfedit::paths::paths().data_dir.join("settings.json")
 }
 
+/// Nội dung của bảng bên trái.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Side {
+    Pages,
+    Comments,
+    Outline,
+}
+
 impl Settings {
+    pub fn side(&self) -> Side {
+        match (self.side_outline, self.side_comments) {
+            (true, _) => Side::Outline,
+            (_, true) => Side::Comments,
+            _ => Side::Pages,
+        }
+    }
+
+    pub fn show_side(&mut self, s: Side) {
+        self.side_outline = s == Side::Outline;
+        self.side_comments = s == Side::Comments;
+        self.show_thumbs = true;
+    }
+
+    /// Bảng bên đang mở và hiện đúng nội dung `s`.
+    pub fn side_shown(&self, s: Side) -> bool {
+        self.show_thumbs && self.side() == s
+    }
+
+    /// Bật `s`; đang hiện rồi thì quay về danh sách trang.
+    pub fn toggle_side(&mut self, s: Side) {
+        self.show_side(if self.side_shown(s) { Side::Pages } else { s });
+    }
+
     pub fn load() -> Self {
         std::fs::read_to_string(file())
             .ok()

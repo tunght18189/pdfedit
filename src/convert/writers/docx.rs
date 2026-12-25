@@ -445,6 +445,60 @@ impl Writer<'_> {
         }
     }
 
+    /// Các ảnh nằm cạnh nhau trên một hàng: chung một đoạn, đặt đúng chỗ bằng tab.
+    fn image_row(&mut self, row: &[&ImageBlock]) {
+        let left = self.setup.left;
+        let span = row.last().map_or(0.0, |i| i.bbox.x1) - left;
+        // tràn lề phải thì Word sẽ tự ngắt dòng: thu nhỏ cả hàng
+        let k = (self.setup.text_width() / span.max(1.0)).min(1.0);
+        let (mut tabs, mut runs) = (String::new(), String::new());
+        let (mut before, mut end) = (0.0f32, 0.0f32);
+        for im in row {
+            let Some((run, w)) = self.image_run(im, im.bbox.w() * k, im.bbox.h() * k) else {
+                continue;
+            };
+            let x = (im.bbox.x0 - left) * k;
+            // khung hơi chờm lên ảnh trước thì đứng sát luôn
+            if x > end + 1.0 {
+                let _ = write!(tabs, r#"<w:tab w:val="left" w:pos="{}"/>"#, tw(x));
+                runs.push_str("<w:r><w:tab/></w:r>");
+            }
+            before = before.max(im.space_before);
+            runs.push_str(&run);
+            end = x.max(end) + w;
+        }
+        if runs.is_empty() {
+            return;
+        }
+        if !tabs.is_empty() {
+            tabs = format!("<w:tabs>{tabs}</w:tabs>");
+        }
+        let _ = write!(
+            self.body,
+            "<w:p><w:pPr>{tabs}{}</w:pPr>{runs}</w:p>",
+            Self::spacing(before, 0.0)
+        );
+    }
+
+    /// Một ảnh nội dòng, co lại cho vừa `max_w` × `max_h`. Trả về cả bề rộng thật.
+    fn image_run(&mut self, im: &ImageBlock, max_w: f32, max_h: f32) -> Option<(String, f32)> {
+        let img = im.data.as_ref()?;
+        let (bytes, ext) = encode_embedded(img).ok()?;
+        self.doc_pr += 1;
+        let id = self.doc_pr;
+        let name = format!("image{id}.{ext}");
+        self.media.push((name.clone(), bytes));
+        let page_h = (self.setup.h - self.setup.top - self.setup.bottom).max(72.0);
+        let (w, h) = (im.bbox.w().max(4.0), im.bbox.h().max(4.0));
+        let k = (max_w / w).min(max_h.min(page_h) / h).min(1.0);
+        let (cx, cy) = (emu(w * k), emu(h * k));
+        let run = format!(
+            r#"<w:r><w:drawing><wp:inline distT="0" distB="0" distL="0" distR="0"><wp:extent cx="{cx}" cy="{cy}"/><wp:docPr id="{id}" name="Picture {id}" descr="{}"/><wp:cNvGraphicFramePr><a:graphicFrameLocks noChangeAspect="1"/></wp:cNvGraphicFramePr><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic><pic:nvPicPr><pic:cNvPr id="{id}" name="{name}"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed="rIdImg{id}"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="{cx}" cy="{cy}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r>"#,
+            esc(&im.alt)
+        );
+        Some((run, w * k))
+    }
+
     /// Đoạn chứa ảnh, rộng tối đa `max_w`, thụt lề theo vị trí ảnh so với mép trái `left`.
     fn image_xml(
         &mut self,
@@ -453,28 +507,17 @@ impl Writer<'_> {
         left: f32,
         centered: bool,
     ) -> Option<String> {
-        let img = im.data.as_ref()?;
-        let (bytes, ext) = encode_embedded(img).ok()?;
-        self.doc_pr += 1;
-        let id = self.doc_pr;
-        let name = format!("image{id}.{ext}");
-        self.media.push((name.clone(), bytes));
-        let max_h = (self.setup.h - self.setup.top - self.setup.bottom).max(72.0);
-        let (mut w, mut h) = (im.bbox.w().max(4.0), im.bbox.h().max(4.0));
-        let k = (max_w / w).min(max_h / h).min(1.0);
-        w *= k;
-        h *= k;
+        let (run, w) = self.image_run(im, max_w, f32::MAX)?;
         let centered = centered && w < max_w * 0.9;
         let indent = if centered {
             0.0
         } else {
             (im.bbox.x0 - left).clamp(0.0, (max_w - w).max(0.0))
         };
-        let (cx, cy) = (emu(w), emu(h));
         let mut out = String::new();
         let _ = write!(
             out,
-            r#"<w:p><w:pPr>{}{}{}</w:pPr><w:r><w:drawing><wp:inline distT="0" distB="0" distL="0" distR="0"><wp:extent cx="{cx}" cy="{cy}"/><wp:docPr id="{id}" name="Picture {id}" descr="{}"/><wp:cNvGraphicFramePr><a:graphicFrameLocks noChangeAspect="1"/></wp:cNvGraphicFramePr><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic><pic:nvPicPr><pic:cNvPr id="{id}" name="{name}"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed="rIdImg{id}"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="{cx}" cy="{cy}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>"#,
+            r#"<w:p><w:pPr>{}{}{}</w:pPr>{run}</w:p>"#,
             Self::spacing(im.space_before, 0.0),
             if indent > 1.0 {
                 format!(r#"<w:ind w:left="{}"/>"#, tw(indent))
@@ -485,8 +528,7 @@ impl Writer<'_> {
                 r#"<w:jc w:val="center"/>"#
             } else {
                 ""
-            },
-            esc(&im.alt)
+            }
         );
         Some(out)
     }
@@ -913,7 +955,25 @@ pub fn write(
             if pi > 0 && opt.page_breaks {
                 w.page_break();
             }
-            for b in &p.blocks {
+            let mut row: Vec<&ImageBlock> = vec![];
+            for (bi, b) in p.blocks.iter().enumerate() {
+                if let Block::Image(x) = b {
+                    let beside = |a: &ImageBlock, b: &ImageBlock| {
+                        a.data.is_some()
+                            && b.data.is_some()
+                            && a.bbox.v_overlap(&b.bbox) > 0.5 * a.bbox.h().min(b.bbox.h())
+                            && b.bbox.x0 >= a.bbox.x1 - 0.2 * a.bbox.w()
+                    };
+                    let next =
+                        matches!(p.blocks.get(bi + 1), Some(Block::Image(n)) if beside(x, n));
+                    if next || !row.is_empty() {
+                        row.push(x);
+                        if !next {
+                            w.image_row(&std::mem::take(&mut row));
+                        }
+                        continue;
+                    }
+                }
                 match b {
                     Block::Paragraph(x) => w.paragraph(x),
                     Block::Heading(x) => w.heading(x),
@@ -1275,6 +1335,41 @@ mod tests {
         assert_eq!(d.matches(r#"<w:br w:type="page"/>"#).count(), 1);
         assert!(!d.contains(&format!("{TABLE_TRAILER}{PAGE_BREAK}")));
         assert!(d.contains(&format!("</w:tbl>{PAGE_BREAK}")));
+    }
+
+    #[test]
+    fn anh_cung_hang_chung_mot_doan() {
+        let im = |x0: f32, y0: f32| {
+            Block::Image(ImageBlock {
+                bbox: BBox::new(x0, y0, x0 + 60.0, y0 + 60.0),
+                data: Some(image::RgbaImage::new(4, 4)),
+                ..Default::default()
+            })
+        };
+        let doc = Document {
+            pages: vec![Page {
+                width: 595.0,
+                height: 842.0,
+                blocks: vec![
+                    im(100.0, 80.0),
+                    im(200.0, 85.0),
+                    im(300.0, 80.0),
+                    im(100.0, 200.0),
+                ],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let xml = read(
+            &write(&doc, &DocxOptions::default(), &fam).expect("ghi docx"),
+            "word/document.xml",
+        );
+        let n: Vec<usize> = xml
+            .split("</w:p>")
+            .map(|p| p.matches("<w:drawing>").count())
+            .filter(|n| *n > 0)
+            .collect();
+        assert_eq!(n, [3, 1]);
     }
 
     #[test]

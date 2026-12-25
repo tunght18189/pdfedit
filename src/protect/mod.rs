@@ -135,7 +135,7 @@ pub fn load_other(pdfium: &'static Pdfium, bytes: Vec<u8>, path: &Path) -> Resul
 
 /// Lưu bản KHÔNG mật khẩu của tài liệu đang mở vào `target` (file mới, ghi qua file tạm rồi đổi tên).
 /// Bản sao gồm mọi thay đổi hiện có (kể cả chưa lưu). Làm bằng cách chép các trang sang tài liệu mới
-/// nên nội dung và chú thích của trang được giữ, nhưng mục lục (bookmark) và siêu dữ liệu cấp tài liệu thì không.
+/// nên nội dung, chú thích và mục lục được giữ, nhưng siêu dữ liệu cấp tài liệu thì không.
 /// Không đổi `path`/`dirty` của tài liệu đang mở.
 pub fn save_unprotected_copy(ed: &Editor, target: &Path) -> Result<()> {
     let n = ed.page_count();
@@ -143,6 +143,14 @@ pub fn save_unprotected_copy(ed: &Editor, target: &Path) -> Result<()> {
         return Err(anyhow!("Tài liệu không có trang nào"));
     }
     let all: Vec<usize> = (0..n).collect();
-    let bytes = ed.pages_to_bytes(&all)?;
+    let bytes = copy_outline(ed, ed.pages_to_bytes(&all)?);
     write_atomic(target, &bytes)
+}
+
+/// Gắn mục lục của `ed` vào bản chép trang; không gắn được thì trả lại bản chép.
+fn copy_outline(ed: &Editor, bytes: Vec<u8>) -> Vec<u8> {
+    if ed.outline().is_empty() {
+        return bytes;
+    }
+    ed.with_outline(&bytes).unwrap_or(bytes)
 }

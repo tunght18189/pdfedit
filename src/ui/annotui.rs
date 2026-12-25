@@ -3,6 +3,7 @@
 //! và danh sách ghi chú.
 
 use super::i18n::tr;
+use super::settings::Side;
 use super::tab::{Drag, Tab, d2s, s2d, view_geom};
 use super::{App, Tool};
 use eframe::egui::{self, Color32, Key, Pos2, Rect, Shape, Stroke, StrokeKind, Vec2};
@@ -190,7 +191,8 @@ pub fn plan_click(tool: Tool, clicked: bool, editing_here: bool) -> ClickPlan {
     let commit_edit = clicked && editing_here;
     ClickPlan {
         commit_edit,
-        clear_selection: clicked && !matches!(tool, Tool::Select | Tool::EditText),
+        clear_selection: clicked
+            && !matches!(tool, Tool::Select | Tool::EditText | Tool::SelectText),
         consume_click: commit_edit && matches!(tool, Tool::Annot(_)),
     }
 }
@@ -1722,16 +1724,12 @@ impl App {
         ui.separator();
         if ui
             .add(egui::Button::selectable(
-                self.settings.side_comments && self.settings.show_thumbs,
+                self.settings.side_shown(Side::Comments),
                 tr("Danh sách ghi chú", "Comments list"),
             ))
             .clicked()
         {
-            let on = !(self.settings.side_comments && self.settings.show_thumbs);
-            self.settings.side_comments = on;
-            if on {
-                self.settings.show_thumbs = true;
-            }
+            self.settings.toggle_side(Side::Comments);
             ui.close();
         }
         if ui

@@ -58,6 +58,54 @@ pub fn get_system_clipboard() -> Option<RgbaImage> {
     RgbaImage::from_raw(d.width as u32, d.height as u32, d.bytes.into_owned())
 }
 
+/// Phông giao diện không có chữ Hán / Nhật / Hàn (phông đủ chữ nặng ~20 MB): nạp thêm phông của hệ
+/// điều hành khi lần đầu gặp chữ như vậy. Có tác dụng từ khung hình sau.
+pub fn ensure_cjk(ctx: &eframe::egui::Context, text: &str) {
+    use eframe::egui::{FontData, FontFamily, Id, epaint::text};
+    let hangul = |c: char| matches!(c, '\u{1100}'..='\u{11ff}' | '\u{ac00}'..='\u{d7af}');
+    let han = |c: char| matches!(c, '\u{2e80}'..='\u{9fff}' | '\u{f900}'..='\u{faff}' | '\u{ff00}'..='\u{ffef}');
+    for (name, need, files) in [
+        (
+            "cjk-han",
+            text.chars().any(han),
+            [
+                "C:\\Windows\\Fonts\\msyh.ttc",
+                "C:\\Windows\\Fonts\\simsun.ttc",
+                "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+            ],
+        ),
+        (
+            "cjk-hangul",
+            text.chars().any(hangul),
+            [
+                "C:\\Windows\\Fonts\\malgun.ttf",
+                "C:\\Windows\\Fonts\\gulim.ttc",
+                "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+            ],
+        ),
+    ] {
+        let id = Id::unique(name);
+        if !need || ctx.data(|d| d.get_temp::<bool>(id)).is_some() {
+            continue;
+        }
+        ctx.data_mut(|d| d.insert_temp(id, true));
+        if let Some(b) = files.iter().find_map(|f| std::fs::read(f).ok()) {
+            let families = [FontFamily::Proportional, FontFamily::Monospace]
+                .map(|family| text::InsertFontFamily {
+                    family,
+                    priority: text::FontPriority::Lowest,
+                })
+                .to_vec();
+            ctx.add_font(text::FontInsert::new(
+                name,
+                FontData::from_owned(b),
+                families,
+            ));
+            ctx.request_repaint();
+        }
+    }
+}
+
 pub fn is_supported_file(p: &Path) -> bool {
     matches!(
         p.extension()

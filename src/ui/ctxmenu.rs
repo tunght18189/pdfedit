@@ -31,6 +31,10 @@ impl App {
             return;
         };
         let (px, py) = g.to_page.apply(d.x, d.y);
+        if self.tool == Tool::SelectText {
+            Self::text_secondary_click(tab, &doc.ed, pg, px, py);
+            return;
+        }
         // bấm phải bên trong đối tượng đang chọn: giữ nguyên
         if let Some(s) = &tab.sel
             && s.page == pg
@@ -60,6 +64,10 @@ impl App {
 
     pub(super) fn context_menu_ui(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         ui.set_min_width(250.0);
+        if self.tool == Tool::SelectText && self.text_context_menu(ui, ctx) {
+            return;
+        }
+        self.link_items(ui, ctx);
         let Some((tab, doc)) = cur_ref!(self) else {
             return;
         };
@@ -279,6 +287,7 @@ impl App {
             for t in [
                 Tool::Select,
                 Tool::Pan,
+                Tool::SelectText,
                 Tool::EditText,
                 Tool::Snapshot,
                 Tool::Cut,
@@ -290,6 +299,9 @@ impl App {
                 }
             }
             ui.separator();
+            if self.cmd_item(ui, ctx, "bookmark.add") {
+                ui.close();
+            }
             if ui
                 .button(tr(
                     "Gộp mọi đối tượng trên trang này",

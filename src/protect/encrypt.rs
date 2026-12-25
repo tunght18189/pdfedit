@@ -6,7 +6,7 @@
 //! Quy tắc: không bao giờ ghi mật khẩu/khoá vào log hay thông báo lỗi. Khoá file được xoá khỏi bộ nhớ
 //! ngay sau khi lopdf sao chép.
 
-use super::{nfkc, write_atomic};
+use super::{copy_outline, nfkc, write_atomic};
 use crate::engine::Editor;
 use lopdf::encryption::crypt_filters::{Aes256CryptFilter, CryptFilter};
 use lopdf::{Document, EncryptionState, EncryptionVersion, Object, Permissions, StringFormat};
@@ -196,7 +196,7 @@ pub fn encrypt_pdf_bytes(src: &[u8], o: &EncryptOptions) -> Result<Vec<u8>, Prot
 }
 
 /// Byte PDF CHƯA mã hoá của tài liệu đang mở (gồm cả thay đổi chưa lưu). Tài liệu mở bằng mật khẩu thì
-/// PDFium lưu lại vẫn mã hoá kiểu cũ, nên chép trang sang tài liệu mới (mất bookmark và siêu dữ liệu cấp tài liệu).
+/// PDFium lưu lại vẫn mã hoá kiểu cũ, nên chép trang sang tài liệu mới (giữ mục lục, mất siêu dữ liệu cấp tài liệu).
 fn plain_bytes(ed: &Editor) -> Result<Vec<u8>, ProtectError> {
     if ed.encrypted {
         let n = ed.page_count();
@@ -204,10 +204,13 @@ fn plain_bytes(ed: &Editor) -> Result<Vec<u8>, ProtectError> {
             return Err(fail("Tài liệu không có trang nào"));
         }
         let all: Vec<usize> = (0..n).collect();
-        ed.pages_to_bytes(&all).map_err(|e| fail(format!("{e:#}")))
+        let bytes = ed
+            .pages_to_bytes(&all)
+            .map_err(|e| fail(format!("{e:#}")))?;
+        Ok(copy_outline(ed, bytes))
     } else {
-        ed.doc
-            .save_to_bytes()
+        ed.to_bytes()
+            .map(|(b, _)| b)
             .map_err(|e| fail(format!("Không lưu được tài liệu: {e}")))
     }
 }

@@ -8,11 +8,13 @@ use super::tab::{
     Drag, MARGIN, PageTex, Selected, Tab, apply, compute_layout, d2s, fit_zoom, render_view,
     rot_affine, s2d, view_geom, view_sizes,
 };
+use super::textsel::{TextSel, Unit};
 use super::util::{downscale, to_color_image, to_color_image_night};
 use super::{App, FillMode, Tool};
 use eframe::egui::{
     self, Color32, CursorIcon, Key, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, Vec2,
 };
+use pdfedit::engine::link::LinkTarget;
 use pdfedit::engine::{Editor, ObjInfo, PageGeom};
 use pdfedit::geom::{Affine, R, Region};
 use std::time::Instant;
@@ -396,6 +398,18 @@ impl App {
             }
         }
 
+        // --- đến đúng chỗ trong trang (đích của mục lục)
+        if let Some((p, x, y)) = tab.pending_top.take()
+            && let Ok(g) = view_geom(ed, p, rot)
+        {
+            let (r, _) = compute_layout(&sizes, tab.zoom, layout, p, cover);
+            if let Some(r) = r.get(p).copied().flatten() {
+                let y = g.to_disp.apply(x, y).1.clamp(0.0, g.disp_h);
+                tab.scroll.y = (r.top() + y * tab.zoom - MARGIN).max(0.0);
+                tab.scroll_set = true;
+            }
+        }
+
         findbar::apply_jump(tab, ed, &sizes, layout, cover, view);
         let (rects, mut size) = compute_layout(&sizes, tab.zoom, layout, tab.page, cover);
         // cuộn liên tục: chừa chỗ trống dưới trang cuối để trang nào cũng cuộn lên đầu khung được
@@ -598,6 +612,9 @@ impl App {
                     painter.image(t.id(), r, uv, Color32::WHITE);
                 }
                 findbar::paint_hits(&painter, &tab.find, ed, i, r, tab.zoom, rot);
+                if let Some(s) = tab.tsel.filter(|s| s.valid(ed)) {
+                    s.paint(&painter, ed, i, r, tab.zoom, rot);
+                }
                 if i == tab.page && layout.is_continuous() && visible.len() > 1 {
                     painter.rect_stroke(
                         r,
@@ -761,7 +778,7 @@ impl App {
                         CursorIcon::Default
                     }
                 }
-                Tool::EditText => CursorIcon::Text,
+                Tool::EditText | Tool::SelectText => CursorIcon::Text,
                 _ => CursorIcon::Crosshair,
             };
             ctx.set_cursor_icon(cur);
@@ -776,6 +793,19 @@ impl App {
             tab.drag = match effective_tool {
                 Tool::Pan => Drag::Pan,
                 Tool::EditText => Drag::None,
+                Tool::SelectText => {
+                    let from = page_at(s).and_then(|pg| {
+                        let d = s2d(screen_rects[pg]?, zoom, s);
+                        let (x, y) = view_geom(ed, pg, rot).ok()?.to_page.apply(d.x, d.y);
+                        TextSel::start(ed, pg, x, y)
+                    });
+                    tab.tsel = from;
+                    if from.is_some() {
+                        Drag::Text
+                    } else {
+                        Drag::None
+                    }
+                }
                 Tool::Annot(k) => annotui::draw_drag_start(k, &screen_rects, zoom, s),
                 Tool::Select => {
                     if let Some(d) =
@@ -849,6 +879,18 @@ impl App {
                 Drag::Pan => {
                     tab.scroll -= resp.drag_delta();
                     tab.scroll_set = true;
+                }
+                Drag::Text => {
+                    // con trỏ ở khe giữa hai trang: giữ nguyên vùng chọn
+                    if let (Some(p), Some(sel)) = (cur_s, tab.tsel.as_mut())
+                        && let Some(pg) = page_at(p)
+                        && let Some(r) = screen_rects[pg]
+                        && let Ok(g) = view_geom(ed, pg, rot)
+                    {
+                        let d = s2d(r, zoom, p);
+                        let (x, y) = g.to_page.apply(d.x, d.y);
+                        sel.extend(ed, pg, x, y);
+                    }
                 }
                 Drag::Rect { page, cur, .. } => {
                     if let (Some(p), Some(r)) = (cur_s, screen_rects[*page]) {
@@ -1067,6 +1109,41 @@ impl App {
                     Stroke::new(1.0, BLUE.gamma_multiply(0.6)),
                     StrokeKind::Outside,
                 );
+            }
+        }
+
+        // ====================================================== công cụ Pan: bấm vào liên kết thì đi theo
+        if effective_tool == Tool::Pan
+            && resp.clicked()
+            && let Some((pg, d)) = tab.hover
+            && let Ok(g) = view_geom(ed, pg, rot)
+        {
+            let (x, y) = g.to_page.apply(d.x, d.y);
+            match ed.link_at(pg, x, y) {
+                Some(LinkTarget::Page(p)) => tab.goto(p, ed.page_count()),
+                Some(LinkTarget::Uri(u)) => super::textsel::open_link(ctx, &u),
+                None => {}
+            }
+        }
+
+        // ====================================================== công cụ chọn chữ: bấm bỏ chọn, bấm đúp chọn từ, bấm ba chọn dòng
+        if effective_tool == Tool::SelectText && resp.clicked() {
+            let at = tab.hover.and_then(|(pg, d)| {
+                let (x, y) = view_geom(ed, pg, rot).ok()?.to_page.apply(d.x, d.y);
+                Some((pg, x, y))
+            });
+            let old = tab.tsel.take().filter(|s| s.valid(ed));
+            if let Some((pg, x, y)) = at {
+                tab.tsel = if resp.triple_clicked() {
+                    TextSel::unit(ed, pg, x, y, Unit::Line)
+                } else if resp.double_clicked() {
+                    TextSel::unit(ed, pg, x, y, Unit::Word)
+                } else if let (true, Some(mut s)) = (shift, old) {
+                    s.extend(ed, pg, x, y);
+                    Some(s)
+                } else {
+                    None
+                };
             }
         }
 

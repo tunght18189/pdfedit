@@ -14,6 +14,7 @@ use crate::geom::{Affine, R};
 use anyhow::Result;
 use image::RgbaImage;
 use pdfium_render::prelude::*;
+use unicode_normalization::char::{compose, is_combining_mark};
 
 /// Cạnh dài tối đa của ảnh render (px), tránh hết bộ nhớ khi chọn DPI cao cho trang khổ lớn.
 pub const MAX_RENDER_PX: f32 = 12000.0;
@@ -173,14 +174,17 @@ fn font_of(c: &PdfPageTextChar) -> FontInfo {
 fn read_chars(ed: &Editor, page: usize, to_disp: &Affine, raw: &mut RawPage) -> Result<()> {
     let p = ed.doc.pages().get(page as i32)?;
     let text = p.text()?;
+    let astray = ed.astray_chars(page, &p, &text);
     let mut pending_space = false;
+    // vừa gộp một dấu thanh vẽ rời: chỗ xuống dòng PDFium chèn ngay sau nó là giả
+    let mut after_mark = false;
     // chữ xoay: gom theo thứ tự nội dung
     let mut rot: Option<RawWord> = None;
     let mut last_font: Option<(String, u16)> = None;
     for c in text.chars().iter() {
         let Some(ch) = c.unicode_char() else { continue };
         if c.is_generated().unwrap_or(false) {
-            if ch == ' ' || ch == '\r' || ch == '\n' {
+            if ch == ' ' || !after_mark && matches!(ch, '\r' | '\n') {
                 pending_space = true;
             }
             continue;
@@ -202,7 +206,24 @@ fn read_chars(ed: &Editor, page: usize, to_disp: &Affine, raw: &mut RawPage) -> 
         if !(r.w() >= 0.0 && r.h() > 0.0) {
             continue;
         }
-        let bbox = to_bbox(&r.transform(to_disp));
+        let fix = astray.get(&c.index()).copied();
+        let bbox = to_bbox(&r.transform(&fix.map_or(*to_disp, |m| m.then(to_disp))));
+        after_mark = is_combining_mark(ch)
+            && raw.chars.last_mut().is_some_and(|b| {
+                let over = b.bbox.x1.min(bbox.x1) - b.bbox.x0.max(bbox.x0);
+                let same = (b.bbox.cy() - bbox.cy()).abs() < b.bbox.h() * 0.6;
+                match compose(b.c, ch) {
+                    Some(one) if over > 0.0 && same => {
+                        b.c = one;
+                        true
+                    }
+                    _ => false,
+                }
+            });
+        if after_mark {
+            pending_space = false;
+            continue;
+        }
         let size = c.scaled_font_size().value.max(1.0);
         let name = c.font_name();
         let font = match &last_font {
@@ -259,7 +280,10 @@ fn read_chars(ed: &Editor, page: usize, to_disp: &Affine, raw: &mut RawPage) -> 
         }
         let baseline = c
             .origin()
-            .map(|(x, y)| to_disp.apply(x.value, y.value).1)
+            .map(|(x, y)| {
+                let (x, y) = fix.map_or((x.value, y.value), |m| m.apply(x.value, y.value));
+                to_disp.apply(x, y).1
+            })
             .unwrap_or(bbox.y1);
         raw.chars.push(RawChar {
             c: ch,
@@ -281,22 +305,13 @@ fn read_chars(ed: &Editor, page: usize, to_disp: &Affine, raw: &mut RawPage) -> 
 
 /// Đường kẻ ngang/dọc và ô tô màu của trang (toạ độ hiển thị).
 fn read_graphics(ed: &Editor, page: usize, to_disp: &Affine, raw: &mut RawPage) -> Result<()> {
-    let p = ed.doc.pages().get(page as i32)?;
-    for o in p.objects().iter() {
+    ed.walk_page(page, &mut |leaf| {
+        let o = leaf.obj;
         let Some(path) = o.as_path_object() else {
-            continue;
+            return;
         };
-        let Ok(q) = o.bounds() else { continue };
-        let qr = q.to_rect();
-        let ob = to_bbox(
-            &R {
-                x0: qr.left().value,
-                y0: qr.bottom().value,
-                x1: qr.right().value,
-                y1: qr.top().value,
-            }
-            .transform(to_disp),
-        );
+        let Some(b) = leaf.bounds() else { return };
+        let ob = to_bbox(&b.transform(to_disp));
         let filled = !matches!(path.fill_mode(), Ok(PdfPathFillMode::None));
         let stroked = path.is_stroked().unwrap_or(false);
         let fill_c = o
@@ -315,6 +330,10 @@ fn read_graphics(ed: &Editor, page: usize, to_disp: &Affine, raw: &mut RawPage) 
             && (ob.h() <= 2.5 || ob.w() <= 2.5)
             && ob.w().max(ob.h()) > 3.0
         {
+            // rất nhiều mẩu nhỏ màu nhạt: đường gióng nét đứt (ô luyện viết), không phải viền bảng
+            if fill_c.0.iter().all(|&v| v > 200) && path.segments().len() > 40 {
+                return;
+            }
             let s = if ob.h() <= ob.w() {
                 Seg {
                     x0: ob.x0,
@@ -331,7 +350,7 @@ fn read_graphics(ed: &Editor, page: usize, to_disp: &Affine, raw: &mut RawPage) 
                 }
             };
             raw.segs.push(s);
-            continue;
+            return;
         }
         if filled && fill_c.1 > 0 && ob.w() > 3.0 && ob.h() > 3.0 && !near_white(fill_c.0) {
             raw.fills.push(Fill {
@@ -340,12 +359,13 @@ fn read_graphics(ed: &Editor, page: usize, to_disp: &Affine, raw: &mut RawPage) 
             });
         }
         if !stroked || stroke_c.1 == 0 || near_white(stroke_c.0) {
-            continue;
+            return;
         }
         let m = path
             .matrix()
             .map(|m| Affine::new(m.a(), m.b(), m.c(), m.d(), m.e(), m.f()))
             .unwrap_or(Affine::IDENTITY)
+            .then(&leaf.outer)
             .then(to_disp);
         let segs = path.segments();
         let mut start: Option<(f32, f32)> = None;
@@ -380,8 +400,7 @@ fn read_graphics(ed: &Editor, page: usize, to_disp: &Affine, raw: &mut RawPage) 
             }
             prev = Some(pt);
         }
-    }
-    Ok(())
+    })
 }
 
 /// Ảnh nhúng: điểm ảnh gốc khi ảnh đứng thẳng, ngược lại render riêng đối tượng.
@@ -427,6 +446,86 @@ fn image_data(
     } else {
         img
     })
+}
+
+/// Ảnh nằm trong form lồng nhau: cắt từ ảnh render của trang, đúng như người xem thấy (kể cả phần
+/// bị form cắt xén).
+fn nested_images(
+    ed: &Editor,
+    page: usize,
+    to_disp: &Affine,
+    frame: &Affine,
+    q: usize,
+    pixels: bool,
+    raw: &mut RawPage,
+) -> Result<()> {
+    let mut found: Vec<BBox> = ed
+        .nested_images(page)?
+        .iter()
+        .map(|r| to_bbox(&r.transform(to_disp)))
+        .collect();
+    // ảnh nhỏ nằm trọn trong ảnh lớn đã có sẵn trong phần cắt của ảnh lớn
+    found.sort_by(|a, b| b.area().total_cmp(&a.area()));
+    let g = ed.geom(page)?;
+    let area = g.disp_w * g.disp_h;
+    let mut kept: Vec<BBox> = vec![];
+    let mut full: Option<RgbaImage> = None;
+    for b in found {
+        let b = BBox::new(
+            b.x0.max(0.0),
+            b.y0.max(0.0),
+            b.x1.min(g.disp_w),
+            b.y1.min(g.disp_h),
+        );
+        if b.x1 - b.x0 < 4.0
+            || b.y1 - b.y0 < 4.0
+            || kept.iter().any(|k| {
+                b.x0 >= k.x0 - 1.0 && b.x1 <= k.x1 + 1.0 && b.y0 >= k.y0 - 1.0 && b.y1 <= k.y1 + 1.0
+            })
+        {
+            continue;
+        }
+        let cover = b.area() >= area * 0.9;
+        let mut data = None;
+        if pixels && !cover && kept.len() < MAX_IMAGES {
+            if full.is_none() {
+                let k = (200.0f32 / 72.0).min(MAX_RENDER_PX / g.disp_w.max(g.disp_h).max(1.0));
+                full = Some(ed.render(page, (g.disp_w * k).round().max(16.0) as u32)?);
+            }
+            data = full.as_ref().map(|f| {
+                let k = f.width() as f32 / g.disp_w;
+                let at = |v: f32| (v * k).round().max(0.0) as u32;
+                let c = image::imageops::crop_imm(
+                    f,
+                    at(b.x0),
+                    at(b.y0),
+                    at(b.w()).max(1),
+                    at(b.h()).max(1),
+                )
+                .to_image();
+                match q {
+                    1 => image::imageops::rotate270(&c),
+                    2 => image::imageops::rotate180(&c),
+                    3 => image::imageops::rotate90(&c),
+                    _ => c,
+                }
+            });
+        }
+        if !cover {
+            kept.push(b);
+        }
+        let r = R {
+            x0: b.x0,
+            y0: b.y0,
+            x1: b.x1,
+            y1: b.y1,
+        };
+        raw.images.push(RawImage {
+            bbox: to_bbox(&r.transform(frame)),
+            data,
+        });
+    }
+    Ok(())
 }
 
 /// Hướng chữ chủ đạo của trang trong không gian hiển thị: 0 = ngang trái→phải, 1 = trên→dưới,
@@ -517,6 +616,7 @@ pub fn extract_page(ed: &Editor, page: usize, opt: &ExtractOptions) -> Result<Ra
             };
             raw.images.push(RawImage { bbox, data });
         }
+        nested_images(ed, page, &g.to_disp, &frame, q, opt.images, &mut raw)?;
         let visible_text = raw
             .chars
             .iter()
@@ -558,6 +658,22 @@ mod tests {
             rotation_of(&Affine::new(0.0, -1.0, -1.0, 0.0, 800.0, 600.0)),
             270
         );
+    }
+
+    #[test]
+    fn chu_va_duong_ke_trong_form_long_nhau() {
+        let Some(ed) = crate::engine::nested::tests::sample() else {
+            return;
+        };
+        let raw = extract_page(&ed, 0, &ExtractOptions::default()).expect("trích");
+        let s: String = raw.chars.iter().map(|c| c.c).collect();
+        assert_eq!(s.matches("Shared").count(), 2, "{s}");
+        // hình chữ nhật 100,400 rộng 200 cao 50 trong form co 0,5 và lật trục y
+        assert_eq!(raw.segs.len(), 4, "{:?}", raw.segs);
+        assert!(raw.segs.iter().any(|s| s.horizontal()
+            && (s.y0 - 200.0).abs() < 0.5
+            && (s.x0 - 50.0).abs() < 0.5
+            && (s.x1 - 150.0).abs() < 0.5));
     }
 
     #[test]

@@ -10,6 +10,7 @@
 //!
 //! Không ghi nội dung tài liệu ra log.
 
+use super::nested::{NESTED, walk_objects};
 use super::*;
 use crate::ai::tasks::strip_marks;
 use std::collections::HashMap;
@@ -38,7 +39,7 @@ pub struct SearchHit {
     pub snippet: String,
 }
 
-/// Chữ của một trang cùng hộp từng ký tự (chỉ số ký tự khớp với PDFium).
+/// Chữ của một trang cùng hộp từng ký tự (dấu thanh rời đã gộp vào chữ).
 pub struct PageText {
     pub chars: Vec<char>,
     /// hộp ký tự (toạ độ trang); `None` nếu ký tự không có hộp
@@ -343,6 +344,52 @@ pub fn normalize_query(query: &str, opts: SearchOpts) -> Vec<char> {
     normalize(&q, opts).0
 }
 
+/// Dấu thanh vẽ thành hình riêng (o + ˇ) bị PDFium coi là một dòng khác và chèn xuống dòng quanh nó.
+/// Bỏ các chỗ xuống dòng giả và gộp dấu vào chữ đứng trước.
+fn join_loose_marks(chars: Vec<char>, boxes: Vec<Option<R>>) -> PageText {
+    use unicode_normalization::char::{compose, is_combining_mark};
+    let mut out = PageText {
+        chars: Vec::with_capacity(chars.len()),
+        boxes: Vec::with_capacity(boxes.len()),
+    };
+    let is_break = |c: char| matches!(c, '\r' | '\n');
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        let base = (0..out.chars.len())
+            .rev()
+            .find(|&k| !is_break(out.chars[k]));
+        if let (true, Some(b), Some(k)) = (is_combining_mark(c), boxes[i], base)
+            && let Some(bb) = out.boxes[k]
+            && overlap(b.x0, b.x1, bb.x0, bb.x1) > 0.0
+            && overlap(b.y0, b.y1, bb.y0, bb.y1) > 0.0
+        {
+            let split = k + 1 < out.chars.len();
+            out.chars.truncate(k + 1);
+            out.boxes.truncate(k + 1);
+            match compose(out.chars[k], c) {
+                Some(one) => {
+                    out.chars[k] = one;
+                    out.boxes[k] = Some(union(bb, b));
+                }
+                None => {
+                    out.chars.push(c);
+                    out.boxes.push(Some(b));
+                }
+            }
+            i += 1;
+            while split && i < chars.len() && is_break(chars[i]) {
+                i += 1;
+            }
+            continue;
+        }
+        out.chars.push(c);
+        out.boxes.push(boxes[i]);
+        i += 1;
+    }
+    out
+}
+
 // ---------------------------------------------------------------- Editor
 
 impl Editor {
@@ -388,7 +435,80 @@ impl Editor {
             });
             boxes.push(b.filter(|r| r.w() > 0.0 && r.h() > 0.0));
         }
-        PageText { chars, boxes }
+        for (i, m) in self.astray_chars(page, &p, &text) {
+            if let Some(Some(b)) = boxes.get_mut(i) {
+                *b = b.transform(&m);
+            }
+        }
+        join_loose_marks(chars, boxes)
+    }
+
+    /// PDFium trả hộp của ký tự có `/ActualText` nằm trong form theo toạ độ của form chứ không phải của
+    /// trang (vd. "ǒ" trong PDF do Chrome xuất). Tìm các ký tự đó, kèm phép đổi sang toạ độ trang.
+    /// `text` phải lấy từ chính `p`.
+    pub(crate) fn astray_chars(
+        &self,
+        page: usize,
+        p: &PdfPage,
+        text: &PdfPageText,
+    ) -> HashMap<usize, Affine> {
+        let mut out = HashMap::new();
+        let runs = self.text_runs_cached(page);
+        if !runs.iter().any(|r| r.index >= NESTED) {
+            return out;
+        }
+        let astray: Vec<(usize, R)> = text
+            .chars()
+            .iter()
+            .filter_map(|c| {
+                let (ch, r) = (c.unicode_char()?, c.loose_bounds().ok()?);
+                let b = R {
+                    x0: r.left().value,
+                    y0: r.bottom().value,
+                    x1: r.right().value,
+                    y1: r.top().value,
+                };
+                let (x, y) = ((b.x0 + b.x1) / 2.0, (b.y0 + b.y1) / 2.0);
+                let placed = b.w() <= 0.0
+                    || b.h() <= 0.0
+                    || runs.iter().any(|r| {
+                        let pad = r.size;
+                        r.text.contains(ch)
+                            && x >= r.bounds.x0 - pad
+                            && x <= r.bounds.x1 + pad
+                            && y >= r.bounds.y0 - pad
+                            && y <= r.bounds.y1 + pad
+                    });
+                (!placed).then_some((c.index(), b))
+            })
+            .collect();
+        if astray.is_empty() {
+            return out;
+        }
+        walk_objects(p, &mut |leaf| {
+            let (Some(t), Some(at)) = (leaf.obj.as_text_object(), leaf.index) else {
+                return;
+            };
+            let Ok(local) = leaf.obj.bounds() else {
+                return;
+            };
+            if at < NESTED {
+                return;
+            }
+            let local = quad_to_r(&local);
+            if !astray.iter().any(|(_, b)| b.overlaps(&local)) {
+                return;
+            }
+            let Ok(own) = text.chars_for_object(t) else {
+                return;
+            };
+            for c in own.iter() {
+                if astray.iter().any(|(i, _)| *i == c.index()) {
+                    out.insert(c.index(), leaf.outer);
+                }
+            }
+        });
+        out
     }
 
     /// Tìm trong một trang. Chuỗi rỗng -> không có kết quả.

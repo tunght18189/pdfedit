@@ -12,7 +12,7 @@ Máy phát triển: Windows (VS Code). Có thể tự chạy và test cả nhán
 
 ## Cấu trúc
 - `src/engine/`: PDF (pdfium), OCR (`ocr.rs`), sửa chữ.
-- `src/ui/`: `mod.rs`, `menus.rs`, `view.rs`, `textool.rs`, `ocrui.rs`, `aiui.rs`, `printui.rs`, `settings.rs`, `util.rs`.
+- `src/ui/`: `mod.rs`, `menus.rs`, `view.rs`, `textool.rs`, `textsel.rs`, `outlineui.rs`, `ocrui.rs`, `aiui.rs`, `printui.rs`, `settings.rs`, `util.rs`.
 - `src/ai.rs` (cổng AI), `src/ai/local.rs` (llama-server, tải gói offline có resume, Job Object), `src/ai/tasks.rs` (sửa OCR, tóm tắt, dịch).
 - `.github/release-notes/v<ver>.md`: ghi chú phát hành.
 
@@ -26,6 +26,12 @@ Máy phát triển: Windows (VS Code). Có thể tự chạy và test cả nhán
 - Tìm hàm bằng Grep trước, chỉ đọc đúng vùng cần sửa. Bỏ qua `third_party/`, `target/`.
 - Clipboard: `clipboard_shortcuts: false` (main.rs) tắt Ctrl+C/X/V mặc định của egui; `ui::util::text_clipboard` xử lý thay. Đừng gỡ.
 - Dòng chữ nhiều cụm (căn cột bằng dấu cách, một text object): `TextRun`/`ObjInfo` có `part` là cụm ảo; chỉ tách object lúc thật sự sửa. Mọi thao tác trên đối tượng đang chọn phải đi qua `edit_cluster` / `render_cluster` (không gọi thẳng theo `index`, sẽ tác động cả dòng). Đừng gom dòng bảng thành đoạn văn: dàn lại đoạn làm mất khoảng trắng căn cột.
+- Chữ trong Form XObject lồng nhau (PDF Chrome / Canva, mỗi ký tự một object): `src/engine/nested.rs`. `TextRun::index >= NESTED` là chỉ số ảo, không đưa thẳng vào `objects().get()`; muốn sửa phải qua `lift` (gỡ lệnh vẽ chữ khỏi form bằng `lopdf`, vẽ lại ở cấp trang). PDFium không ghi lại được nội dung form. So object với `p.text()` phải dùng cùng một `PdfPage` (`walk_objects`). Chữ / hộp ký tự lấy từ `page_search_text` (đã sửa hộp sai của ký tự có `/ActualText` và gộp dấu rời), không đọc `chars()` trực tiếp.
+- Ảnh trong form lồng nhau: lấy khung bằng `Editor::nested_images` (đọc dòng lệnh, tính vùng cắt), không dùng `bounds()` của PDFium (Canva cắt một góc từ tấm ảnh lớn nên khung bị to và trùng nhau).
+- Liên kết (`src/engine/link.rs`): dò bằng cách duyệt chú thích, không dùng `FPDFLink_GetLinkAtPoint` (PDFium nhớ danh sách cũ). Chỉ mở http / https / mailto qua `web_address`.
+- Đọc thành tiếng (`src/speech.rs`): giọng WinRT cài sẵn trong Windows; SAPI cũ không thấy giọng Việt.
+- Mục lục (`src/engine/outline.rs`): PDFium không ghi được mục lục, và hoàn tác / sắp trang làm gãy đích trong file. `Editor::outline` giữ bản riêng (đích là số trang), ghi lại bằng `lopdf` khi lưu nếu `outline_stale`. Thao tác trang mới phải gọi `remap_outline` / `outline_after_insert`; chỗ nào thay trang bằng bản sao thì gọi `touch_outline`. Muốn lấy byte của tài liệu để ghi ra file, dùng `to_bytes`. File có mật khẩu chỉ xem được mục lục.
+- Phông giao diện không có chữ Hán / Hàn: gọi `ui::util::ensure_cjk` trước khi vẽ chữ lấy từ tài liệu.
 - Lưu file có chữ ký số (`/ByteRange`, vd. giấy phép Sở ký CAdES): `save_doc_ex` không ghi đè ngay mà mở `signed_save_dialog` (bản sao / ghi đè hỏng chữ ký / huỷ), nhớ đồng ý theo tài liệu ở `signed_overwrite_ok`. "Không lưu được" trên file ký số là do chặn này, không phải file bị khóa.
 - AI trong UI: không gọi trực tiếp `ai_text_task` ở `view.rs` (lỗi borrow E0499); đẩy qua hàng đợi `ai.pending_text`.
 - Đã xử lý, không làm lại: `-ctk q8_0` lỗi với model nhỏ (tự thử lại không cờ); TLS `UnknownIssuer` (dùng `PlatformVerifier`).
@@ -35,6 +41,7 @@ Máy phát triển: Windows (VS Code). Có thể tự chạy và test cả nhán
 - Chuyển đổi docx: không đặt `trHeight` cho hàng nhiều dòng (Word đẩy cả hàng sang trang → phình trang); ngắt trang dùng đoạn 1 pt thay đoạn sau bảng (tránh trang trắng). Biểu mẫu khung 1 cột có hàng tô màu / ≥4 hàng vẫn là bảng.
 - Linux/CI: UI test bằng Xvfb + python-xlib và server OpenAI giả. Chỉ áp dụng khi chạy trên Linux.
 - In ấn (`src/print/`, WO-9): mọi lệnh gọi máy in chỉ chạy trong tiến trình con `--print-worker` (driver / máy in mạng có thể treo); xem trước và in dùng chung `plan::plan`; số bản hoặc driver hoặc app lặp, không cả hai. `PrintSettings::vector` lưu với khoá `vector_on` (khoá cũ `vector` của v0.11.0 cố ý bỏ qua), đừng đổi lại. Test in thật: `cargo test --lib print:: -- --include-ignored`.
+- VRAM (card 2 GB dễ cạn, có thể treo cả màn hình): đừng vẽ chữ egui lớn với cỡ thay đổi liên tục (mỗi cỡ thêm vào atlas font, tới 256 MB); dựng ở một cỡ cố định rồi `TextShape::transform`. `gpu_options` (main.rs) xin VRAM theo khối nhỏ, đừng gỡ.
 - Giao việc theo lát nhỏ: dùng mẫu `docs/work-order-template.md`.
 - Bảo mật: không đụng `PdfEdit-data`; không đọc/commit `.env`, `settings.json`; không in API key ra log.
 
@@ -47,7 +54,7 @@ Máy phát triển: Windows (VS Code). Có thể tự chạy và test cả nhán
 - **Tech stack & thư viện thực tế đang dùng:** xem mục "Tech stack" ở trên.
 - **Đã hoàn thành:** v0.1.0 → v0.12.0 (v0.12.0: sửa / chọn / di chuyển từng cụm chữ, in vector bật sẵn; v0.10.1: sửa vỡ khung khi chuyển đổi biểu mẫu SDS / phiếu scan, AI đọc lại dòng & ô OCR bỏ sót, sửa crash GPU; v0.10.2: hộp chọn lưu bản sao / ghi đè khi file có chữ ký số; v0.10.3: thanh chú thích dọc (Ribbon) 1 cột icon rộng 42 px, thuộc tính sang cửa sổ nổi nút 🎨; v0.11.0: in ấn, WO-9). Chú thích, sửa chữ, OCR, thumbnail, zoom/fit, nhớ cửa sổ, app PDF mặc định, trợ lý AI, gói AI offline, WO-1→WO-7 (crash.log, Undo/Typewriter, tab/phiên, tìm kiếm, Ribbon, ký số, mật khẩu AES-256), WO-8 chuyển đổi (`src/convert/`: extract → layout/tables/scan → IR → writers docx/xlsx/md/txt/image; OCR trang scan; AI sửa OCR opt-in), WO-9 in ấn (`docs/WO-9-print.md`, 9a→9e; người dùng đã in thử ra giấy, đạt; in vector mặc định bật từ bản sau v0.11.0).
 - **Máy mới:** cài Rust stable + Visual Studio Build Tools (Desktop development with C++), `gh auth login`, clone là build được (pdfium có sẵn trong repo). `settings.json` / API key không nằm trong git: nhập lại trong app. Tesseract `vie+eng` cài riêng nếu cần OCR tiếng Việt.
-- **Bản kế tiếp:** chưa có thay đổi nào chờ phát hành. In vector (bật sẵn từ v0.12.0) chưa thử trên máy in PostScript; nếu có báo in sai thì xem `needs_image` ở `src/print/render.rs`.
+- **Bản kế tiếp:** chờ phát hành: sửa được chữ trong form lồng nhau, công cụ Chọn chữ (Shift+T, `textsel.rs`), đọc thành tiếng, tạo / mở liên kết, khung Mục lục (Ctrl+B thêm dấu trang), chuyển đổi PDF Chrome / Canva, và các sửa ở `printui.rs` / VRAM. In vector (bật sẵn từ v0.12.0) chưa thử trên máy in PostScript; nếu có báo in sai thì xem `needs_image` ở `src/print/render.rs`.
 - **Đang làm dở:** không có việc code dở. Chờ phản hồi dùng thật với PDF thật (hoá đơn, COA, bảng kê, scan); file hay phải chỉnh: `src/convert/layout.rs`, `src/convert/tables.rs`, `src/convert/writers/{docx,xlsx}.rs`. Thử tay: test `manual_convert` (`PDFEDIT_CONVERT_IN/OUT`, `--ignored`; `PDFEDIT_CONVERT_FMT=md,docx` chọn định dạng; `PDFEDIT_CONVERT_AI=1` hoặc `=<settings.json>` bật AI), xuất docx → PDF bằng Word COM rồi render PNG để so với bản gốc (đếm trang bằng `ComputeStatistics(2)`).
 - **Lỗi tồn đọng & Hướng đã thử nhưng chưa được:**
   - Chưa đánh giá chất lượng thật của Qwen3.5-2B khi sửa OCR; Gemini và GPU Vulkan trên Windows mới được người dùng thử kết nối, chưa đo kỹ.

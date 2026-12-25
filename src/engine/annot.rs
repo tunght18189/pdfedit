@@ -493,7 +493,7 @@ fn shape_ap(spec: &AnnotSpec) -> (String, R) {
 
 impl Editor {
     /// Chạy `f` với trang PDFium thô (con trỏ FPDF_PAGE), đóng trang sau đó.
-    fn with_raw_page<T>(
+    pub(super) fn with_raw_page<T>(
         &self,
         page: usize,
         f: impl FnOnce(&dyn PdfiumLibraryBindings, FPDF_PAGE) -> T,
@@ -713,27 +713,13 @@ impl Editor {
 
     /// Các tứ giác tô sáng cho đoạn chữ từ điểm `a` tới điểm `b` (toạ độ trang). Rỗng nếu không có chữ.
     pub fn text_quads(&self, page: usize, a: (f32, f32), b: (f32, f32)) -> Vec<[f32; 8]> {
-        let Ok(p) = self.doc.pages().get(page as i32) else {
-            return vec![];
-        };
-        let Ok(text) = p.text() else { return vec![] };
+        let text = self.page_search_text(page);
         let chars: Vec<(usize, R, bool)> = text
-            .chars()
+            .chars
             .iter()
-            .filter_map(|c| {
-                let r = c.loose_bounds().ok()?;
-                let r = R {
-                    x0: r.left().value,
-                    y0: r.bottom().value,
-                    x1: r.right().value,
-                    y1: r.top().value,
-                };
-                let ws = c
-                    .unicode_char()
-                    .map(|ch| ch.is_whitespace())
-                    .unwrap_or(true);
-                (r.w() > 0.0 && r.h() > 0.0).then_some((c.index(), r, ws))
-            })
+            .zip(&text.boxes)
+            .enumerate()
+            .filter_map(|(i, (c, b))| Some((i, (*b)?, c.is_whitespace())))
             .collect();
         if chars.is_empty() {
             return vec![];

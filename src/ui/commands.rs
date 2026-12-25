@@ -6,7 +6,7 @@
 
 use super::i18n::tr;
 use super::pageops::PageAction as P;
-use super::settings::{Fit, Layout, SplitDir, SyncMode};
+use super::settings::{Fit, Layout, Side, SplitDir, SyncMode};
 use super::{App, OPEN_EXT, Tool, Z100};
 use eframe::egui::{self, Key};
 use pdfedit::ai::tasks::DocTask;
@@ -177,6 +177,14 @@ fn doc_encrypted(a: &App) -> bool {
 fn has_obj_sel(a: &App) -> bool {
     cur_ref!(a).map(|(t, _)| t.sel.is_some()).unwrap_or(false)
 }
+fn has_text_sel(a: &App) -> bool {
+    cur_ref!(a)
+        .map(|(t, d)| t.tsel.is_some_and(|s| s.valid(&d.ed)))
+        .unwrap_or(false)
+}
+fn can_copy(a: &App) -> bool {
+    has_obj_sel(a) || has_text_sel(a)
+}
 fn has_any_sel(a: &App) -> bool {
     cur_ref!(a)
         .map(|(t, _)| t.sel.is_some() || t.asel.is_some())
@@ -264,6 +272,7 @@ fn cancel_all(a: &mut App, ctx: &egui::Context) {
         t.drag = Drag::None;
         t.sel = None;
         t.asel = None;
+        t.tsel = None;
     }
 }
 
@@ -337,9 +346,24 @@ pub static COMMANDS: &[Command] = &[
             a.delete_selected();
         }
     }),
-    c!("edit.copy", "Sao chép", "Copy", "", [ctrl(Key::C)], has_obj_sel, |a, _| {
-        a.copy_selected();
+    c!("edit.copy", "Sao chép", "Copy", "", [ctrl(Key::C)], can_copy, |a, _| {
+        if has_text_sel(a) {
+            a.copy_text_selection();
+        } else {
+            a.copy_selected();
+        }
     }),
+    // Ctrl+A trên thumbnails vẫn là "Chọn mọi trang" (thumbs.rs)
+    c!("edit.select_page_text", "Chọn hết chữ của trang", "Select all text on page", "", [ctrl(Key::A)], has_doc, |a, ctx| {
+        let over_thumbs = ctx
+            .input(|i| i.pointer.hover_pos())
+            .zip(a.thumb_panel_rect)
+            .is_some_and(|(p, r)| r.contains(p));
+        if !over_thumbs {
+            a.select_page_text();
+        }
+    }),
+    c!("edit.read_aloud", "Đọc thành tiếng / dừng đọc", "Read aloud / stop", "", [], has_doc, |a, _| a.read_aloud()),
     c!("edit.paste", "Dán", "Paste", "", [ctrl(Key::V)], has_doc, |a, ctx| a.paste(ctx, false)),
     c!("edit.paste_in_place", "Dán đúng chỗ", "Paste in Place", "", [ctrl_sh(Key::V)], has_doc, |a, ctx| a.paste(ctx, true)),
     c!("edit.delete", "Xoá", "Delete", "", [k_any(Key::Delete)], has_any_sel, |a, _| a.delete_selected()),
@@ -349,6 +373,7 @@ pub static COMMANDS: &[Command] = &[
     // ---- Công cụ chọn / sửa nội dung
     c!("tool.pan", "Pan", "Pan", "◄►", [sh(Key::V)], has_doc, |a, _| a.set_tool(Tool::Pan)),
     c!("tool.select", "Chọn", "Select", "►", [k(Key::V)], has_doc, |a, _| a.set_tool(Tool::Select)),
+    c!("tool.select_text", "Chọn chữ", "Select Text", "T", [sh(Key::T)], has_doc, |a, _| a.set_tool(Tool::SelectText)),
     c!("tool.edit_text", "Sửa chữ", "Edit Text", "T", [k(Key::T)], has_doc, |a, _| a.set_tool(Tool::EditText)),
     c!("tool.snapshot", "Snapshot Content", "Snapshot Content", "▫", [k(Key::G)], has_doc, |a, _| a.set_tool(Tool::Snapshot)),
     c!("tool.cut_content", "Cut Content", "Cut Content", "×", [sh(Key::X)], has_doc, |a, _| a.set_tool(Tool::Cut)),
@@ -380,12 +405,10 @@ pub static COMMANDS: &[Command] = &[
         }
     }),
     c!("comment.list_panel", "Danh sách ghi chú", "Comments list", "", [], always, |a, _| {
-        let on = !(a.settings.side_comments && a.settings.show_thumbs);
-        a.settings.side_comments = on;
-        if on {
-            a.settings.show_thumbs = true;
-        }
+        a.settings.toggle_side(Side::Comments)
     }),
+    c!("view.outline", "Mục lục", "Bookmarks", "", [], always, |a, _| a.settings.toggle_side(Side::Outline)),
+    c!("bookmark.add", "Thêm dấu trang", "Add bookmark", "", [ctrl(Key::B)], has_doc, |a, _| a.add_bookmark()),
     c!("comment.toolbar", "Thanh chú thích", "Comment toolbar", "", [], always, |a, _| a.settings.show_annot_bar = !a.settings.show_annot_bar),
     // ---- Xem: thu phóng, bố cục
     c!("view.fit_page", "Vừa trang", "Fit Page", "□", [ctrl(Key::Num9)], has_doc, |a, _| a.set_fit(Fit::Page)),
