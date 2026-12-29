@@ -133,6 +133,8 @@ pub struct Tab {
     pub scroll: Vec2,
     pub scroll_set: bool,
     pub pending_scroll_to: Option<usize>,
+    /// phím ↑ / ↓: số bước cuộn đang chờ (âm = lên), hết trang thì sang trang
+    pub pending_step: i32,
     /// (trang, x, y toạ độ trang): cuộn để điểm này lên đầu khung, sau `pending_scroll_to`
     pub pending_top: Option<(usize, f32, f32)>,
     pub last_zoom_change: Instant,
@@ -174,6 +176,7 @@ impl Tab {
             scroll: Vec2::ZERO,
             scroll_set: true,
             pending_scroll_to: None,
+            pending_step: 0,
             pending_top: None,
             last_zoom_change: Instant::now(),
             wheel_acc: 0.0,
@@ -256,6 +259,51 @@ pub fn facing_row_of(n: usize, cover: bool, p: usize) -> Vec<usize> {
         .into_iter()
         .find(|r| r.contains(&p))
         .unwrap_or_else(|| vec![p.min(n.saturating_sub(1))])
+}
+
+/// Trang đầu của hàng kế tiếp / hàng trước; None nếu đã ở hàng cuối / đầu.
+pub fn next_row(
+    n: usize,
+    layout: Layout,
+    cover: bool,
+    current: usize,
+    forward: bool,
+) -> Option<usize> {
+    if !layout.is_facing() {
+        return if forward {
+            Some(current + 1).filter(|&p| p < n)
+        } else {
+            current.checked_sub(1)
+        };
+    }
+    let rows = facing_rows(n, cover);
+    let i = rows.iter().position(|r| r.contains(&current))?;
+    let i = if forward { i + 1 } else { i.checked_sub(1)? };
+    rows.get(i)?.first().copied()
+}
+
+/// Phím ↑ / ↓ làm gì với hàng trang đang xem.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Step {
+    /// cuộn tới vị trí này
+    Scroll(f32),
+    /// sang hàng trang khác
+    Turn,
+}
+
+/// `row`: chiều cao hàng trang; `view`: chiều cao khung xem; `max`: vị trí cuộn lớn nhất.
+pub fn key_step(continuous: bool, row: f32, view: f32, scroll: f32, max: f32, down: bool) -> Step {
+    // cả trang nằm gọn trong khung: mỗi lần bấm là một trang. Trang quá nhỏ (nhiều trang cùng lúc
+    // trên màn hình cuộn liên tục) thì cuộn đều.
+    if continuous {
+        if row <= view && row > view * 0.5 {
+            return Step::Turn;
+        }
+    } else if (down && scroll >= max - 1.0) || (!down && scroll <= 1.0) {
+        return Step::Turn;
+    }
+    let d = (view * 0.12).clamp(40.0, 160.0);
+    Step::Scroll((scroll + if down { d } else { -d }).clamp(0.0, max))
 }
 
 pub fn compute_layout(
@@ -408,5 +456,50 @@ pub fn render_view(
         2 => Ok(image::imageops::rotate180(&ed.render_px(page, w, h, lcd)?)),
         3 => Ok(image::imageops::rotate270(&ed.render_px(page, h, w, lcd)?)),
         _ => ed.render_px(page, w, h, lcd),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hang_trang_ke_tiep() {
+        let f = |l, cover, p, fw| next_row(5, l, cover, p, fw);
+        assert_eq!(f(Layout::Single, false, 0, true), Some(1));
+        assert_eq!(f(Layout::Single, false, 4, true), None);
+        assert_eq!(f(Layout::Single, false, 0, false), None);
+        // 0 | 1 2 | 3 4
+        assert_eq!(f(Layout::Facing, true, 1, true), Some(3));
+        assert_eq!(f(Layout::Facing, true, 4, false), Some(1));
+        // 0 1 | 2 3 | 4
+        assert_eq!(f(Layout::Facing, false, 3, true), Some(4));
+        assert_eq!(f(Layout::Facing, false, 1, false), None);
+    }
+
+    #[test]
+    fn phim_len_xuong() {
+        // từng trang, trang vừa khung: sang trang ngay
+        assert_eq!(key_step(false, 700.0, 800.0, 0.0, 0.0, true), Step::Turn);
+        assert_eq!(key_step(false, 700.0, 800.0, 0.0, 0.0, false), Step::Turn);
+        // trang dài: cuộn tới đáy rồi mới sang trang
+        assert_eq!(
+            key_step(false, 1500.0, 800.0, 0.0, 700.0, true),
+            Step::Scroll(96.0)
+        );
+        assert_eq!(
+            key_step(false, 1500.0, 800.0, 690.0, 700.0, true),
+            Step::Scroll(700.0)
+        );
+        assert_eq!(
+            key_step(false, 1500.0, 800.0, 700.0, 700.0, true),
+            Step::Turn
+        );
+        // cuộn liên tục: trang dài thì cuộn qua ranh giới trang
+        assert_eq!(
+            key_step(true, 1500.0, 800.0, 700.0, 9000.0, true),
+            Step::Scroll(796.0)
+        );
+        assert_eq!(key_step(true, 780.0, 800.0, 0.0, 9000.0, true), Step::Turn);
     }
 }

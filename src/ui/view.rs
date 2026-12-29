@@ -5,8 +5,8 @@ use super::findbar;
 use super::i18n::tr;
 use super::settings::Fit;
 use super::tab::{
-    Drag, MARGIN, PageTex, Selected, Tab, apply, compute_layout, d2s, fit_zoom, render_view,
-    rot_affine, s2d, view_geom, view_sizes,
+    Drag, MARGIN, PageTex, Selected, Step, Tab, apply, compute_layout, d2s, fit_zoom, key_step,
+    next_row, render_view, rot_affine, s2d, view_geom, view_sizes,
 };
 use super::textsel::{TextSel, Unit};
 use super::util::{downscale, to_color_image, to_color_image_night};
@@ -420,6 +420,53 @@ impl App {
         }
         let max_scroll = (size - view.size()).max(Vec2::ZERO);
 
+        // --- phím ↑ / ↓: cuộn, hết trang (hoặc trang vừa khung) thì sang trang
+        let steps = std::mem::take(&mut tab.pending_step);
+        for _ in 0..steps.unsigned_abs().min(8) {
+            let down = steps > 0;
+            let row_h = rects
+                .get(tab.page)
+                .copied()
+                .flatten()
+                .map_or(0.0, |r| r.height());
+            match key_step(
+                layout.is_continuous(),
+                row_h,
+                view.height(),
+                tab.scroll.y,
+                max_scroll.y,
+                down,
+            ) {
+                Step::Scroll(y) => {
+                    tab.scroll.y = y;
+                    tab.scroll_set = true;
+                }
+                Step::Turn => {
+                    if let Some(p) = next_row(n, layout, cover, tab.page, down) {
+                        tab.page = p;
+                        tab.thumb_sel = [p].into();
+                        tab.thumb_anchor = p;
+                        if let (true, Some(r)) =
+                            (layout.is_continuous(), rects.get(p).copied().flatten())
+                        {
+                            tab.scroll.y = r.top() - MARGIN;
+                        } else {
+                            // lùi trang: tới cuối trang trước để đọc tiếp liền mạch
+                            let (_, s) = compute_layout(&sizes, tab.zoom, layout, p, cover);
+                            tab.scroll.y = if down {
+                                0.0
+                            } else {
+                                (s.y - view.height()).max(0.0)
+                            };
+                        }
+                        tab.scroll_set = true;
+                        ctx.request_repaint();
+                    }
+                    break;
+                }
+            }
+        }
+
         // --- lật trang bằng lăn chuột ở chế độ không cuộn liên tục
         if !layout.is_continuous() && hover_screen.is_some() && (zd - 1.0).abs() < 1e-4 {
             let at_bottom = tab.scroll.y >= max_scroll.y - 1.0;
@@ -615,6 +662,7 @@ impl App {
                 if let Some(s) = tab.tsel.filter(|s| s.valid(ed)) {
                     s.paint(&painter, ed, i, r, tab.zoom, rot);
                 }
+                super::redactui::paint_marks(&painter, ed, i, r, tab.zoom, rot);
                 if i == tab.page && layout.is_continuous() && visible.len() > 1 {
                     painter.rect_stroke(
                         r,
@@ -1421,6 +1469,18 @@ impl App {
                 st,
             );
             ctx.set_cursor_icon(CursorIcon::None);
+        }
+
+        // công cụ Bôi đen: bấm (không kéo) vào vùng đã đánh dấu thì bỏ vùng đó
+        if tool_now == Tool::Redact
+            && resp.clicked()
+            && let Some((pg, d)) = tab.hover
+            && let Ok(g) = view_geom(ed, pg, rot)
+        {
+            let (x, y) = g.to_page.apply(d.x, d.y);
+            if ed.remove_redact_mark_at(pg, x, y) {
+                self.status = tr("Đã bỏ vùng đánh dấu.", "Mark removed.").into();
+            }
         }
 
         if let Some((page, region)) = region_op {

@@ -58,6 +58,7 @@ mod pageops;
 mod panes;
 mod printui;
 mod protectui;
+mod redactui;
 mod ribbon;
 pub mod settings;
 mod signui;
@@ -120,6 +121,8 @@ pub enum Tool {
     Snapshot,
     Cut,
     Erase,
+    /// đánh dấu vùng để bôi đen (redaction)
+    Redact,
     EditText,
     /// công cụ chú thích
     Annot(pdfedit::engine::AnnotKind),
@@ -134,12 +137,16 @@ impl Tool {
             Tool::Snapshot => tr("📷 Snapshot Content (G)", "📷 Snapshot Content (G)"),
             Tool::Cut => tr("✂ Cut Content (Shift+X)", "✂ Cut Content (Shift+X)"),
             Tool::Erase => tr("⌫ Erase Content (Shift+E)", "⌫ Erase Content (Shift+E)"),
+            Tool::Redact => tr("■ Bôi đen (Shift+R)", "■ Redact (Shift+R)"),
             Tool::EditText => tr("𝐓 Sửa chữ (T)", "𝐓 Edit Text (T)"),
             Tool::Annot(k) => annotui::kind_label(*k),
         }
     }
     fn is_region(&self) -> bool {
-        matches!(self, Tool::Snapshot | Tool::Cut | Tool::Erase)
+        matches!(
+            self,
+            Tool::Snapshot | Tool::Cut | Tool::Erase | Tool::Redact
+        )
     }
 }
 
@@ -242,6 +249,8 @@ pub struct App {
     close_tab_req: Option<(usize, usize)>,
     /// đang hỏi cách lưu file gốc có chữ ký số
     signed_prompt: Option<SignedSavePrompt>,
+    /// đang hỏi xác nhận áp dụng bôi đen
+    redact_confirm: bool,
     /// tài liệu đã được đồng ý ghi đè (chữ ký đã mất hiệu lực) -> đường dẫn được phép ghi
     signed_overwrite_ok: HashMap<u64, PathBuf>,
     goto_open: bool,
@@ -327,6 +336,7 @@ impl App {
             allow_close: false,
             close_tab_req: None,
             signed_prompt: None,
+            redact_confirm: false,
             signed_overwrite_ok: HashMap::new(),
             goto_open: false,
             goto_page: 1,
@@ -733,6 +743,7 @@ impl App {
                 return true;
             };
             d.source_hint = None;
+            let marks = d.ed.redact_marks().len();
             let Some(p) = d.ed.path.clone() else {
                 return true;
             };
@@ -747,6 +758,17 @@ impl App {
                 self.status += tr(
                     ". Riêng mục lục không ghi lại được (file có mật khẩu hoặc cấu trúc hỏng).",
                     ". The bookmarks could not be updated (password protected or damaged file).",
+                );
+            }
+            // đánh dấu mà chưa áp dụng: file vừa lưu vẫn còn nguyên nội dung
+            if marks > 0 {
+                self.status = format!(
+                    "⚠ {} {marks} {}",
+                    tr("Đã lưu, nhưng", "Saved, but"),
+                    tr(
+                        "vùng đánh dấu bôi đen CHƯA áp dụng: nội dung vẫn còn trong file.",
+                        "redaction mark(s) are NOT applied: the content is still in the file.",
+                    )
                 );
             }
             true
@@ -1038,6 +1060,10 @@ impl App {
         }
         if self.print.picking {
             self.picked_print_region(page, &region);
+            return;
+        }
+        if self.tool == Tool::Redact {
+            self.add_redact_marks(vec![pdfedit::engine::RedactMark { page, region }]);
             return;
         }
         let fill = self.fill_color(page, &region);
@@ -1648,6 +1674,7 @@ impl App {
         self.flush_hidden_edits();
         self.apply_sync();
         self.find_bar(&ctx);
+        self.redact_bar(&ctx);
 
         // vùng thả file trên trang: mở thành tab mới
         if self.files_hovering
@@ -1682,6 +1709,7 @@ impl App {
         self.close_tab_dialog(&ctx);
         self.close_app_dialog(&ctx);
         self.signed_save_dialog(&ctx);
+        self.redact_dialog(&ctx);
 
         let v: u64 = self.docs.iter().map(|d| d.ed.version()).sum::<u64>()
             + self.panes.iter().map(|p| p.tabs.len() as u64).sum::<u64>();

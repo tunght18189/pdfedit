@@ -59,7 +59,7 @@ Quy ước cột: **Bật khi** = hàm `enabled`; **Nơi gọi** = menu (M), tha
 | view.night | Chế độ đọc ban đêm | — | luôn | M |
 | view.sharp_text | Làm nét chữ (ClearType) | — | luôn | M |
 | view.fullscreen | Toàn màn hình | F11 | luôn | M, K |
-| nav.first / prev / next / last | Trang đầu / trước / sau / cuối | Home / PgUp (←) / PgDn (→) / End (← → chỉ khi bố cục từng trang) | có tài liệu | M, S, K |
+| nav.first / prev / next / last | Trang đầu / trước / sau / cuối | Home / PgUp (←) / PgDn (→) / End; ↑ ↓ = nav.up / nav.down (cuộn, hết trang thì sang trang) | có tài liệu | M, S, K |
 | nav.goto | Đến trang... | Ctrl+G | có tài liệu | M, K |
 | split.vertical / horizontal | Chia dọc / ngang | Ctrl+2 / Ctrl+H | luôn | M, S, K |
 | split.toggle | Bật/tắt chia màn hình | Ctrl+I | luôn | M, K |

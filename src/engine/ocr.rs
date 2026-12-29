@@ -86,7 +86,12 @@ impl Editor {
         r
     }
 
-    fn apply_ocr_no_undo(&mut self, page: usize, res: &OcrResult, replace: bool) -> Result<usize> {
+    pub(super) fn apply_ocr_no_undo(
+        &mut self,
+        page: usize,
+        res: &OcrResult,
+        replace: bool,
+    ) -> Result<usize> {
         if replace {
             let mut p = self.doc.pages().get(page as i32)?;
             let n = p.objects().len();

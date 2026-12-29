@@ -7,8 +7,8 @@ use super::tab::{Tab, d2s, view_geom};
 use super::{App, Tool, annotui};
 use eframe::egui::{self, Color32, Painter, Pos2, Rect};
 use pdfedit::engine::link::{LinkTarget, web_address};
-use pdfedit::engine::{AnnotKind, AnnotSpec, Editor, PageText, rects_for_range};
-use pdfedit::geom::R;
+use pdfedit::engine::{AnnotKind, AnnotSpec, Editor, PageText, RedactMark, rects_for_range};
+use pdfedit::geom::{R, Region};
 
 /// (trang, chỉ số ký tự trong `PageText`)
 type At = (usize, usize);
@@ -321,6 +321,24 @@ impl App {
         };
     }
 
+    /// Đánh dấu chữ đang chọn để bôi đen.
+    fn redact_text_selection(&mut self) {
+        let Some((t, d)) = cur!(self) else { return };
+        let Some(s) = t.tsel.take().filter(|s| s.valid(&d.ed)) else {
+            return;
+        };
+        let marks = s
+            .pages()
+            .flat_map(|page| {
+                s.rects(&d.ed, page).into_iter().map(move |r| RedactMark {
+                    page,
+                    region: Region::Rect(r),
+                })
+            })
+            .collect();
+        self.add_redact_marks(marks);
+    }
+
     /// Đọc chữ đang chọn (không chọn gì thì đọc trang đang xem). Đang đọc thì dừng.
     pub(super) fn read_aloud(&mut self) {
         if self.speech.take().is_some_and(|s| !s.finished()) {
@@ -550,6 +568,13 @@ impl App {
                 self.mark_text_selection(k);
                 ui.close();
             }
+        }
+        if ui
+            .button(tr("Đánh dấu bôi đen", "Mark for redaction"))
+            .clicked()
+        {
+            self.redact_text_selection();
+            ui.close();
         }
         if self.cmd_item(ui, ctx, "bookmark.add") {
             ui.close();

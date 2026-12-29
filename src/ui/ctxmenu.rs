@@ -292,6 +292,7 @@ impl App {
                 Tool::Snapshot,
                 Tool::Cut,
                 Tool::Erase,
+                Tool::Redact,
             ] {
                 if ui.selectable_label(self.tool == t, t.label()).clicked() {
                     self.set_tool(t);

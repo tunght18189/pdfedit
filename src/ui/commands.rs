@@ -24,8 +24,6 @@ pub enum Scope {
     ObjSel,
     /// Chỉ khi KHÔNG chọn đối tượng nào.
     NoObjSel,
-    /// Chỉ khi bố cục là từng trang (không cuộn liên tục).
-    Paged,
     /// Xử lý ở nơi khác (ô nhập, hộp thoại...): chỉ liệt kê để hiển thị và chống trùng.
     Special,
 }
@@ -91,6 +89,8 @@ impl Sc {
             Key::Escape => "Esc".to_string(),
             Key::ArrowLeft => "←".to_string(),
             Key::ArrowRight => "→".to_string(),
+            Key::ArrowUp => "↑".to_string(),
+            Key::ArrowDown => "↓".to_string(),
             other => other.name().to_string(),
         };
         let mut s = String::new();
@@ -209,6 +209,9 @@ fn is_split(a: &App) -> bool {
 }
 fn doc_and_split(a: &App) -> bool {
     a.has_doc() && a.settings.split.is_some()
+}
+fn has_redact_marks(a: &App) -> bool {
+    cur_ref!(a).is_some_and(|(_, d)| !d.ed.redact_marks().is_empty())
 }
 fn doc_and_page_clip(a: &App) -> bool {
     a.has_doc() && a.page_clip.is_some()
@@ -378,6 +381,10 @@ pub static COMMANDS: &[Command] = &[
     c!("tool.snapshot", "Snapshot Content", "Snapshot Content", "▫", [k(Key::G)], has_doc, |a, _| a.set_tool(Tool::Snapshot)),
     c!("tool.cut_content", "Cut Content", "Cut Content", "×", [sh(Key::X)], has_doc, |a, _| a.set_tool(Tool::Cut)),
     c!("tool.erase", "Erase Content", "Erase Content", "−", [sh(Key::E)], has_doc, |a, _| a.set_tool(Tool::Erase)),
+    // Bôi đen (redaction): đánh dấu vùng rồi mới áp dụng, gỡ hẳn nội dung khỏi file
+    c!("redact.mark", "Đánh dấu vùng bôi đen", "Mark for Redaction", "■", [sh(Key::R)], has_doc, |a, _| a.set_tool(Tool::Redact)),
+    c!("redact.apply", "Áp dụng bôi đen...", "Apply Redactions...", "■", [], has_redact_marks, |a, _| a.redact_confirm = true),
+    c!("redact.clear", "Bỏ mọi vùng đánh dấu bôi đen", "Clear Redaction Marks", "□", [], has_redact_marks, |a, _| a.clear_redact_marks()),
     c!("tool.lasso", "Lasso", "Lasso", "○", [sh(Key::O)], has_doc, |a, _| a.lasso = !a.lasso),
     // ---- Tìm kiếm (Ctrl+F, F3, Shift+F3 do findbar.rs xử lý vì dùng được cả khi đang gõ)
     c!("find.open", "Tìm…", "Find…", "", [ctrl(Key::F).at(Scope::Special)], has_doc, |a, _| a.find_open()),
@@ -437,8 +444,10 @@ pub static COMMANDS: &[Command] = &[
     c!("view.fullscreen", "Toàn màn hình", "Full screen", "[ ]", [k(Key::F11)], always, |a, ctx| a.toggle_fullscreen(ctx)),
     // ---- Xem: di chuyển
     c!("nav.first", "Trang đầu", "First page", "«", [k_any(Key::Home)], has_doc, |a, _| a.goto_abs(0)),
-    c!("nav.prev", "Trang trước", "Previous page", "‹", [k_any(Key::PageUp), k_any(Key::ArrowLeft).at(Scope::Paged)], has_doc, |a, _| a.goto_rel(-1)),
-    c!("nav.next", "Trang sau", "Next page", "›", [k_any(Key::PageDown), k_any(Key::ArrowRight).at(Scope::Paged)], has_doc, |a, _| a.goto_rel(1)),
+    c!("nav.prev", "Trang trước", "Previous page", "‹", [k_any(Key::PageUp), k_any(Key::ArrowLeft)], has_doc, |a, _| a.goto_rel(-1)),
+    c!("nav.next", "Trang sau", "Next page", "›", [k_any(Key::PageDown), k_any(Key::ArrowRight)], has_doc, |a, _| a.goto_rel(1)),
+    c!("nav.up", "Cuộn lên, hết trang thì về trang trước", "Scroll up, then previous page", "↑", [k_any(Key::ArrowUp)], has_doc, |a, ctx| a.key_scroll(ctx, -1)),
+    c!("nav.down", "Cuộn xuống, hết trang thì sang trang sau", "Scroll down, then next page", "↓", [k_any(Key::ArrowDown)], has_doc, |a, ctx| a.key_scroll(ctx, 1)),
     c!("nav.last", "Trang cuối", "Last page", "»", [k_any(Key::End)], has_doc, |a, _| a.goto_abs(usize::MAX)),
     c!("nav.goto", "Đến trang...", "Go to page...", "", [ctrl(Key::G)], has_doc, |a, _| open_goto(a)),
     // ---- Chia màn hình / cửa sổ
@@ -658,6 +667,19 @@ impl App {
         clicked
     }
 
+    /// Phím ↑ / ↓: cuộn trang đang xem; con trỏ ở bảng thumbnails thì chuyển hẳn từng trang.
+    fn key_scroll(&mut self, ctx: &egui::Context, dir: i32) {
+        let over_thumbs = ctx
+            .input(|i| i.pointer.hover_pos())
+            .zip(self.thumb_panel_rect)
+            .is_some_and(|(p, r)| r.contains(p));
+        if over_thumbs {
+            self.goto_rel(dir as i64);
+        } else if let Some((t, _)) = cur!(self) {
+            t.pending_step += dir;
+        }
+    }
+
     /// Xử lý phím tắt theo Registry. Thứ tự ưu tiên: ngữ cảnh thumbnails, rồi theo đối tượng
     /// đang chọn, rồi phím chung. Trả về true nếu đã chạy một lệnh.
     pub(super) fn dispatch_shortcuts(&mut self, ctx: &egui::Context) -> bool {
@@ -668,11 +690,10 @@ impl App {
             .map(|(p, r)| r.contains(p))
             .unwrap_or(false);
         let obj_sel = has_obj_sel(self);
-        let paged = !self.settings.layout.is_continuous();
         let applies = |pass: u8, s: Scope| match pass {
             0 => s == Scope::Thumbs && over_thumbs,
             1 => (s == Scope::ObjSel && obj_sel) || (s == Scope::NoObjSel && !obj_sel),
-            _ => s == Scope::Global || (s == Scope::Paged && paged),
+            _ => s == Scope::Global,
         };
         for pass in 0..3u8 {
             for c in COMMANDS {
