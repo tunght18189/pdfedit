@@ -330,6 +330,7 @@ impl App {
         // chừa chỗ cho thanh cuộn dọc
         let pos = Pos2::new(view.right() - 22.0, view.top() + 8.0);
         let (mut next, mut prev, mut close, mut ocr) = (false, false, false, false);
+        let mut redact = false;
         egui::Area::new(egui::Id::unique("find_box"))
             .order(egui::Order::Foreground)
             .pivot(egui::Align2::RIGHT_TOP)
@@ -385,6 +386,14 @@ impl App {
                         ui.checkbox(&mut f.opts.whole_word, tr("Cả từ", "Whole word"));
                         ui.checkbox(&mut f.opts.ignore_marks, tr("Bỏ dấu", "Ignore accents"));
                     });
+                    if f.done
+                        && !f.hits.is_empty()
+                        && ui
+                            .button(tr("■ Đánh dấu bôi đen mọi kết quả", "■ Mark all results for redaction"))
+                            .clicked()
+                    {
+                        redact = true;
+                    }
                     if f.done && !f.no_text.is_empty() {
                         ui.separator();
                         ui.colored_label(
@@ -407,6 +416,9 @@ impl App {
             self.find_move(true);
         } else if prev {
             self.find_move(false);
+        }
+        if redact {
+            self.redact_find_hits();
         }
         if ocr {
             self.open_ocr(false);

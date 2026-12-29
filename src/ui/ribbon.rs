@@ -59,7 +59,7 @@ static TABS: &[RTab] = &[
         g!("Hiển thị", "Show", [], ["comment.list_panel", "comment.toolbar"]),
     ]},
     RTab { vi: "Edit", en: "Edit", groups: &[
-        g!("Nội dung PDF", "PDF content", ["tool.edit_text", "tool.select", "tool.snapshot"], ["edit.select_page_text", "edit.read_aloud", "tool.cut_content", "tool.erase", "@fill"]),
+        g!("Nội dung PDF", "PDF content", ["tool.edit_text", "tool.select", "tool.snapshot"], ["edit.select_page_text", "edit.read_aloud", "tool.cut_content", "tool.erase", "redact.mark", "@fill"]),
         g!("Xoay và lật", "Rotate & flip", [], ["obj.rotate_cw", "obj.rotate_ccw", "obj.rotate_180", "obj.flip_h", "obj.flip_v"]),
         g!("Thứ tự lớp", "Arrange", [], ["obj.order_front", "obj.order_forward", "obj.order_backward", "obj.order_back"]),
         g!("Đối tượng", "Object", ["obj.properties"], ["edit.delete", "obj.flatten", "obj.flatten_page_objects"]),
@@ -71,7 +71,7 @@ static TABS: &[RTab] = &[
         g!("Sắp xếp", "Organize", [], ["page.cut", "page.copy", "page.paste_before", "page.paste_after", "page.duplicate", "page.delete", "page.select_all"]),
         g!("Xoay", "Rotate", [], ["page.rotate_cw", "page.rotate_ccw", "page.rotate_180"]),
         g!("Gộp", "Flatten", ["page.flatten"], []),
-        g!("Điều hướng", "Navigate", [], ["nav.first", "nav.prev", "nav.next", "nav.last", "nav.goto"]),
+        g!("Điều hướng", "Navigate", [], ["nav.first", "nav.prev", "nav.next", "nav.last", "nav.goto", "nav.up", "nav.down"]),
     ]},
     RTab { vi: "View", en: "View", groups: &[
         g!("Thu phóng", "Zoom", ["view.fit_page", "view.fit_width"], ["view.zoom_in", "view.zoom_out", "view.actual_size"]),
@@ -89,6 +89,7 @@ static TABS: &[RTab] = &[
     ]},
     RTab { vi: "Bảo vệ", en: "Protect", groups: &[
         g!("Chữ ký số", "Digital signature", ["protect.sign", "protect.verify"], []),
+        g!("Bôi đen", "Redact", ["redact.mark", "redact.apply"], ["redact.clear"]),
         g!("Mật khẩu", "Password", ["protect.set_password", "protect.unlock"], []),
     ]},
     RTab { vi: "Chuyển đổi", en: "Convert", groups: &[
@@ -158,6 +159,9 @@ fn short(id: &str) -> Option<(&'static str, &'static str)> {
         "tool.snapshot" => ("Chụp", "Snapshot"),
         "tool.cut_content" => ("Cắt vùng", "Cut Area"),
         "tool.erase" => ("Xoá vùng", "Erase"),
+        "redact.mark" => ("Bôi đen", "Redact"),
+        "redact.apply" => ("Áp dụng", "Apply"),
+        "redact.clear" => ("Bỏ đánh dấu", "Clear Marks"),
         "obj.rotate_cw" => ("Xoay phải", "Rotate Right"),
         "obj.rotate_ccw" => ("Xoay trái", "Rotate Left"),
         "obj.rotate_180" => ("Xoay 180°", "Rotate 180°"),
@@ -198,6 +202,8 @@ fn short(id: &str) -> Option<(&'static str, &'static str)> {
         "nav.prev" => ("Trước", "Previous"),
         "nav.next" => ("Sau", "Next"),
         "nav.last" => ("Cuối", "Last"),
+        "nav.up" => ("Cuộn lên", "Scroll Up"),
+        "nav.down" => ("Cuộn xuống", "Scroll Down"),
         "nav.goto" => ("Đến trang", "Go To"),
         "view.rotate_cw" => ("Xoay phải", "Rotate Right"),
         "view.rotate_ccw" => ("Xoay trái", "Rotate Left"),
@@ -267,6 +273,7 @@ fn checked(a: &App, id: &str) -> bool {
         "tool.snapshot" => a.tool == Tool::Snapshot,
         "tool.cut_content" => a.tool == Tool::Cut,
         "tool.erase" => a.tool == Tool::Erase,
+        "redact.mark" => a.tool == Tool::Redact,
         "tool.lasso" => a.lasso,
         "view.fit_page" => fit == Fit::Page,
         "view.fit_width" => fit == Fit::Width,

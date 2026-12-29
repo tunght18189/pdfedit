@@ -15,10 +15,12 @@ pub mod link;
 pub(crate) mod nested;
 mod ocr;
 pub mod outline;
+mod redact;
 mod search;
 mod textedit;
 pub use annot::{AnnotInfo, AnnotKind, AnnotSpec, AnnotStyle, NOTE_SIZE, pretty_date};
 pub use ocr::OCR_FONT;
+pub use redact::{RedactMark, RedactReport};
 pub use search::{
     PageText, SearchHit, SearchJob, SearchOpts, find_matches, normalize, normalize_query,
     rects_for_range, search_text,
@@ -149,9 +151,12 @@ enum Undo {
     Whole {
         backup: Doc,
         outline: Vec<outline::Bookmark>,
+        marks: Vec<RedactMark>,
     },
     /// chỉ mục lục
     Outline(Vec<outline::Bookmark>),
+    /// chỉ các vùng chờ bôi đen
+    Marks(Vec<RedactMark>),
 }
 
 pub struct ClipItem {
@@ -168,6 +173,8 @@ pub struct Editor {
     pub dirty: bool,
     /// file gốc có mã hoá (mở bằng mật khẩu hoặc chỉ bị hạn chế quyền); PDFium giữ mã hoá khi lưu
     pub encrypted: bool,
+    /// vùng đã đánh dấu để bôi đen nhưng chưa áp dụng (chỉ nằm trong bộ nhớ, không ghi vào file)
+    redact_marks: Vec<RedactMark>,
     undo: Vec<Undo>,
     redo: Vec<Undo>,
     /// số bước hoàn tác đã ghi từ khi mở (để gộp nhiều bước thành một)
@@ -268,6 +275,7 @@ impl Editor {
             outline,
             outline_read,
             outline_stale: false,
+            redact_marks: vec![],
             pdfium,
             doc,
             path,
@@ -570,6 +578,7 @@ impl Editor {
         self.push_undo(Undo::Whole {
             backup: b,
             outline: self.outline.clone(),
+            marks: self.redact_marks.clone(),
         });
         Ok(())
     }
@@ -587,7 +596,11 @@ impl Editor {
                 self.bump(index as usize);
                 Ok(Undo::Page { index, backup: cur })
             }
-            Undo::Whole { backup, outline } => {
+            Undo::Whole {
+                backup,
+                outline,
+                marks,
+            } => {
                 let cur = std::mem::replace(&mut self.doc, backup);
                 self.font_cache.clear();
                 self.bump_all();
@@ -596,6 +609,7 @@ impl Editor {
                 Ok(Undo::Whole {
                     backup: cur,
                     outline: old,
+                    marks: std::mem::replace(&mut self.redact_marks, marks),
                 })
             }
             Undo::Outline(o) => {
@@ -603,6 +617,7 @@ impl Editor {
                 self.dirty = true;
                 Ok(Undo::Outline(std::mem::replace(&mut self.outline, o)))
             }
+            Undo::Marks(m) => Ok(Undo::Marks(std::mem::replace(&mut self.redact_marks, m))),
         }
     }
 
@@ -1459,6 +1474,7 @@ impl Editor {
         self.push_undo(Undo::Whole {
             backup: old,
             outline: self.outline.clone(),
+            marks: self.redact_marks.clone(),
         });
         self.remap_outline(|p| order.iter().position(|&o| o == p));
         self.bump_all();
@@ -1608,6 +1624,7 @@ impl Editor {
         self.begin_whole_edit()?;
         let r = (|| -> Result<usize> {
             for &(i, j) in &pairs {
+                self.redact_marks.retain(|m| m.page != i);
                 self.doc
                     .pages_mut()
                     .copy_page_from_document(src, j as i32, i as i32)?;

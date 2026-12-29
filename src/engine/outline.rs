@@ -516,8 +516,9 @@ impl Editor {
         self.outline_stale |= !self.outline.is_empty();
     }
 
-    /// Dời đích theo thao tác trang; None = trang đã bị xoá.
+    /// Dời đích (và các vùng chờ bôi đen) theo thao tác trang; None = trang đã bị xoá.
     pub(super) fn remap_outline(&mut self, f: impl Fn(usize) -> Option<usize>) {
+        self.remap_marks(&f);
         remap(&mut self.outline, &f);
         self.touch_outline();
     }

@@ -66,7 +66,9 @@ file chạy hoặc trỏ `PDFIUM_DIR` tới thư mục chứa nó, rồi `cargo 
 | Ctrl+9 / Ctrl+0 / Ctrl+8 | Vừa trang / Vừa chiều rộng / 100% (như Revu) |
 | Ctrl+4 … Ctrl+7 | Một trang / Cuộn liên tục / Hai trang / Hai trang cuộn liên tục |
 | Ctrl+2 / Ctrl+H / Ctrl+1 / Ctrl+Shift+2 | Chia dọc / Chia ngang / Chuyển khung / Bỏ chia |
-| PgUp / PgDn, Home / End, Ctrl+G | Trang trước / sau, đầu / cuối, đến trang |
+| ← / →, PgUp / PgDn, Home / End, Ctrl+G | Trang trước / sau, đầu / cuối, đến trang |
+| ↑ / ↓ | Cuộn trang; hết trang (hoặc trang vừa khung) thì sang trang trước / sau |
+| Shift+R | Đánh dấu vùng bôi đen (redaction); bấm vào vùng để bỏ |
 | F4 / F11 | Ẩn hiện bảng trang / Toàn màn hình |
 | Ctrl+O / Ctrl+N / Ctrl+S / Ctrl+Shift+S | Mở / Tạo mới / Lưu / Lưu thành |
 | Ctrl+Tab / Ctrl+W | Chuyển tab / Đóng tab |

@@ -27,7 +27,7 @@ pub(crate) struct Leaf<'a, 'b> {
     /// chỉ số trên trang; với chữ trong form là chỉ số ảo; None với loại khác trong form
     pub index: Option<usize>,
     /// các form chứa nó; rỗng = nằm thẳng trên trang
-    path: &'a [usize],
+    pub(super) path: &'a [usize],
 }
 
 impl Leaf<'_, '_> {
@@ -253,7 +253,7 @@ impl Editor {
 // ============================================================================ dòng lệnh nội dung
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-enum Kind {
+pub(super) enum Kind {
     Name,
     /// chuỗi; `true` nếu có nội dung
     Str(bool),
@@ -265,10 +265,10 @@ enum Kind {
 }
 
 #[derive(Clone, Copy, Debug)]
-struct Token {
-    kind: Kind,
-    from: usize,
-    to: usize,
+pub(super) struct Token {
+    pub(super) kind: Kind,
+    pub(super) from: usize,
+    pub(super) to: usize,
 }
 
 fn is_space(b: u8) -> bool {
@@ -282,9 +282,9 @@ fn is_delim(b: u8) -> bool {
 }
 
 /// Tách từ trong dòng lệnh nội dung PDF, chỉ ghi nhận vị trí byte.
-struct Scanner<'a> {
-    d: &'a [u8],
-    pos: usize,
+pub(super) struct Scanner<'a> {
+    pub(super) d: &'a [u8],
+    pub(super) pos: usize,
 }
 
 impl Scanner<'_> {
@@ -292,7 +292,7 @@ impl Scanner<'_> {
         self.d.get(i).copied().unwrap_or(0)
     }
 
-    fn next(&mut self) -> Option<Token> {
+    pub(super) fn next(&mut self) -> Option<Token> {
         loop {
             while self.pos < self.d.len() && is_space(self.d[self.pos]) {
                 self.pos += 1;
@@ -398,7 +398,7 @@ impl Scanner<'_> {
     }
 
     /// Đang ở ngay sau `BI`: nhảy qua dữ liệu ảnh tới sau `EI`.
-    fn skip_inline_image(&mut self) {
+    pub(super) fn skip_inline_image(&mut self) {
         while let Some(t) = self.next() {
             if &self.d[t.from..t.to] == b"ID" {
                 break;
@@ -445,12 +445,12 @@ struct Surgery<'a> {
     out: Vec<Option<Lifted>>,
 }
 
-fn resolve<'a>(doc: &'a Document, o: &'a Object) -> &'a Object {
+pub(super) fn resolve<'a>(doc: &'a Document, o: &'a Object) -> &'a Object {
     doc.dereference(o).map(|(_, o)| o).unwrap_or(o)
 }
 
 /// Từ điển con `key` của `d` (đi theo tham chiếu), rỗng nếu không có.
-fn sub_dict(doc: &Document, d: &Dictionary, key: &[u8]) -> Dictionary {
+pub(super) fn sub_dict(doc: &Document, d: &Dictionary, key: &[u8]) -> Dictionary {
     d.get(key)
         .ok()
         .and_then(|o| resolve(doc, o).as_dict().ok())
@@ -458,7 +458,7 @@ fn sub_dict(doc: &Document, d: &Dictionary, key: &[u8]) -> Dictionary {
         .unwrap_or_default()
 }
 
-fn stream_data(s: &Stream) -> Result<Vec<u8>> {
+pub(super) fn stream_data(s: &Stream) -> Result<Vec<u8>> {
     if s.dict.has(b"Filter") {
         Ok(s.decompressed_content()?)
     } else {
@@ -467,7 +467,7 @@ fn stream_data(s: &Stream) -> Result<Vec<u8>> {
 }
 
 /// Tên trong dòng lệnh (bỏ `/`, giải mã `#xx`).
-fn name_of(raw: &[u8]) -> Vec<u8> {
+pub(super) fn name_of(raw: &[u8]) -> Vec<u8> {
     let mut out = vec![];
     let mut i = 1;
     while i < raw.len() {
@@ -825,7 +825,7 @@ impl Editor {
 }
 
 /// Tài nguyên của trang (có thể thừa kế từ nút cha).
-fn page_resources(doc: &Document, page: ObjectId) -> Result<Dictionary> {
+pub(super) fn page_resources(doc: &Document, page: ObjectId) -> Result<Dictionary> {
     let mut d = doc.get_dictionary(page)?;
     for _ in 0..64 {
         if d.has(b"Resources") {
@@ -839,7 +839,7 @@ fn page_resources(doc: &Document, page: ObjectId) -> Result<Dictionary> {
     Ok(Dictionary::new())
 }
 
-fn page_data(doc: &Document, page: ObjectId) -> Result<Vec<u8>> {
+pub(super) fn page_data(doc: &Document, page: ObjectId) -> Result<Vec<u8>> {
     let Ok(c) = doc.get_dictionary(page)?.get(b"Contents") else {
         return Ok(vec![]);
     };

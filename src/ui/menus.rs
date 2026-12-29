@@ -74,6 +74,11 @@ impl App {
                     self.cmd_selectable(ui, ctx, id, self.tool == t);
                 }
             });
+            ui.menu_button(tr("Bôi đen (Redact)", "Redact"), |ui| {
+                self.cmd_selectable(ui, ctx, "redact.mark", self.tool == Tool::Redact);
+                self.cmd_item(ui, ctx, "redact.apply");
+                self.cmd_item(ui, ctx, "redact.clear");
+            });
             ui.separator();
             self.cmd_item(ui, ctx, "find.open");
             self.cmd_item(ui, ctx, "find.next");
@@ -426,6 +431,7 @@ impl App {
                 ("tool.snapshot", Tool::Snapshot),
                 ("tool.cut_content", Tool::Cut),
                 ("tool.erase", Tool::Erase),
+                ("redact.mark", Tool::Redact),
             ] {
                 self.cmd_selectable(ui, ctx, id, self.tool == t);
             }
