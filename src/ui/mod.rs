@@ -694,26 +694,22 @@ impl App {
         }
         let signed_src = mode == SaveMode::SignedCopy;
         let path = if matches!(mode, SaveMode::SaveAs | SaveMode::SignedCopy) || ed.path.is_none() {
-            let mut dlg = rfd::FileDialog::new().add_filter("PDF", &["pdf"]);
+            let src = ed.path.as_ref().or(hint.as_ref());
+            let mut dlg = save_dialog(src.map(PathBuf::as_path)).add_filter("PDF", &["pdf"]);
             if signed_src {
                 dlg = dlg.set_title(tr(
                     "File gốc có chữ ký số — lưu thành bản sao",
                     "Original file is digitally signed — save as a copy",
                 ));
             }
-            if let Some(p) = ed.path.as_ref().or(hint.as_ref()) {
-                if let Some(dir) = p.parent() {
-                    dlg = dlg.set_directory(dir);
-                }
-                if let Some(n) = p.file_stem() {
-                    let n = n.to_string_lossy();
-                    let name = if signed_src {
-                        format!("{n} {}.pdf", tr("(bản sửa)", "(edited)"))
-                    } else {
-                        format!("{n}.pdf")
-                    };
-                    dlg = dlg.set_file_name(name);
-                }
+            if let Some(n) = src.and_then(|p| p.file_stem()) {
+                let n = n.to_string_lossy();
+                let name = if signed_src {
+                    format!("{n} {}.pdf", tr("(bản sửa)", "(edited)"))
+                } else {
+                    format!("{n}.pdf")
+                };
+                dlg = dlg.set_file_name(name);
             }
             match dlg.save_file() {
                 Some(mut p) => {

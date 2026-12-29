@@ -4,7 +4,28 @@ use eframe::egui;
 
 use egui::{ColorImage, Pos2};
 use image::RgbaImage;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+
+/// Hộp thoại lưu file mới / chọn thư mục xuất, mở sẵn ở thư mục của file gốc `src`.
+/// Tài liệu chưa có file (`None`) hoặc thư mục không còn: để hệ điều hành tự chọn.
+pub fn save_dialog(src: Option<&Path>) -> rfd::FileDialog {
+    let dlg = rfd::FileDialog::new();
+    match src.and_then(source_dir) {
+        Some(d) => dlg.set_directory(d),
+        None => dlg,
+    }
+}
+
+/// Thư mục chứa `src`, ở dạng hộp thoại Windows đọc được.
+fn source_dir(src: &Path) -> Option<PathBuf> {
+    let abs = std::path::absolute(src).ok()?;
+    let dir = abs.parent()?;
+    // `canonicalize` trả về `\\?\UNC\máy\chia sẻ`; rfd chỉ gỡ `\\?\` nên thư mục mạng bị hỏng
+    if let Some(rest) = dir.to_str().and_then(|s| s.strip_prefix(r"\\?\UNC\")) {
+        return Some(PathBuf::from(format!(r"\\{rest}")));
+    }
+    Some(dir.to_path_buf())
+}
 
 pub fn to_color_image(img: &RgbaImage) -> ColorImage {
     ColorImage::from_rgba_unmultiplied([img.width() as usize, img.height() as usize], img.as_raw())
@@ -230,4 +251,22 @@ pub fn text_clipboard(ctx: &eframe::egui::Context) {
         }
         i.events = out;
     });
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::source_dir;
+    use std::path::{Path, PathBuf};
+
+    #[test]
+    fn save_dialog_opens_beside_source() {
+        let dir = |s: &str| source_dir(Path::new(s));
+        assert_eq!(dir(r"C:\a b\x.pdf"), Some(PathBuf::from(r"C:\a b")));
+        assert_eq!(
+            dir(r"\\?\UNC\may\chung\hồ sơ\x.pdf"),
+            Some(PathBuf::from(r"\\may\chung\hồ sơ"))
+        );
+        // đường dẫn tương đối: theo thư mục đang chạy
+        assert_eq!(dir("x.pdf"), std::env::current_dir().ok());
+    }
 }

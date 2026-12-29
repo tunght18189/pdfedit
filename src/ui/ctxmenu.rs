@@ -2,7 +2,7 @@
 
 use super::i18n::tr;
 use super::tab::view_geom;
-use super::util::{downscale, set_system_clipboard};
+use super::util::{downscale, save_dialog, set_system_clipboard};
 use super::{App, Tool, view};
 use eframe::egui::{self, Vec2};
 use pdfedit::engine::ZOrder;
@@ -506,10 +506,11 @@ impl App {
             return;
         };
         let r = doc.ed.render_cluster(pg, idx, part, None);
+        let src = doc.source_path().map(ToOwned::to_owned);
         let Some((img, _)) = self.report(r) else {
             return;
         };
-        if let Some(p) = rfd::FileDialog::new()
+        if let Some(p) = save_dialog(src.as_deref())
             .add_filter("PNG", &["png"])
             .set_file_name("object.png")
             .save_file()

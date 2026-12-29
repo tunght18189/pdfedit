@@ -7,11 +7,11 @@
 
 use super::App;
 use super::i18n::tr;
+use super::util::save_dialog;
 use eframe::egui;
 use pdfedit::convert::{
     self, Converter, ExtractOptions, Format, Options, Output, RawPage, Summary,
 };
-use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
@@ -341,9 +341,10 @@ impl App {
     }
 
     fn start_convert(&mut self) {
-        let Some((n, cur_page, doc_id, src)) =
-            cur_ref!(self).map(|(t, d)| (d.ed.page_count(), t.page, d.id, d.ed.path.clone()))
-        else {
+        let Some((n, cur_page, doc_id, src)) = cur_ref!(self).map(|(t, d)| {
+            let src = d.source_path().map(ToOwned::to_owned);
+            (d.ed.page_count(), t.page, d.id, src)
+        }) else {
             return;
         };
         let c = &self.convert;
@@ -366,26 +367,16 @@ impl App {
             .and_then(|p| p.file_stem())
             .map(|s| s.to_string_lossy().into_owned())
             .unwrap_or_else(|| "PdfEdit".into());
-        let dir0: Option<PathBuf> = src
-            .as_ref()
-            .and_then(|p| p.parent())
-            .map(|p| p.to_path_buf());
         let out = if opt.format.is_image() {
-            let mut dlg = rfd::FileDialog::new()
+            let dlg = save_dialog(src.as_deref())
                 .set_title(tr("Chọn thư mục lưu ảnh", "Choose a folder for the images"));
-            if let Some(d) = &dir0 {
-                dlg = dlg.set_directory(d);
-            }
             let Some(dir) = dlg.pick_folder() else { return };
             Output::Dir { dir, base: stem }
         } else {
             let ext = opt.format.ext();
-            let mut dlg = rfd::FileDialog::new()
+            let dlg = save_dialog(src.as_deref())
                 .add_filter(format_label(opt.format), &[ext])
                 .set_file_name(format!("{stem}.{ext}"));
-            if let Some(d) = &dir0 {
-                dlg = dlg.set_directory(d);
-            }
             let Some(mut p) = dlg.save_file() else { return };
             if p.extension().is_none() {
                 p.set_extension(ext);

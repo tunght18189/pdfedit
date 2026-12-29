@@ -109,12 +109,14 @@ impl DocSlot {
         }
     }
 
+    /// File gốc trên đĩa: PDF đang mở, hoặc ảnh đã tạo ra tài liệu này.
+    pub fn source_path(&self) -> Option<&std::path::Path> {
+        self.ed.path.as_deref().or(self.source_hint.as_deref())
+    }
+
     pub fn title(&self) -> String {
         let name = self
-            .ed
-            .path
-            .as_ref()
-            .or(self.source_hint.as_ref())
+            .source_path()
             .and_then(|p| p.file_name())
             .map(|s| s.to_string_lossy().to_string())
             .unwrap_or_else(|| super::i18n::tr("Chưa đặt tên", "Untitled").to_string());

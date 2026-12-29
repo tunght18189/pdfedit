@@ -2,7 +2,7 @@
 
 use super::App;
 use super::i18n::tr;
-use super::util::{downscale, get_system_clipboard, to_color_image};
+use super::util::{downscale, get_system_clipboard, save_dialog, to_color_image};
 use eframe::egui::{self, TextureHandle, TextureOptions};
 use image::RgbaImage;
 use pdfedit::signature::{self, InkMode, SigParams};
@@ -206,7 +206,7 @@ impl App {
                     .add_enabled(has, egui::Button::new(tr("Xuất PNG...", "Export PNG...")))
                     .clicked()
                     && let (Some(p), Some(r)) = (
-                        rfd::FileDialog::new()
+                        save_dialog(cur_ref!(self).and_then(|(_, d)| d.source_path()))
                             .add_filter("PNG", &["png"])
                             .set_file_name("signature.png")
                             .save_file(),
