@@ -323,7 +323,7 @@ impl App {
             }
             ui.horizontal(|ui| {
                 let chosen = if ui.button(tr("Đổi...", "Change...")).clicked() {
-                    rfd::FileDialog::new()
+                    super::util::save_dialog(self.sign.out.as_ref().map(|(o, _)| o.as_path()))
                         .add_filter("PDF", &["pdf"])
                         .set_file_name(
                             self.sign

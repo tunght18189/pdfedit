@@ -210,11 +210,8 @@ impl App {
             .into();
             return;
         }
-        let mut dlg = rfd::FileDialog::new().add_filter("PDF", &["pdf"]);
+        let mut dlg = super::util::save_dialog(src.as_deref()).add_filter("PDF", &["pdf"]);
         if let Some(p) = &src {
-            if let Some(dir) = p.parent() {
-                dlg = dlg.set_directory(dir);
-            }
             dlg = dlg.set_file_name(copy_name(p, "unlocked"));
         }
         let Some(mut target) = dlg.save_file() else {
@@ -466,14 +463,11 @@ impl App {
             self.protect.set.msg = Some((false, m));
             return;
         }
-        let Some(src) = cur_ref!(self).map(|(_, d)| d.ed.path.clone()) else {
+        let Some(src) = cur_ref!(self).map(|(_, d)| d.source_path().map(ToOwned::to_owned)) else {
             return;
         };
-        let mut dlg = rfd::FileDialog::new().add_filter("PDF", &["pdf"]);
+        let mut dlg = super::util::save_dialog(src.as_deref()).add_filter("PDF", &["pdf"]);
         if let Some(p) = &src {
-            if let Some(dir) = p.parent() {
-                dlg = dlg.set_directory(dir);
-            }
             dlg = dlg.set_file_name(copy_name(p, "protected"));
         }
         let Some(mut target) = dlg.save_file() else {

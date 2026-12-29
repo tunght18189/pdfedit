@@ -3,6 +3,7 @@
 //! của thumbnails, menu Trang và phím tắt.
 
 use super::i18n::tr;
+use super::util::save_dialog;
 use super::{App, OPEN_EXT};
 use eframe::egui;
 use std::path::PathBuf;
@@ -663,14 +664,12 @@ impl App {
                     return;
                 }
                 let stem = doc
-                    .ed
-                    .path
-                    .as_ref()
+                    .source_path()
                     .and_then(|p| p.file_stem())
                     .map(|s| s.to_string_lossy().to_string())
                     .unwrap_or_else(|| "pages".into());
                 let r: anyhow::Result<usize> = if separate {
-                    let Some(dir) = rfd::FileDialog::new().pick_folder() else {
+                    let Some(dir) = save_dialog(doc.source_path()).pick_folder() else {
                         return;
                     };
                     (|| {
@@ -683,7 +682,7 @@ impl App {
                         Ok(pages.len())
                     })()
                 } else {
-                    let Some(path) = rfd::FileDialog::new()
+                    let Some(path) = save_dialog(doc.source_path())
                         .add_filter("PDF", &["pdf"])
                         .set_file_name(format!("{stem}_{}.pdf", range.replace([',', ' '], "_")))
                         .save_file()
@@ -745,13 +744,11 @@ impl App {
                     return;
                 };
                 let pages = parse_range(&range, doc.ed.page_count());
-                let Some(dir) = rfd::FileDialog::new().pick_folder() else {
+                let Some(dir) = save_dialog(doc.source_path()).pick_folder() else {
                     return;
                 };
                 let stem = doc
-                    .ed
-                    .path
-                    .as_ref()
+                    .source_path()
                     .and_then(|p| p.file_stem())
                     .map(|s| s.to_string_lossy().to_string())
                     .unwrap_or_else(|| "page".into());

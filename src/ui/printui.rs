@@ -988,7 +988,7 @@ impl App {
         let mut output = None;
         if p.to_file && p.more.is_empty() {
             let stem = title.rsplit_once('.').map_or(title.as_str(), |x| x.0);
-            let pick = rfd::FileDialog::new()
+            let pick = super::util::save_dialog(doc.source_path())
                 .add_filter(tr("File lệnh in", "Print file"), &["prn"])
                 .set_file_name(format!("{stem}.prn"))
                 .save_file();
